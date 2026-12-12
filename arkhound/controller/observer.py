@@ -129,12 +129,35 @@ def extract_json_payload(text: str) -> dict[str, Any] | None:
     return _salvage_truncated_audit_json(text)
 
 
+MEMORY_SINK_CWES: frozenset[str] = frozenset(
+    {
+        "CWE-119",
+        "CWE-120",
+        "CWE-121",
+        "CWE-122",
+        "CWE-125",
+        "CWE-190",
+        "CWE-191",
+        "CWE-369",
+        "CWE-415",
+        "CWE-416",
+        "CWE-476",
+        "CWE-787",
+        "CWE-843",
+    }
+)
+CONTROL_HEADER_RE = re.compile(r"^(?:if|for|while)\s*\(.*\)\s*\{$")
+CONCRETE_MEM_SINK_RE = re.compile(
+    r"(?:\*[A-Za-z_(]|->|\[[^\]]+\]|\b(?:memcpy|memcpy_s|memmove|memmove_s|strcpy|strcpy_s|strncpy|memset|delete|free)\b|::Cast\s*\()"
+)
+
+
 def _is_non_executable_line(line: str) -> bool:
     """Return True if a C/C++ line is blank, a pure comment, standalone brace, or include/pragma directive."""
     s = line.strip()
     if not s:
         return True
-    if s.startswith(("//", "/*", "*", "*/", "#include", "#pragma", "#ifndef", "#endif")):
+    if s in {"*", "*/"} or s.startswith(("//", "/*", "* ", "*\t", "*/", "#include", "#pragma", "#ifndef", "#endif")):
         return True
     if s in {"{", "}", "};", ");", "else", "else {", "} else {", "try {", "do {"}:
         return True
@@ -167,8 +190,8 @@ class Observer:
             return False, f"Line {line_no} exceeds file length ({len(lines)})"
         return True, lines[line_no - 1].strip()
 
-    def verify_trigger_line(self, rel_path: str, line_no: int) -> tuple[bool, int, str]:
-        """Deterministic L1 validator: enforces subdir scope and rejects/snaps non-executable comment/blank lines."""
+    def verify_trigger_line(self, rel_path: str, line_no: int, *, cwe_id: str | None = None) -> tuple[bool, int, str]:
+        """Deterministic L1 validator: enforces subdir scope, snaps non-executable lines, and snaps `if (...) {` wrappers to inner memory sinks."""
         normalized = rel_path.replace("\\", "/").lstrip("/")
         if self.required_subdir:
             prefix = f"{self.required_subdir}/"
@@ -179,12 +202,25 @@ class Observer:
         if not ok:
             return False, line_no, line_text
 
+        full_path = self.repo_root / normalized
+        lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
+
         if not _is_non_executable_line(line_text):
+            # For memory/deref/OOB bugs, if the model picked a wrapping `if (...) {` header whose immediate next line
+            # is the actual faulting dereference/write/index statement (e.g. `if (q != nullptr) { \n *q++ = c; }`), snap +1!
+            cwe_norm = str(cwe_id or "").strip().upper()
+            if (
+                cwe_norm in MEMORY_SINK_CWES
+                and CONTROL_HEADER_RE.match(line_text)
+                and line_no < len(lines)
+                and not _is_non_executable_line(lines[line_no])
+                and CONCRETE_MEM_SINK_RE.search(lines[line_no])
+                and not CONTROL_HEADER_RE.match(lines[line_no].strip())
+            ):
+                return True, line_no + 1, lines[line_no].strip()
             return True, line_no, line_text
 
         # Deterministic snap (±2 lines) when LLM reports an adjacent comment/brace right next to the real trigger
-        full_path = self.repo_root / normalized
-        lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
         for delta in (1, -1, 2, -2):
             cand = line_no + delta
             if 1 <= cand <= len(lines) and not _is_non_executable_line(lines[cand - 1]):
@@ -242,7 +278,9 @@ class Observer:
             except (TypeError, ValueError):
                 trigger_line = 0
 
-            valid, calibrated_line, line_text = self.verify_trigger_line(file_path, trigger_line)
+            valid, calibrated_line, line_text = self.verify_trigger_line(
+                file_path, trigger_line, cwe_id=item.get("cwe_id")
+            )
             if not valid:
                 self.db.append_evidence(
                     EvidenceRecord(

@@ -317,7 +317,8 @@ class CyberneticScheduler:
             if parsed.get("verified_trigger_line") is not None:
                 try:
                     v_line = int(parsed["verified_trigger_line"])
-                    ok_v, cal_v, _ = observer.verify_trigger_line(finding.file_path, v_line)
+                    eff_cwe = str(parsed.get("verified_cwe_id") or finding.cwe_id or "")
+                    ok_v, cal_v, _ = observer.verify_trigger_line(finding.file_path, v_line, cwe_id=eff_cwe)
                     if ok_v:
                         finding.trigger_line = cal_v
                 except (TypeError, ValueError):

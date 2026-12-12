@@ -1032,6 +1032,18 @@ class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
                 self.assertEqual(ranked[1]["finding_id"], "real_null")
                 # 3rd duplicate in same (file, cwe) cluster must be capped out
                 self.assertNotIn("daemon_auth3", [r["finding_id"] for r in ranked])
+
+                # 7. Deterministic `if (...) {` -> inner memory-sink +1 snap (prevents 1-line L1 misses like regexp:954->955)
+                (repo_root / "ecmascript" / "base" / "snap_test.cpp").write_text(
+                    "void f(char *q, char c) {\n    if (q != nullptr) {\n        *q++ = c;\n    }\n}\n",
+                    encoding="utf-8",
+                )
+                ok_ms, ln_ms, txt_ms = obs.verify_trigger_line(
+                    "ecmascript/base/snap_test.cpp", 2, cwe_id="CWE-121"
+                )
+                self.assertTrue(ok_ms)
+                self.assertEqual(ln_ms, 3)
+                self.assertIn("*q++ = c;", txt_ms)
             finally:
                 db.close()
 
