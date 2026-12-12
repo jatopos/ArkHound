@@ -138,15 +138,16 @@ def rank_onsite_candidates(
     scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
 
     selected: list[dict[str, Any]] = []
-    seen_loc: set[tuple[str, int]] = set()
+    seen_locs: list[tuple[str, int]] = []
     cluster_cnt: dict[tuple[str, str], int] = {}
 
     for p_score, _, _, f in scored:
-        loc = (str(f["file_path"]), int(f["trigger_line"]))
-        if loc in seen_loc:
+        fp = str(f["file_path"])
+        ln = int(f["trigger_line"])
+        if any(sfp == fp and abs(sln - ln) <= 8 for sfp, sln in seen_locs):
             continue
-        seen_loc.add(loc)
-        ck = (str(f["file_path"]), str(f.get("cwe_id") or "").upper())
+        seen_locs.append((fp, ln))
+        ck = (fp, str(f.get("cwe_id") or "").upper())
         if cluster_cnt.get(ck, 0) >= max_per_cluster:
             continue
         cluster_cnt[ck] = cluster_cnt.get(ck, 0) + 1
@@ -294,7 +295,13 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
     if not git_repo_path:
         suffix = repo_lower.split("_", 1)[1] if "_" in repo_lower else repo_lower
         leaf = Path(cand_rel).name.lower()
-        cand_names = {f"{suffix}_repo", f"{leaf}_repo", f"{repo_lower}_repo"}
+        abbrevs = {
+            suffix.replace("certificate", "cert"),
+            leaf.replace("certificate", "cert"),
+            suffix.replace("_engine", ""),
+            leaf.replace("_engine", ""),
+        }
+        cand_names = {f"{x}_repo" for x in ({suffix, leaf, repo_lower} | abbrevs) if x}
         for anc in list(oh_root.parents)[:4]:
             for cname in cand_names:
                 cdir = anc / cname
@@ -393,10 +400,15 @@ class CompetitionOrchestrator:
         survived = rank_onsite_candidates(raw_survived, max_per_cluster=2, max_total=max_l1_submissions)
         submissions: list[dict[str, Any]] = []
         hit_tracks: set[str] = set()
+        hit_locs: list[tuple[str, int]] = []
 
         for finding in survived:
             fid = finding["finding_id"]
-            l1_answer = _format_l1_path(target, str(finding["file_path"]), int(finding["trigger_line"]))
+            f_path = str(finding["file_path"])
+            f_line = int(finding["trigger_line"])
+            if any(hf == f_path and abs(hl - f_line) <= 15 for hf, hl in hit_locs):
+                continue
+            l1_answer = _format_l1_path(target, f_path, f_line)
             track_report: dict[str, Any] = {
                 "finding_id": fid,
                 "onsite_score": finding.get("_onsite_score"),
@@ -440,6 +452,7 @@ class CompetitionOrchestrator:
 
                     track_str = str(active_track)
                     hit_tracks.add(track_str)
+                    hit_locs.append((f_path, f_line))
                     track_report["track_id"] = track_str
 
                     # Check live track levels so we never waste attempts on already-Solved L2/L3
