@@ -57,7 +57,7 @@ def compute_pre_baseline_git_heat(
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=20,
+            timeout=60,
             check=False,
         )
         if proc.returncode != 0 or not proc.stdout:
