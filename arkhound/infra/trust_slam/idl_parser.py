@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .ipc_stub_parser import AUTH_CHECK_RE, SENSITIVE_SINK_RE, _find_matching_brace, _offset_to_line
 
-IDL_INTERFACE_RE = re.compile(r"\binterface\s+([A-Za-z_]\w*)\s*\{")
+IDL_INTERFACE_RE = re.compile(r"\binterface\s+(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)\s*\{")
 IDL_METHOD_RE = re.compile(
     r"(?:\[([^\]]*)\]\s*)*"
     r"(?:void|boolean|byte|short|int|long|float|double|String|unsigned\s+\w+|List<[^>]+>|Map<[^>]+>|[A-Za-z_][\w:]*)\s+"
@@ -173,7 +173,7 @@ def analyze_idl_server_rpcs(repo_root: Path, *, untrusted_selinux: bool = False)
 
     cls_alt = "|".join(re.escape(c) for c in sorted(target_classes, key=len, reverse=True))
     method_def_re = re.compile(
-        rf"^[ \t]*(?:[\w:<>&*]+[ \t]+)*({cls_alt})::([A-Za-z_]\w*)[ \t]*\(([^;{{}}]{{0,400}})\)[ \t]*(?:const[ \t]*)?(?:\r?\n[ \t]*)?\{{",
+        rf"^[ \t]*(?:[\w:<>&*,]+[ \t]+)*({cls_alt})::([A-Za-z_]\w*)[ \t]*\(([^;{{}}]{{0,700}})\)[ \t]*(?:const[ \t]*)?(?:override[ \t]*)?(?:\r?\n[ \t]*)?\{{",
         re.MULTILINE,
     )
 
