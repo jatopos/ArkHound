@@ -651,6 +651,16 @@ class TestWorkerRunnerAndWatchdog(unittest.TestCase):
                     extract_tool_calls(dsml_broken),
                     [("find_callers", {"symbol": "Foo"})],
                 )
+                dsml_mangled = (
+                    '<｜｜DSML｜｜ invoke name="read_lines">'
+                    '<｜｜DSML｜｜ parameter name="file_path" string="true">sample.cpp｜｜DSML｜｜ parameter>'
+                    '<｜｜DSML｜｜ parameter name="start_line" string="false">1</｜｜DSML｜｜>'
+                    '<｜｜DSML｜｜ parameter name="end_line" string="false">100</｜｜DSML｜｜>'
+                )
+                self.assertEqual(
+                    extract_tool_calls(dsml_mangled),
+                    [("read_lines", {"file_path": "sample.cpp", "start_line": 1, "end_line": 100})],
+                )
 
                 # Watchdog recovers from a transient crash on attempt 1 and completes on attempt 2
                 attempts = {"n": 0}

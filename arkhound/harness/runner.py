@@ -25,12 +25,10 @@ from .model_router import VOIModelRouter
 from .tools import RepoReadOnlyTools
 
 TOOL_CALL_OPEN_RE = re.compile(r"<tool_call>\s*", re.IGNORECASE)
-DSML_INVOKE_RE = re.compile(
-    r"<[|｜]+DSML[|｜]+\s*invoke\s+name=\"([^\"]+)\"\s*>(.*?)</[|｜]+DSML[|｜]+\s*invoke\s*>",
-    re.DOTALL,
-)
+DSML_INVOKE_OPEN_RE = re.compile(r"<[|｜]+DSML[|｜]+\s*invoke\s+name=\"([^\"]+)\"\s*>", re.DOTALL)
 DSML_PARAM_RE = re.compile(
-    r"<[|｜]+DSML[|｜]+\s*parameter\s+name=\"([^\"]+)\"(?:\s+string=\"(true|false)\")?\s*>(.*?)</[|｜]+DSML[|｜]+\s*parameter\s*>",
+    r"<[|｜]+DSML[|｜]+\s*parameter\s+name=\"([^\"]+)\"(?:\s+string=\"(true|false)\")?\s*>"
+    r"([^<|｜]*?)(?=(?:</?)?[|｜]+DSML|<|$)",
     re.DOTALL,
 )
 KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
@@ -48,7 +46,7 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
 
 
 def extract_tool_calls(text: str) -> list[tuple[str, dict[str, Any]]]:
-    """Parse tool calls across standard `<tool_call>{...}`, DSML XML invokes, and unclosed tags."""
+    """Parse tool calls across standard `<tool_call>{...}`, DSML XML invokes (even mangled), and bare JSON."""
     calls: list[tuple[str, dict[str, Any]]] = []
     decoder = json.JSONDecoder()
 
@@ -68,21 +66,27 @@ def extract_tool_calls(text: str) -> list[tuple[str, dict[str, Any]]]:
             t_args = obj.get("args") if isinstance(obj.get("args"), dict) else {}
             calls.append((t_name, t_args))
 
-    # 2. DeepSeek native DSML XML invoke syntax (`<｜DSML｜invoke name="...">`)
+    # 2. DeepSeek native DSML XML invoke syntax (tolerant of mangled closing tags)
     if not calls:
-        for inv_m in DSML_INVOKE_RE.finditer(text):
+        invokes = list(DSML_INVOKE_OPEN_RE.finditer(text))
+        for idx, inv_m in enumerate(invokes):
             t_name = inv_m.group(1).strip()
-            body = inv_m.group(2)
+            body_start = inv_m.end()
+            body_end = invokes[idx + 1].start() if idx + 1 < len(invokes) else len(text)
+            body = text[body_start:body_end]
             t_args: dict[str, Any] = {}
             for pm in DSML_PARAM_RE.finditer(body):
                 p_name = pm.group(1).strip()
                 is_str = pm.group(2)
                 raw_val = pm.group(3).strip()
+                if p_name in t_args:
+                    continue
                 if is_str == "false":
                     try:
                         t_args[p_name] = json.loads(raw_val)
                     except json.JSONDecodeError:
-                        t_args[p_name] = raw_val
+                        m_int = re.match(r"^-?\d+", raw_val)
+                        t_args[p_name] = int(m_int.group(0)) if m_int else raw_val
                 else:
                     t_args[p_name] = raw_val
             if t_name:
@@ -265,7 +269,10 @@ class WorkerRunner:
                     pruned_summary = str(t_args.get("keep_summary", "")).strip()
                     result_str = "[CONTEXT_PRUNED] Retained structured summary."
                 else:
-                    result_str = tools.dispatch(t_name, t_args)
+                    try:
+                        result_str = tools.dispatch(t_name, t_args)
+                    except Exception as exc:
+                        result_str = f"[TOOL_ERROR] {t_name}: {exc}"
 
                 self._append_jsonl(
                     log_path,
