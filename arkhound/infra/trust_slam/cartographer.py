@@ -1,0 +1,184 @@
+"""OH-TrustSLAM Cartographer: fuses 4-layer trust boundaries into the Active SLAM Frontier.
+
+Also provides `map_pr_delta()` for incremental PR-level trust-boundary auditing (CI governance).
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+from arkhound.config import AppConfig, RepoTarget
+from arkhound.controller.state_db import StateDB, SurfaceNode
+
+from .ipc_stub_parser import analyze_stub_file, parse_sa_profiles
+from .net_media_parser import analyze_dsoftbus_repo, analyze_media_repo
+from .selinux_parser import SelinuxPolicyIndex
+
+DIFF_FILE_RE = re.compile(r"^\+\+\+\s+b/(.+)$")
+DIFF_HUNK_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,(\d+))?\s+@@")
+
+
+def _module_group_for_path(rel_path: str) -> str:
+    parts = Path(rel_path).parts
+    if len(parts) >= 3:
+        return "/".join(parts[:3])
+    if len(parts) >= 2:
+        return "/".join(parts[:2])
+    return parts[0] if parts else "root"
+
+
+class TrustSlamCartographer:
+    """Zero-token deterministic cartographer for OpenHarmony C/C++ repositories."""
+
+    def __init__(self, cfg: AppConfig, db: StateDB) -> None:
+        self.cfg = cfg
+        self.db = db
+        self.selinux = SelinuxPolicyIndex.from_sepolicy_dir(cfg.sepolicy_root)
+
+    def map_repository(self, target: RepoTarget) -> list[SurfaceNode]:
+        repo_root = self.cfg.resolve_repo_path(target.name)
+        if not repo_root.exists():
+            raise FileNotFoundError(f"Repository path does not exist: {repo_root}")
+
+        nodes: list[SurfaceNode] = []
+
+        # Layer 1-3: Always scan SA/IPC stubs if present (even distributed/media repos expose SA IPC)
+        sa_profiles = parse_sa_profiles(repo_root)
+        repo_callers: set[str] = set()
+        for prof in sa_profiles:
+            repo_callers.update(self.selinux.get_callers_for_sa(prof["sa_id"], prof["process"]))
+        if not repo_callers:
+            repo_callers.update(self.selinux.get_callers_for_sa(None, target.name))
+        sorted_callers = sorted(repo_callers)
+        untrusted_reachable = self.selinux.has_untrusted_caller(sorted_callers)
+
+        for cpp_file in repo_root.rglob("*.cpp"):
+            parts_lower = {p.lower() for p in cpp_file.parts}
+            if parts_lower & {"test", "tests", "unittest", "fuzztest", "mock"}:
+                continue
+            handlers = analyze_stub_file(cpp_file, repo_root)
+            for h in handlers:
+                score = 20.0
+                if untrusted_reachable or not sorted_callers:
+                    # If sepolicy is absent in partial checkout, do not drop nodes; boost when confirmed reachable.
+                    score += 25.0 if untrusted_reachable else 10.0
+                if h.pre_auth_reads > 0:
+                    score += min(35.0, 15.0 + 5.0 * h.pre_auth_reads)
+                if h.privilege_delta:
+                    score += 30.0
+                if not h.auth_checks and h.parcel_reads:
+                    score += 20.0
+                if h.sensitive_sinks:
+                    score += 15.0
+
+                node_id = f"{target.name}::{h.class_name}::{h.method_name}::{h.ipc_code or h.start_line}"
+                nodes.append(
+                    SurfaceNode(
+                        node_id=node_id,
+                        repo=target.name,
+                        module_group=f"{_module_group_for_path(h.file_path)}::{h.class_name}",
+                        archetype="SA_IPC",
+                        file_path=h.file_path,
+                        start_line=h.start_line,
+                        end_line=h.end_line,
+                        symbol=f"{h.class_name}::{h.method_name}",
+                        ipc_code=h.ipc_code,
+                        selinux_callers=sorted_callers,
+                        auth_summary={
+                            "auth_checks": [{"line": ln, "fn": fn} for ln, fn in h.auth_checks],
+                            "parcel_reads": [{"line": ln, "fn": fn} for ln, fn in h.parcel_reads[:20]],
+                            "sensitive_sinks": [{"line": ln, "fn": fn} for ln, fn in h.sensitive_sinks[:15]],
+                            "untrusted_selinux_reachable": untrusted_reachable,
+                        },
+                        pre_auth_reads=h.pre_auth_reads,
+                        privilege_delta=h.privilege_delta,
+                        priority_score=round(score, 2),
+                    )
+                )
+
+        # Archetype-specific network / media static entry points
+        if target.archetype == "DSOFTBUS_NET":
+            for entry in analyze_dsoftbus_repo(repo_root):
+                node_id = f"{target.name}::NET::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+                nodes.append(
+                    SurfaceNode(
+                        node_id=node_id,
+                        repo=target.name,
+                        module_group=_module_group_for_path(entry.file_path),
+                        archetype="DSOFTBUS_NET",
+                        file_path=entry.file_path,
+                        start_line=entry.start_line,
+                        end_line=entry.end_line,
+                        symbol=entry.symbol,
+                        auth_summary={"risk_signals": entry.risk_signals},
+                        priority_score=round(entry.score_bonus, 2),
+                    )
+                )
+        elif target.archetype == "MEDIA_PARSER":
+            for entry in analyze_media_repo(repo_root):
+                node_id = f"{target.name}::MEDIA::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+                nodes.append(
+                    SurfaceNode(
+                        node_id=node_id,
+                        repo=target.name,
+                        module_group=_module_group_for_path(entry.file_path),
+                        archetype="MEDIA_PARSER",
+                        file_path=entry.file_path,
+                        start_line=entry.start_line,
+                        end_line=entry.end_line,
+                        symbol=entry.symbol,
+                        auth_summary={"risk_signals": entry.risk_signals},
+                        priority_score=round(entry.score_bonus, 2),
+                    )
+                )
+
+        if nodes:
+            self.db.upsert_surface_nodes(nodes)
+        return nodes
+
+    def map_pr_delta(
+        self,
+        target: RepoTarget,
+        base_ref: str,
+        head_ref: str = "HEAD",
+    ) -> list[SurfaceNode]:
+        """Incremental PR-Delta CI mode: isolate only trust-boundary nodes touched by a git diff."""
+        repo_root = self.cfg.resolve_repo_path(target.name)
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "diff", "--unified=0", f"{base_ref}..{head_ref}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
+
+        changed_ranges: dict[str, list[tuple[int, int]]] = {}
+        current_file: str | None = None
+        for line in proc.stdout.splitlines():
+            fm = DIFF_FILE_RE.match(line)
+            if fm:
+                current_file = fm.group(1).strip()
+                changed_ranges.setdefault(current_file, [])
+                continue
+            hm = DIFF_HUNK_RE.match(line)
+            if hm and current_file:
+                start = int(hm.group(1))
+                count = int(hm.group(2)) if hm.group(2) is not None else 1
+                changed_ranges[current_file].append((start, start + max(count, 1) - 1))
+
+        all_nodes = self.map_repository(target)
+        impacted: list[SurfaceNode] = []
+        for node in all_nodes:
+            ranges = changed_ranges.get(node.file_path)
+            if not ranges:
+                continue
+            if any(not (end < node.start_line or start > node.end_line) for start, end in ranges):
+                node.priority_score = round(node.priority_score + 40.0, 2)
+                impacted.append(node)
+
+        if impacted:
+            self.db.upsert_surface_nodes(impacted)
+        return impacted

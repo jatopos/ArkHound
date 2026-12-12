@@ -1,0 +1,98 @@
+# ArkHound Configuration Template
+# Copy to config.yaml and set API keys via environment variables.
+
+workspace_root: "./runs/default"
+ohos_source_root: "./ohos_src/OpenHarmony-v7.0-Release"
+sepolicy_root: "./ohos_src/OpenHarmony-v7.0-Release/base/security/selinux_adapter"
+release_tag: "OpenHarmony-7.0-Release"
+upstream_ref: "origin/master"
+
+# Competition target repos (OpenHarmony CTF Finals 10 repos)
+repos:
+  - name: "account_os_account"
+    rel_path: "base/account/os_account"
+    archetype: "SA_IPC"
+  - name: "ability_ability_runtime"
+    rel_path: "foundation/ability/ability_runtime"
+    archetype: "SA_IPC"
+  - name: "communication_dsoftbus"
+    rel_path: "foundation/communication/dsoftbus"
+    archetype: "DSOFTBUS_NET"
+  - name: "security_access_token"
+    rel_path: "base/security/access_token"
+    archetype: "SA_IPC"
+  - name: "bundlemanager_bundle_framework"
+    rel_path: "foundation/bundlemanager/bundle_framework"
+    archetype: "SA_IPC"
+  - name: "ability_dmsfwk"
+    rel_path: "foundation/ability/dmsfwk"
+    archetype: "SA_IPC"
+  - name: "distributeddatamgr_datamgr_service"
+    rel_path: "foundation/distributeddatamgr/datamgr_service"
+    archetype: "DSOFTBUS_NET"
+  - name: "ability_form_fwk"
+    rel_path: "foundation/ability/form_fwk"
+    archetype: "SA_IPC"
+  - name: "multimedia_player_framework"
+    rel_path: "foundation/multimedia/player_framework"
+    archetype: "MEDIA_PARSER"
+  - name: "multimedia_image_framework"
+    rel_path: "foundation/multimedia/image_framework"
+    archetype: "MEDIA_PARSER"
+
+# VOI-Router 3-Tier LLM Config (Tier 0 is local deterministic static analysis)
+models:
+  tier1:
+    provider: "openai_compat"          # openai_compat | anthropic | gemini
+    model: "deepseek-chat"
+    base_url: "https://api.deepseek.com/v1"
+    api_key_envs: ["DEEPSEEK_API_KEY"]
+    input_cost_per_1m: 0.27
+    cached_input_cost_per_1m: 0.07
+    output_cost_per_1m: 1.10
+    max_tokens: 4096
+    temperature: 0.1
+  tier2:
+    provider: "anthropic"
+    model: "claude-sonnet-4-20250514"
+    base_url: "https://api.anthropic.com"
+    api_key_envs: ["ANTHROPIC_API_KEY"]
+    input_cost_per_1m: 3.00
+    cached_input_cost_per_1m: 0.30
+    output_cost_per_1m: 15.00
+    max_tokens: 8192
+    temperature: 0.1
+  tier3:
+    provider: "anthropic"
+    model: "claude-opus-4-20250514"
+    base_url: "https://api.anthropic.com"
+    api_key_envs: ["ANTHROPIC_API_KEY"]
+    input_cost_per_1m: 15.00
+    cached_input_cost_per_1m: 1.50
+    output_cost_per_1m: 75.00
+    max_tokens: 8192
+    temperature: 0.0
+
+budget:
+  max_total_usd: 100.0
+  max_concurrency: 6
+  max_worker_turns: 14
+  max_context_chars: 120000
+  escalate_confidence_min: 0.45
+  escalate_confidence_max: 0.85
+
+platform:
+  base_url: "https://thuctf.tsinghua.edu.cn/harmonyctf"
+  token_env: "OH_CTF_TOKEN"
+  contest_id: ""
+  max_attempts_per_vuln: 10
+  safe_attempt_cap: 8
+  auto_submit: false                   # Require explicit opt-in before submitting
+
+sanitizer:
+  forbidden_terms:
+    - "YOUR_TEAM_NAME"
+    - "YOUR_REAL_NAME"
+    - "YOUR_UNIVERSITY"
+  strip_absolute_paths: true
+  strip_emails_and_phones: true

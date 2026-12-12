@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Runtime state & secrets
+config.yaml
+.env
+*.env
+*.db
+*.db-wal
+*.db-shm
+runs/
+logs/
+exports/
+ohos_src/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,200 @@
+"""Typed configuration loader for ArkHound."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+@dataclass(slots=True)
+class RepoTarget:
+    name: str
+    rel_path: str
+    archetype: str  # SA_IPC | DSOFTBUS_NET | MEDIA_PARSER
+
+
+@dataclass(slots=True)
+class ModelTierConfig:
+    provider: str = "openai_compat"  # openai_compat | anthropic | gemini
+    model: str = "deepseek-chat"
+    base_url: str = "https://api.deepseek.com/v1"
+    api_key_envs: list[str] = field(default_factory=lambda: ["OPENAI_API_KEY"])
+    input_cost_per_1m: float = 0.5
+    cached_input_cost_per_1m: float = 0.1
+    output_cost_per_1m: float = 1.5
+    max_tokens: int = 4096
+    temperature: float = 0.1
+    timeout_s: float = 120.0
+
+    def resolve_api_keys(self) -> list[str]:
+        keys: list[str] = []
+        for env_name in self.api_key_envs:
+            val = os.environ.get(env_name, "").strip()
+            if val:
+                keys.extend([k.strip() for k in val.split(",") if k.strip()])
+        return keys
+
+
+@dataclass(slots=True)
+class BudgetConfig:
+    max_total_usd: float = 100.0
+    max_concurrency: int = 4
+    max_worker_turns: int = 14
+    max_context_chars: int = 120_000
+    escalate_confidence_min: float = 0.45
+    escalate_confidence_max: float = 0.85
+
+
+@dataclass(slots=True)
+class PlatformConfig:
+    base_url: str = "https://thuctf.tsinghua.edu.cn/harmonyctf"
+    token_env: str = "OH_CTF_TOKEN"
+    contest_id: str = ""
+    max_attempts_per_vuln: int = 10
+    safe_attempt_cap: int = 8
+    auto_submit: bool = False
+
+    def resolve_token(self) -> str:
+        return os.environ.get(self.token_env, "").strip()
+
+
+@dataclass(slots=True)
+class SanitizerConfig:
+    forbidden_terms: list[str] = field(default_factory=list)
+    strip_absolute_paths: bool = True
+    strip_emails_and_phones: bool = True
+
+
+DEFAULT_FINALS_REPOS: list[RepoTarget] = [
+    RepoTarget("account_os_account", "base/account/os_account", "SA_IPC"),
+    RepoTarget("ability_ability_runtime", "foundation/ability/ability_runtime", "SA_IPC"),
+    RepoTarget("communication_dsoftbus", "foundation/communication/dsoftbus", "DSOFTBUS_NET"),
+    RepoTarget("security_access_token", "base/security/access_token", "SA_IPC"),
+    RepoTarget("bundlemanager_bundle_framework", "foundation/bundlemanager/bundle_framework", "SA_IPC"),
+    RepoTarget("ability_dmsfwk", "foundation/ability/dmsfwk", "SA_IPC"),
+    RepoTarget("distributeddatamgr_datamgr_service", "foundation/distributeddatamgr/datamgr_service", "DSOFTBUS_NET"),
+    RepoTarget("ability_form_fwk", "foundation/ability/form_fwk", "SA_IPC"),
+    RepoTarget("multimedia_player_framework", "foundation/multimedia/player_framework", "MEDIA_PARSER"),
+    RepoTarget("multimedia_image_framework", "foundation/multimedia/image_framework", "MEDIA_PARSER"),
+]
+
+
+@dataclass(slots=True)
+class AppConfig:
+    workspace_root: Path = Path("./runs/default")
+    ohos_source_root: Path = Path("./ohos_src/OpenHarmony-v7.0-Release")
+    sepolicy_root: Path = Path("./ohos_src/OpenHarmony-v7.0-Release/base/security/selinux_adapter")
+    release_tag: str = "OpenHarmony-7.0-Release"
+    upstream_ref: str = "origin/master"
+    repos: list[RepoTarget] = field(default_factory=lambda: list(DEFAULT_FINALS_REPOS))
+    tier1: ModelTierConfig = field(default_factory=ModelTierConfig)
+    tier2: ModelTierConfig = field(default_factory=ModelTierConfig)
+    tier3: ModelTierConfig = field(default_factory=ModelTierConfig)
+    budget: BudgetConfig = field(default_factory=BudgetConfig)
+    platform: PlatformConfig = field(default_factory=PlatformConfig)
+    sanitizer: SanitizerConfig = field(default_factory=SanitizerConfig)
+
+    @property
+    def db_path(self) -> Path:
+        return self.workspace_root / "arkhound.db"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.workspace_root / "logs"
+
+    def get_tier_config(self, tier: int) -> ModelTierConfig:
+        if tier <= 1:
+            return self.tier1
+        if tier == 2:
+            return self.tier2
+        return self.tier3
+
+    def resolve_repo_path(self, repo_name: str) -> Path:
+        for repo in self.repos:
+            if repo.name == repo_name:
+                direct = self.ohos_source_root / repo.name
+                if direct.exists():
+                    return direct
+                return self.ohos_source_root / repo.rel_path
+        return self.ohos_source_root / repo_name
+
+
+def _parse_tier(raw: dict[str, Any] | None, fallback: ModelTierConfig) -> ModelTierConfig:
+    if not raw:
+        return fallback
+    return ModelTierConfig(
+        provider=str(raw.get("provider", fallback.provider)),
+        model=str(raw.get("model", fallback.model)),
+        base_url=str(raw.get("base_url", fallback.base_url)),
+        api_key_envs=list(raw.get("api_key_envs", fallback.api_key_envs)),
+        input_cost_per_1m=float(raw.get("input_cost_per_1m", fallback.input_cost_per_1m)),
+        cached_input_cost_per_1m=float(raw.get("cached_input_cost_per_1m", fallback.cached_input_cost_per_1m)),
+        output_cost_per_1m=float(raw.get("output_cost_per_1m", fallback.output_cost_per_1m)),
+        max_tokens=int(raw.get("max_tokens", fallback.max_tokens)),
+        temperature=float(raw.get("temperature", fallback.temperature)),
+        timeout_s=float(raw.get("timeout_s", fallback.timeout_s)),
+    )
+
+
+def load_config(path: str | Path | None = None) -> AppConfig:
+    cfg = AppConfig()
+    if path is None:
+        return cfg
+    cfg_path = Path(path)
+    if not cfg_path.exists():
+        raise FileNotFoundError(f"Config file not found: {cfg_path}")
+
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    cfg.workspace_root = Path(data.get("workspace_root", cfg.workspace_root))
+    cfg.ohos_source_root = Path(data.get("ohos_source_root", cfg.ohos_source_root))
+    cfg.sepolicy_root = Path(data.get("sepolicy_root", cfg.sepolicy_root))
+    cfg.release_tag = str(data.get("release_tag", cfg.release_tag))
+    cfg.upstream_ref = str(data.get("upstream_ref", cfg.upstream_ref))
+
+    if "repos" in data and isinstance(data["repos"], list):
+        cfg.repos = [
+            RepoTarget(
+                name=str(r["name"]),
+                rel_path=str(r.get("rel_path", r["name"])),
+                archetype=str(r.get("archetype", "SA_IPC")),
+            )
+            for r in data["repos"]
+        ]
+
+    models_raw = data.get("models") or {}
+    cfg.tier1 = _parse_tier(models_raw.get("tier1"), cfg.tier1)
+    cfg.tier2 = _parse_tier(models_raw.get("tier2"), cfg.tier2)
+    cfg.tier3 = _parse_tier(models_raw.get("tier3"), cfg.tier3)
+
+    if b := data.get("budget"):
+        cfg.budget = BudgetConfig(
+            max_total_usd=float(b.get("max_total_usd", cfg.budget.max_total_usd)),
+            max_concurrency=int(b.get("max_concurrency", cfg.budget.max_concurrency)),
+            max_worker_turns=int(b.get("max_worker_turns", cfg.budget.max_worker_turns)),
+            max_context_chars=int(b.get("max_context_chars", cfg.budget.max_context_chars)),
+            escalate_confidence_min=float(b.get("escalate_confidence_min", cfg.budget.escalate_confidence_min)),
+            escalate_confidence_max=float(b.get("escalate_confidence_max", cfg.budget.escalate_confidence_max)),
+        )
+
+    if p := data.get("platform"):
+        cfg.platform = PlatformConfig(
+            base_url=str(p.get("base_url", cfg.platform.base_url)),
+            token_env=str(p.get("token_env", cfg.platform.token_env)),
+            contest_id=str(p.get("contest_id", cfg.platform.contest_id)),
+            max_attempts_per_vuln=int(p.get("max_attempts_per_vuln", cfg.platform.max_attempts_per_vuln)),
+            safe_attempt_cap=int(p.get("safe_attempt_cap", cfg.platform.safe_attempt_cap)),
+            auto_submit=bool(p.get("auto_submit", cfg.platform.auto_submit)),
+        )
+
+    if s := data.get("sanitizer"):
+        cfg.sanitizer = SanitizerConfig(
+            forbidden_terms=list(s.get("forbidden_terms", [])),
+            strip_absolute_paths=bool(s.get("strip_absolute_paths", True)),
+            strip_emails_and_phones=bool(s.get("strip_emails_and_phones", True)),
+        )
+
+    return cfg
