@@ -38,16 +38,21 @@ HIGH_SIGNAL_NDAY_CWES: frozenset[str] = frozenset(
         "CWE-121",
         "CWE-122",
         "CWE-125",
+        "CWE-129",
         "CWE-190",
         "CWE-191",
         "CWE-22",
+        "CWE-284",
         "CWE-362",
         "CWE-369",
         "CWE-415",
         "CWE-416",
         "CWE-476",
         "CWE-617",
+        "CWE-639",
         "CWE-674",
+        "CWE-754",
+        "CWE-755",
         "CWE-78",
         "CWE-787",
         "CWE-835",
@@ -112,6 +117,14 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
         score += 0.16
     elif cwe in LOW_SIGNAL_SMELL_CWES:
         score -= 0.25
+
+    # Server-side trust-boundary boost: privileged services/ server code outranks client-side SDK/framework code
+    if fp_lower.startswith("services/") or "/server/" in fp_lower or fp_lower.endswith(("_service.cpp", "_server.cpp")):
+        score += 0.12
+    elif fp_lower.startswith(("framework/", "frameworks/", "interfaces/")) and not any(
+        k in fp_lower for k in ("_service.", "_server.", "_listen.")
+    ):
+        score -= 0.06
 
     # Slight nudge so non-LOW real crashes edge out LOW nits at identical confidence
     if sev in {"CRITICAL", "HIGH"}:
