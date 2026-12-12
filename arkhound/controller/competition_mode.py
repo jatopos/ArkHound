@@ -416,9 +416,10 @@ class CompetitionOrchestrator:
         min_priority: float = 20.0,
         dry_run: bool = True,
         variant_hunt: bool = False,
+        run_hunters: bool = True,
         max_l1_submissions: int = 12,
     ) -> dict[str, Any]:
-        """Run end-to-end Preflight -> Map -> Audit/Falsify -> Precision-Ranked L1 -> Lazy L2/L3 with fallback."""
+        """Run end-to-end Preflight -> Map -> Repo Hunters + Audit/Falsify -> Precision-Ranked L1 -> Lazy L2/L3."""
         t_start = time.perf_counter()
         # Ensure target is registered in cfg.repos so scheduler resolves subdir/git_repo_path/baseline_ref
         if not any(r.name == target.name and r.subdir == target.subdir for r in self.cfg.repos):
@@ -432,17 +433,41 @@ class CompetitionOrchestrator:
                 raise SubmissionGuardError(f"Aborted before audit: {reason}")
 
         mapped_nodes = self.cartographer.map_repository(target)
+
+        hunter_summary: dict[str, Any] | None = None
+        if run_hunters:
+            hunter_summary = await self.scheduler.run_repo_hunters(
+                target,
+                max_turns=12,
+                mode="onsite",
+                run_bisect=False,
+                check_upstream=False,
+                generate_remediation=False,
+            )
+
         # Fast onsite mode with LAZY L2 bisect: skip expensive git bisect until a finding's L1 hits a real Track!
-        audit_summary = await self.scheduler.run_audit_loop(
-            repo_filter=target.name,
-            max_nodes=max_nodes,
-            min_priority=min_priority,
-            mode="onsite",
-            run_bisect=False,
-            check_upstream=False,
-            generate_remediation=False,
-            variant_hunt=variant_hunt,
-        )
+        if max_nodes == 0:
+            audit_summary = {
+                "mode": "onsite",
+                "processed_nodes": 0,
+                "batch_screened_clean": 0,
+                "confirmed_findings": 0,
+                "variant_nodes_audited": 0,
+                "variant_confirmed": 0,
+                "total_spend_usd": round(self.db.get_total_spend_usd(), 4),
+                "coverage": self.db.get_coverage_summary(),
+            }
+        else:
+            audit_summary = await self.scheduler.run_audit_loop(
+                repo_filter=target.name,
+                max_nodes=max_nodes,
+                min_priority=min_priority,
+                mode="onsite",
+                run_bisect=False,
+                check_upstream=False,
+                generate_remediation=False,
+                variant_hunt=variant_hunt,
+            )
 
         raw_survived = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
         if target.subdir:
@@ -632,6 +657,7 @@ class CompetitionOrchestrator:
             "dry_run": dry_run,
             "elapsed_seconds": round(time.perf_counter() - t_start, 2),
             "mapped_nodes": len(mapped_nodes),
+            "hunter_summary": hunter_summary,
             "audit_summary": audit_summary,
             "survived_total": len(raw_survived),
             "submitted_candidates": len(submissions),
@@ -647,6 +673,7 @@ class CompetitionOrchestrator:
         min_priority: float = 25.0,
         dry_run: bool = True,
         variant_hunt: bool = False,
+        run_hunters: bool = True,
         include_solved: bool = False,
         max_challenges: int | None = None,
     ) -> dict[str, Any]:
@@ -715,6 +742,7 @@ class CompetitionOrchestrator:
                     min_priority=min_priority,
                     dry_run=dry_run,
                     variant_hunt=variant_hunt,
+                    run_hunters=run_hunters,
                 )
                 results.append(res)
             except SubmissionGuardError as exc:

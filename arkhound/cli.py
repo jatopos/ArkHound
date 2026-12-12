@@ -140,14 +140,17 @@ def _cmd_compete(args: argparse.Namespace) -> int:
         router = VOIModelRouter(cfg, db)
         orch = CompetitionOrchestrator(cfg, db, router)
         try:
+            eff_max_nodes = 0 if args.hunters_only else args.max_nodes
+            eff_run_hunters = True if args.hunters_only else (not args.no_hunters)
             res = await orch.solve_challenge(
                 game_id=game_id,
                 challenge_id=args.challenge_id,
                 target=target,
-                max_nodes=args.max_nodes,
+                max_nodes=eff_max_nodes,
                 min_priority=args.min_priority,
                 dry_run=not args.live,
                 variant_hunt=args.variant_hunt,
+                run_hunters=eff_run_hunters,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
         finally:
@@ -179,12 +182,15 @@ def _cmd_compete_all(args: argparse.Namespace) -> int:
         router = VOIModelRouter(cfg, db)
         orch = CompetitionOrchestrator(cfg, db, router)
         try:
+            eff_max_nodes = 0 if args.hunters_only else args.max_nodes
+            eff_run_hunters = True if args.hunters_only else (not args.no_hunters)
             res = await orch.solve_all_challenges(
                 game_id=game_id,
-                max_nodes_per_challenge=args.max_nodes,
+                max_nodes_per_challenge=eff_max_nodes,
                 min_priority=args.min_priority,
                 dry_run=not args.live,
                 variant_hunt=args.variant_hunt,
+                run_hunters=eff_run_hunters,
                 include_solved=args.include_solved,
                 max_challenges=args.max_challenges,
             )
@@ -485,6 +491,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes to audit")
     p_comp.add_argument("--min-priority", type=float, default=20.0, help="Minimum static priority threshold")
     p_comp.add_argument("--variant-hunt", action="store_true", help="Enable bounded sibling/twin variant expansion")
+    p_comp.add_argument("--no-hunters", action="store_true", help="Disable Repo-Wide Autonomous Hypothesis Hunters")
+    p_comp.add_argument("--hunters-only", action="store_true", help="Run ONLY Repo-Wide Hunters (skips bottom-up node frontier)")
     p_comp.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
     p_comp.set_defaults(func=_cmd_compete)
 
@@ -496,6 +504,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_call.add_argument("--max-challenges", type=int, default=None, help="Optional cap on number of challenges to process")
     p_call.add_argument("--include-solved", action="store_true", help="Also re-run already solved challenges")
     p_call.add_argument("--variant-hunt", action="store_true", help="Enable bounded sibling/twin variant expansion")
+    p_call.add_argument("--no-hunters", action="store_true", help="Disable Repo-Wide Autonomous Hypothesis Hunters")
+    p_call.add_argument("--hunters-only", action="store_true", help="Run ONLY Repo-Wide Hunters (skips bottom-up node frontier)")
     p_call.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
     p_call.set_defaults(func=_cmd_compete_all)
 

@@ -319,8 +319,11 @@ class WorkerRunner:
                     ]
                 ctx_chars = sum(len(str(m.get("content") or "")) for m in messages)
                 if ctx_chars > self.cfg.budget.max_context_chars and len(messages) > 6:
-                    # Preserve user task + recent tool interaction window cleanly
-                    messages = [messages[0], *messages[-5:]]
+                    # Preserve user task + recent tool interaction window cleanly without orphaning role="tool" messages
+                    tail_start = max(1, len(messages) - 5)
+                    while tail_start < len(messages) and messages[tail_start].get("role") == "tool":
+                        tail_start += 1
+                    messages = [messages[0], *messages[tail_start:]]
                     ctx_chars = sum(len(str(m.get("content") or "")) for m in messages)
                 if turn == turn_cap - 1:
                     messages.append(

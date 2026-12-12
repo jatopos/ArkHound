@@ -56,7 +56,7 @@ def _salvage_truncated_audit_json(text: str) -> dict[str, Any] | None:
         return None
 
     m_verdict = re.search(r'"verdict"\s*:\s*"([A-Za-z_]+)"', tail)
-    if not m_verdict:
+    if not m_verdict and '"findings"' not in tail:
         return None
     m_conf = re.search(r'"confidence"\s*:\s*([0-9]+(?:\.[0-9]+)?)', tail)
     m_ref = re.search(r'"entry_ref"\s*:\s*"([^"]*)"', tail)
@@ -112,7 +112,7 @@ def _salvage_truncated_audit_json(text: str) -> dict[str, Any] | None:
 
     return {
         "entry_ref": m_ref.group(1) if m_ref else "",
-        "verdict": m_verdict.group(1),
+        "verdict": m_verdict.group(1) if m_verdict else ("CANDIDATE" if findings else "CLEAN"),
         "confidence": float(m_conf.group(1)) if m_conf else 0.5,
         "needs_escalation": bool(m_esc and m_esc.group(1).lower() == "true"),
         "caller_context": m_ctx.group(1) if m_ctx else "untrusted_external",
