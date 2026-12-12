@@ -66,11 +66,22 @@ MAP_BRACKET_DEREF_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\[[^\]\n]+\]\s*->")
 FD_OPEN_RE = re.compile(r"\b(socketpair|socket|open|openat|dup|dup2|CreateFd)\s*\(")
 DIV_VAR_RE = re.compile(r"(?<!/)/\s*([A-Za-z_]\w*)\b(?!/)")
 
-# Lock-Delta concurrency symmetry patterns
-LOCK_ACQUIRE_RE = re.compile(
-    r"(?:\b(?:std::)?(?:lock_guard|unique_lock|shared_lock|scoped_lock)\s*<[^>]+>\s+\w+\s*\(\s*([A-Za-z_]\w*)"
-    r"|\b([A-Za-z_]\w*)\.(?:lock|lock_shared)\s*\(\s*\)"
-    r"|\bpthread_mutex_lock\s*\(\s*&?([A-Za-z_]\w*))"
+LOCK_GUARD_RE = re.compile(
+    r"\b(?:std::)?(?:lock_guard|unique_lock|shared_lock|scoped_lock)\s*<[^>]+>\s+\w+\s*\(\s*([A-Za-z_]\w*)"
+    r"|\bpthread_mutex_lock\s*\(\s*&?([A-Za-z_]\w*)"
+)
+MUTEX_METHOD_LOCK_RE = re.compile(r"\b([A-Za-z_]\w*(?:mutex|mtx|lock)[A-Za-z0-9_]*)\.(?:lock|lock_shared)\s*\(\s*\)", re.IGNORECASE)
+DELIBERATE_NOLOCK_RE = re.compile(r"(?:NoLock|WithoutLock|Locked|UnLock|Unlock|Inner)$", re.IGNORECASE)
+SYMMETRIC_PAIRS: tuple[tuple[str, str], ...] = (
+    ("inc", "dec"),
+    ("add", "remove"),
+    ("add", "del"),
+    ("register", "unregister"),
+    ("create", "destroy"),
+    ("insert", "erase"),
+    ("push", "pop"),
+    ("start", "stop"),
+    ("enable", "disable"),
 )
 MEMBER_MUTATE_RE = re.compile(
     r"(?:\b([A-Za-z_]\w*_)\s*(?:\+\+|--|\+=|-=|\*=|/=|=(?!=))"
@@ -81,6 +92,20 @@ MEMBER_MUTATE_RE = re.compile(
 ATOMIC_DECL_RE = re.compile(r"\b(?:std::)?atomic(?:<[^>]+>|_\w+)\s+([A-Za-z_]\w*_)\b")
 ATOMIC_OP_RE = re.compile(r"\b([A-Za-z_]\w*_)\.(?:fetch_add|fetch_sub|store|exchange|compare_exchange)\s*\(")
 CTOR_DTOR_NAME_RE = re.compile(r"(?:^~|::\s*~)")
+
+
+def _has_symmetric_twin(short_name: str, locked_func_names: set[str]) -> bool:
+    low = short_name.lower()
+    for a, b in SYMMETRIC_PAIRS:
+        if a in low:
+            twin = low.replace(a, b, 1)
+            if any(fn.lower() == twin for fn in locked_func_names):
+                return True
+        if b in low:
+            twin = low.replace(b, a, 1)
+            if any(fn.lower() == twin for fn in locked_func_names):
+                return True
+    return False
 
 
 def _collect_atomic_vars(repo_root: Path, src_file: Path) -> set[str]:
@@ -105,8 +130,12 @@ def _extract_mutated_members(body: str) -> set[str]:
 
 def _extract_held_locks(body: str) -> list[str]:
     locks: list[str] = []
-    for m in LOCK_ACQUIRE_RE.finditer(body):
+    for m in LOCK_GUARD_RE.finditer(body):
         lk = next((g for g in m.groups() if g), None)
+        if lk and lk not in locks:
+            locks.append(lk)
+    for m in MUTEX_METHOD_LOCK_RE.finditer(body):
+        lk = m.group(1)
         if lk and lk not in locks:
             locks.append(lk)
     return locks
@@ -164,6 +193,7 @@ def analyze_native_sinks(
         # Pass 1: Extract all functions in this file & learn Lock-Protected Member Invariants (Lock-Delta)
         parsed_funcs: list[tuple[str, int, int, str, list[str], set[str]]] = []
         var_to_locks: dict[str, set[str]] = {}
+        var_locked_funcs: dict[str, set[str]] = {}
         var_locked_count: dict[str, int] = {}
         var_unlocked_count: dict[str, int] = {}
 
@@ -190,6 +220,7 @@ def analyze_native_sinks(
                 for var in mutated:
                     if held_locks:
                         var_to_locks.setdefault(var, set()).update(held_locks)
+                        var_locked_funcs.setdefault(var, set()).add(short_name)
                         var_locked_count[var] = var_locked_count.get(var, 0) + 1
                     else:
                         var_unlocked_count[var] = var_unlocked_count.get(var, 0) + 1
@@ -206,18 +237,22 @@ def analyze_native_sinks(
             bonus = 20.0
 
             # Lock-Delta: non-atomic member mutated WITHOUT lock when sibling method(s) hold a mutex to mutate it
-            if not is_ctor_dtor and not held_locks and mutated:
+            if not is_ctor_dtor and not held_locks and mutated and not DELIBERATE_NOLOCK_RE.search(short_name):
                 asymmetric_hits: list[str] = []
+                twin_match = False
                 for var in sorted(mutated):
                     if var in var_to_locks and var_locked_count.get(var, 0) >= 1 and var_unlocked_count.get(var, 0) <= 2:
                         expected_lk = sorted(var_to_locks[var])[0]
                         asymmetric_hits.append(f"{var}@{expected_lk}")
+                        if _has_symmetric_twin(short_name, var_locked_funcs.get(var, set())):
+                            twin_match = True
                 if asymmetric_hits:
                     signals.append(f"asymmetric_lock_mutation:{','.join(asymmetric_hits[:3])}")
-                    # Strong concurrency bug signal; extra boost for container/pointer/counter race pairs
-                    bonus += 55.0 if any(
-                        tok in short_name.lower() for tok in ("inc", "dec", "add", "remove", "erase", "update", "set", "release", "destroy", "clear")
-                    ) else 45.0
+                    if twin_match:
+                        signals.append("symmetric_lock_twin")
+                        bonus += 80.0
+                    else:
+                        bonus += 45.0
 
             unchecked_vars = _find_unchecked_alloc_deref(body)
             if unchecked_vars:
