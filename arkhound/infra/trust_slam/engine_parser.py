@@ -30,6 +30,12 @@ INLINE_METHOD_RE = re.compile(
     re.MULTILINE,
 )
 
+# Macro-defined C++ functions (e.g., DEF_RUNTIME_STUBS(Name) {, DEF_BC_STUB(Name) {, BUILTIN_FUNCTION(...) {)
+MACRO_FUNC_DEF_RE = re.compile(
+    r"^[ \t]*([A-Z][A-Z0-9_]{2,})\s*\(\s*([A-Za-z_]\w*)[^;{}\r\n]{0,200}\)[ \t]*(?:\r?\n[ \t]*)?\{",
+    re.MULTILINE,
+)
+
 TYPED_ARRAY_BUF_RE = re.compile(
     r"\b(?:TypedArray|ArrayBuffer|DataView|GetDataPoint|GetArrayBufferData|GetViewedArrayBuffer|"
     r"GetByteLength|GetByteOffset|GetArrayLength|FastElementGet|FastElementSet|BuiltinsArrayBuffer)\b"
@@ -135,21 +141,27 @@ def _score_code_block(body: str, func_names: list[str]) -> tuple[float, list[str
 
 def _extract_functions(text: str, *, is_header: bool) -> list[tuple[int, int, str]]:
     """Return sorted, non-overlapping (start_line, end_line, symbol) tuples for all real functions."""
-    matches = list(FUNC_DEF_RE.finditer(text))
+    raw_candidates: list[tuple[int, int, str]] = []
+    for m in FUNC_DEF_RE.finditer(text):
+        raw_candidates.append((m.start(), m.end() - 1, m.group(1)))
     if is_header:
-        matches.extend(INLINE_METHOD_RE.finditer(text))
+        for m in INLINE_METHOD_RE.finditer(text):
+            raw_candidates.append((m.start(), m.end() - 1, m.group(1)))
+    for m in MACRO_FUNC_DEF_RE.finditer(text):
+        macro_name, arg_name = m.group(1), m.group(2)
+        if macro_name in {"ASSERT", "CHECK", "DCHECK", "UNLIKELY", "LIKELY", "IF", "SWITCH", "WHILE", "FOR"}:
+            continue
+        raw_candidates.append((m.start(), m.end() - 1, f"{macro_name}:{arg_name}"))
 
     funcs: list[tuple[int, int, str]] = []
     seen_starts: set[int] = set()
-    for m in matches:
-        symbol = m.group(1)
-        short_name = symbol.split("::")[-1]
+    for start_off, open_brace, symbol in raw_candidates:
+        short_name = symbol.split("::")[-1].split(":")[-1]
         if short_name in CPP_KEYWORDS or len(short_name) < 3:
             continue
-        start_line = _offset_to_line(text, m.start())
+        start_line = _offset_to_line(text, start_off)
         if start_line in seen_starts:
             continue
-        open_brace = m.end() - 1
         close_brace = _find_matching_brace(text, open_brace)
         end_line = _offset_to_line(text, close_brace)
         if end_line - start_line < 3:
@@ -245,6 +257,30 @@ def analyze_engine_subdir(
                             break
                         cur = chunk_end - 30
             windows = final_windows
+
+            # Zero-gap coverage fallback: sweep any large uncovered executable span (>= 50 lines) inside implementation files
+            if not is_header or rel_path.endswith("-inl.h"):
+                covered_spans = sorted((ws, we) for ws, we, _ in windows)
+                gaps: list[tuple[int, int]] = []
+                prev_end = 1
+                for ws, we in covered_spans:
+                    if ws - prev_end >= 50:
+                        gaps.append((prev_end, ws - 1))
+                    prev_end = max(prev_end, we + 1)
+                if total_lines - prev_end >= 50:
+                    gaps.append((prev_end, total_lines))
+                for gs, ge in gaps:
+                    gap_txt = "\n".join(lines[gs - 1 : ge])
+                    if "{" not in gap_txt or ";" not in gap_txt:
+                        continue
+                    cur = gs
+                    while cur <= ge:
+                        chunk_end = min(ge, cur + target_window_lines - 1)
+                        windows.append((cur, chunk_end, [f"{src_file.stem}_gap_{cur}"]))
+                        if chunk_end >= ge:
+                            break
+                        cur = chunk_end - 25
+                windows.sort(key=lambda x: x[0])
 
         for idx, (ws, we, wsyms) in enumerate(windows, start=1):
             snippet = "\n".join(lines[ws - 1 : we])
