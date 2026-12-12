@@ -100,6 +100,7 @@ class AppConfig:
     workspace_root: Path = Path("./runs/default")
     ohos_source_root: Path = Path("./ohos_src/OpenHarmony-v7.0-Release")
     sepolicy_root: Path = Path("./ohos_src/OpenHarmony-v7.0-Release/base/security/selinux_adapter")
+    advisory_mirror_root: Path | None = None
     release_tag: str = "OpenHarmony-7.0-Release"
     upstream_ref: str = "origin/master"
     repos: list[RepoTarget] = field(default_factory=lambda: list(DEFAULT_FINALS_REPOS))
@@ -145,6 +146,18 @@ class AppConfig:
             if repo.name == repo_name and repo.baseline_ref:
                 return repo.baseline_ref
         return self.release_tag
+
+    def resolve_repo_subdir(self, repo_name: str) -> str | None:
+        for repo in self.repos:
+            if repo.name == repo_name and repo.subdir:
+                return repo.subdir.replace("\\", "/").strip("/")
+        return None
+
+    def resolve_advisory_mirror_root(self) -> Path | None:
+        if self.advisory_mirror_root is not None:
+            return self.advisory_mirror_root.expanduser()
+        env_dir = os.environ.get("ARKHOUND_ADVISORY_DIR", "").strip()
+        return Path(env_dir).expanduser() if env_dir else None
 
 
 def _parse_tier(raw: dict[str, Any] | None, fallback: ModelTierConfig) -> ModelTierConfig:
@@ -206,6 +219,8 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     cfg.workspace_root = Path(data.get("workspace_root", cfg.workspace_root))
     cfg.ohos_source_root = Path(data.get("ohos_source_root", cfg.ohos_source_root))
     cfg.sepolicy_root = Path(data.get("sepolicy_root", cfg.sepolicy_root))
+    if data.get("advisory_mirror_root"):
+        cfg.advisory_mirror_root = Path(data["advisory_mirror_root"])
     cfg.release_tag = str(data.get("release_tag", cfg.release_tag))
     cfg.upstream_ref = str(data.get("upstream_ref", cfg.upstream_ref))
 

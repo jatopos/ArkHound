@@ -204,9 +204,19 @@ def build_deep_audit_task(
             "   and write a precise `root_predicate` suitable for historical git bisecting, plus a minimal defensive fix.\n"
             "4. Exclude self-triggering or dead-code issues with no external untrusted attack path."
         )
+    variant_seed = node.auth_summary.get("variant_seed") if isinstance(node.auth_summary, dict) else None
+    variant_note = ""
+    if isinstance(variant_seed, dict):
+        variant_note = (
+            f"\n### Confirmed Sibling Variant Seed (Check for Same/Related Anti-Pattern)\n"
+            f"- Seed Location: `{variant_seed.get('seed_location')}` ({variant_seed.get('seed_cwe')})\n"
+            f"- Seed Defect: {variant_seed.get('seed_title')}\n"
+            f"- Matched Primitive: `{variant_seed.get('matched_anchor')}` (twin_file={variant_seed.get('twin_file')})\n"
+            f"- Check whether THIS function independently reproduces the same or a closely related flaw; report ONLY if genuinely vulnerable here.\n"
+        )
     return f"""## Task: Tier-2 Deep Interprocedural Source Audit
 Target Entry Point: `{node.node_id}` (`{node.file_path}:{node.start_line}-{node.end_line}`)
-Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{json.dumps(node.selinux_callers)}`
+Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{json.dumps(node.selinux_callers)}`{variant_note}
 
 ### Entry Source
 ```cpp
@@ -220,6 +230,7 @@ Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{jso
 
 ### Instructions
 {deep_instr}
+- **L1 Trigger-Line Convention**: For memory/deref/OOB/crash bugs, set `trigger_line` to the exact faulting dereference/copy/cast/index statement (not an earlier allocation/declaration). For missing-check bugs (missing permission/null/lock/exception check), set `trigger_line` to the first unguarded sink line (or exact line where the missing check belongs).
 
 Return ONLY one ```json``` block with the exact schema:
 ```json
@@ -295,7 +306,7 @@ below and eliminate false positives, nonexistent flaws, or Trap answers.
 - SELinux callers on entry SA: `{selinux_info}`
 {src_section}
 ### Mandatory Verification Steps (use tools to inspect raw files, headers, and callers directly)
-1. Confirm `{finding.file_path}:{finding.trigger_line}` exists and matches the claimed code (refine `verified_trigger_line` if the exact faulty statement is on an adjacent line).
+1. Confirm `{finding.file_path}:{finding.trigger_line}` exists and matches the claimed code. Calibrate `verified_trigger_line` strictly to the exact faulting sink line (deref/copy/cast/index for memory bugs, or first unguarded sink / check-insertion line for missing-check bugs — never a blank line, comment, or earlier declaration).
 {step2}
 3. Check for hidden guards: null checks, caller-side permission checks, wrapper validation, safe integer bounds,
    sanitizers, locks, or early returns that invalidate the claim.

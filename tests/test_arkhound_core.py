@@ -823,5 +823,172 @@ class TestWorkerRunnerAndWatchdog(unittest.TestCase):
                 db.close()
 
 
+class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
+    def test_advisory_mirror_merge_base_l1_calibration_and_variant_hunt(self) -> None:
+        from arkhound.controller.observer import Observer
+        from arkhound.controller.variant_hunter import find_variant_nodes
+        from arkhound.infra.git_archaeology import AdvisoryMirror
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. Advisory mirror parsing (Markdown table + heading sections) & 0day dedup gate
+            adv_dir = root / "security_advisories" / "zh" / "security-bulletins"
+            adv_dir.mkdir(parents=True)
+            (adv_dir / "2026-08.md").write_text(
+                "\n".join(
+                    [
+                        "# OpenHarmony 安全公告 2026-08",
+                        "| CVE 编号 | 影响模块 | 漏洞描述 | 修复 PR |",
+                        "| --- | --- | --- | --- |",
+                        "| CVE-2026-27766 | multimedia_audio_framework | audio_service 存在条件竞争漏洞 | https://gitcode.com/openharmony/multimedia_audio_framework/pulls/412 |",
+                        "",
+                        "### CVE-2026-50049 越界写漏洞",
+                        "受影响仓库：arkcompiler_ets_runtime，文件 regexp_executor.cpp 存在缓冲区越界写（CWE-787）。",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            mirror = AdvisoryMirror(root / "security_advisories")
+            self.assertEqual(mirror.load(), 2)
+            hits = mirror.search(
+                repo="multimedia_audio_framework",
+                file_path="services/audio_service/server/src/audio_service.cpp",
+                cwe_id="CWE-362",
+                title="Data race in SetIncMaxLoopbackStreamCnt",
+            )
+            self.assertTrue(hits)
+            self.assertEqual(hits[0].record.cve_id, "CVE-2026-27766")
+            self.assertGreaterEqual(hits[0].score, 0.70)
+
+            # Test check_upstream_patched returns KNOWN_ADVISORY without needing git refs
+            dummy_git = root / "audio_repo"
+            dummy_git.mkdir()
+            engine = SemBisectEngine(dummy_git)
+            up_res = asyncio.run(
+                engine.check_upstream_patched(
+                    release_tag="OpenHarmony-7.0-Release",
+                    upstream_ref="origin/master",
+                    file_path="services/audio_service/server/src/audio_service.cpp",
+                    trigger_line=1420,
+                    predicate="missing lock",
+                    advisory_mirror=mirror,
+                    repo_name="multimedia_audio_framework",
+                    cwe_id="CWE-362",
+                )
+            )
+            self.assertEqual(up_res.status, "KNOWN_ADVISORY")
+            self.assertEqual(up_res.matched_advisories[0]["cve_id"], "CVE-2026-27766")
+
+            # Verify PortfolioOptimizer excludes KNOWN_ADVISORY just like PATCHED_UPSTREAM
+            db = StateDB(root / "state.db")
+            try:
+                db.upsert_finding(
+                    FindingRecord(
+                        finding_id="FND-KNOWN",
+                        node_id="n1",
+                        repo="multimedia_audio_framework",
+                        file_path="services/audio_service/server/src/audio_service.cpp",
+                        trigger_line=1420,
+                        title="Known advisory race",
+                        root_cause="race",
+                        root_predicate="race",
+                        cwe_id="CWE-362",
+                        upstream_status="KNOWN_ADVISORY",
+                        falsify_verdict="SURVIVED",
+                        severity_est="HIGH",
+                        confidence=0.95,
+                    )
+                )
+                ports = PortfolioOptimizer(db).build_portfolios(max_per_repo=3)
+                self.assertEqual(len(ports[0].selected_findings), 0)
+                self.assertIn("FND-KNOWN", ports[0].excluded_upstream_patched)
+
+                # 2. Observer deterministic L1 validation: reject out-of-subdir + snap comment line to executable line
+                repo_root = root / "ets_repo"
+                (repo_root / "ecmascript" / "base").mkdir(parents=True)
+                (repo_root / "ecmascript" / "other.cpp").write_text("int x = 1;\n", encoding="utf-8")
+                (repo_root / "ecmascript" / "base" / "json_stringifier_optimized.cpp").write_text(
+                    "\n".join(
+                        [
+                            "namespace panda::ecmascript::base {",
+                            "bool JsonStringifier::SerializeElements(JSHandle<JSObject> obj)",
+                            "{",
+                            "    uint32_t elementsLen = ElementAccessor::GetElementsLength(thread_, obj);",
+                            "    for (uint32_t i = 0; i < elementsLen; ++i) {",
+                            "        // OOB element read after re-entrancy",
+                            "        JSTaggedValue val = ElementAccessor::Get(thread_, obj, i);",
+                            "        AppendJsonString(val);",
+                            "    }",
+                            "    return true;",
+                            "}",
+                            "}",
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                # Twin file `json_stringifier.cpp` sharing the same primitive
+                (repo_root / "ecmascript" / "base" / "json_stringifier.cpp").write_text(
+                    "\n".join(
+                        [
+                            "namespace panda::ecmascript::base {",
+                            "bool JsonStringifier::SerializeElements(JSHandle<JSObject> obj)",
+                            "{",
+                            "    uint32_t len = ElementAccessor::GetElementsLength(thread_, obj);",
+                            "    for (uint32_t i = 0; i < len; ++i) {",
+                            "        JSTaggedValue val = ElementAccessor::Get(thread_, obj, i);",
+                            "        SerializeJSONProperty(val);",
+                            "    }",
+                            "    return true;",
+                            "}",
+                            "}",
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+
+                obs = Observer(db, repo_root, required_subdir="ecmascript/base")
+                ok_out, _, msg_out = obs.verify_trigger_line("ecmascript/other.cpp", 1)
+                self.assertFalse(ok_out)
+                self.assertIn("Out-of-scope", msg_out)
+
+                # Line 6 is a pure comment -> should deterministically snap to line 7 (`ElementAccessor::Get`)
+                ok_snap, snapped_ln, snapped_txt = obs.verify_trigger_line(
+                    "ecmascript/base/json_stringifier_optimized.cpp", 6
+                )
+                self.assertTrue(ok_snap)
+                self.assertEqual(snapped_ln, 7)
+                self.assertIn("ElementAccessor::Get", snapped_txt)
+
+                # 3. Variant-Hunt discovers twin file `json_stringifier.cpp` deterministically & boundedly
+                seed = FindingRecord(
+                    finding_id="FND-SEED",
+                    node_id="seed-node",
+                    repo="arkcompiler_ets_runtime",
+                    file_path="ecmascript/base/json_stringifier_optimized.cpp",
+                    trigger_line=7,
+                    title="Stale elementsLen OOB read across re-entrancy",
+                    root_cause="Caches ElementAccessor::GetElementsLength then calls ElementAccessor::Get after AppendJsonString",
+                    root_predicate="ElementAccessor::Get uses stale elementsLen",
+                    cwe_id="CWE-125",
+                    falsify_verdict="SURVIVED",
+                    severity_est="HIGH",
+                    confidence=0.80,
+                )
+                vnodes = find_variant_nodes(
+                    repo_root=repo_root,
+                    seeds=[seed],
+                    archetype="ENGINE_SUBDIR",
+                    required_subdir="ecmascript/base",
+                    max_per_seed=3,
+                    max_total=12,
+                )
+                self.assertEqual(len(vnodes), 1)
+                self.assertEqual(vnodes[0].file_path, "ecmascript/base/json_stringifier.cpp")
+                self.assertTrue(vnodes[0].auth_summary["variant_seed"]["twin_file"])
+            finally:
+                db.close()
+
+
 if __name__ == "__main__":
     unittest.main()

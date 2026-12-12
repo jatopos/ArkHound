@@ -23,7 +23,7 @@ from arkhound.controller.observer import extract_json_payload
 from arkhound.eval import evaluate_nday_benchmark, render_stats_html, render_stats_markdown
 from arkhound.harness import VOIModelRouter
 from arkhound.harness.patterns import build_sem_bisect_prompt
-from arkhound.infra.git_archaeology import SemBisectEngine
+from arkhound.infra.git_archaeology import AdvisoryMirror, SemBisectEngine
 from arkhound.infra.trust_slam import TrustSlamCartographer
 
 
@@ -98,6 +98,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
                     run_bisect=args.bisect,
                     check_upstream=args.check_upstream,
                     generate_remediation=args.remediation,
+                    variant_hunt=args.variant_hunt,
                 )
                 print(json.dumps(summary, ensure_ascii=False, indent=2))
 
@@ -334,6 +335,41 @@ def _cmd_sanitize(args: argparse.Namespace) -> int:
         db.close()
 
 
+def _cmd_advisory_check(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    mirror_dir = Path(args.advisory_dir) if args.advisory_dir else cfg.resolve_advisory_mirror_root()
+    if mirror_dir is None or not mirror_dir.exists():
+        print(
+            "Error: advisory mirror directory not found (pass --advisory-dir, set advisory_mirror_root in config, or set ARKHOUND_ADVISORY_DIR).",
+            file=sys.stderr,
+        )
+        return 2
+    mirror = AdvisoryMirror(mirror_dir)
+    loaded = mirror.load()
+    matches = mirror.search(
+        repo=args.repo,
+        file_path=args.file_path,
+        symbol=args.symbol,
+        cwe_id=args.cwe,
+        title=args.title or "",
+        limit=args.limit,
+    )
+    print(
+        json.dumps(
+            {
+                "mirror_root": str(mirror_dir),
+                "total_advisories_indexed": loaded,
+                "repo": args.repo,
+                "likely_duplicate_0day": bool(matches and matches[0].score >= 0.70),
+                "matches": [m.to_dict() for m in matches],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
 def _cmd_stats(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     db = StateDB(cfg.db_path)
@@ -388,6 +424,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--bisect", action="store_true", help="Run SemBisect-Blame eagerly for confirmed findings")
     p_audit.add_argument("--check-upstream", action="store_true", help="Check upstream commits post-release")
     p_audit.add_argument("--remediation", action="store_true", help="Generate defensive C++ remediation plans")
+    p_audit.add_argument("--variant-hunt", action="store_true", help="Run bounded sibling/twin variant hunt after SURVIVED hits (off by default)")
     p_audit.add_argument("--max-restarts", type=int, default=10, help="Zero-strategy watchdog max restarts")
     p_audit.set_defaults(func=_cmd_audit)
 
@@ -465,6 +502,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_san.add_argument("--repo", default=None, help="Optional repository filter")
     p_san.add_argument("-o", "--output", default="./exports", help="Output directory for anonymized ZIPs")
     p_san.set_defaults(func=_cmd_sanitize)
+
+    p_adv = sub.add_parser("advisory-check", help="Zero-LLM 0day deduplication check against local openharmony/security mirror")
+    p_adv.add_argument("--repo", required=True, help="Target OpenHarmony repository name")
+    p_adv.add_argument("--file-path", default=None, help="Optional candidate relative file path")
+    p_adv.add_argument("--symbol", default=None, help="Optional candidate symbol/function name")
+    p_adv.add_argument("--cwe", default=None, help="Optional candidate CWE ID (e.g. CWE-362)")
+    p_adv.add_argument("--title", default="", help="Optional candidate title/summary keywords")
+    p_adv.add_argument("--advisory-dir", default=None, help="Path to local openharmony/security clone")
+    p_adv.add_argument("--limit", type=int, default=5, help="Max advisory matches to display")
+    p_adv.set_defaults(func=_cmd_advisory_check)
 
     p_stats = sub.add_parser("stats", help="Print Active SLAM coverage, cost telemetry, and Nday ablation report")
     p_stats.add_argument("--benchmark", default=None, help="Optional ground-truth Nday JSON file for scoring")

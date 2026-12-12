@@ -47,12 +47,25 @@ def extract_json_payload(text: str) -> dict[str, Any] | None:
     return None
 
 
+def _is_non_executable_line(line: str) -> bool:
+    """Return True if a C/C++ line is blank, a pure comment, standalone brace, or include/pragma directive."""
+    s = line.strip()
+    if not s:
+        return True
+    if s.startswith(("//", "/*", "*", "*/", "#include", "#pragma", "#ifndef", "#endif")):
+        return True
+    if s in {"{", "}", "};", ");", "else", "else {", "} else {", "try {", "do {"}:
+        return True
+    return False
+
+
 class Observer:
     """Validates and ingests structured worker outputs into StateDB."""
 
-    def __init__(self, db: StateDB, repo_root: Path) -> None:
+    def __init__(self, db: StateDB, repo_root: Path, *, required_subdir: str | None = None) -> None:
         self.db = db
         self.repo_root = repo_root
+        self.required_subdir = required_subdir.replace("\\", "/").strip("/") if required_subdir else None
 
     def verify_code_ref(self, rel_path: str, line_no: int) -> tuple[bool, str]:
         """Verify that `rel_path:line_no` exists on the clean baseline source tree."""
@@ -71,6 +84,31 @@ class Observer:
         if line_no > len(lines):
             return False, f"Line {line_no} exceeds file length ({len(lines)})"
         return True, lines[line_no - 1].strip()
+
+    def verify_trigger_line(self, rel_path: str, line_no: int) -> tuple[bool, int, str]:
+        """Deterministic L1 validator: enforces subdir scope and rejects/snaps non-executable comment/blank lines."""
+        normalized = rel_path.replace("\\", "/").lstrip("/")
+        if self.required_subdir:
+            prefix = f"{self.required_subdir}/"
+            if normalized != self.required_subdir and not normalized.startswith(prefix):
+                return False, line_no, f"Out-of-scope file `{normalized}` (outside required subdir `{self.required_subdir}`)"
+
+        ok, line_text = self.verify_code_ref(normalized, line_no)
+        if not ok:
+            return False, line_no, line_text
+
+        if not _is_non_executable_line(line_text):
+            return True, line_no, line_text
+
+        # Deterministic snap (±2 lines) when LLM reports an adjacent comment/brace right next to the real trigger
+        full_path = self.repo_root / normalized
+        lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for delta in (1, -1, 2, -2):
+            cand = line_no + delta
+            if 1 <= cand <= len(lines) and not _is_non_executable_line(lines[cand - 1]):
+                return True, cand, lines[cand - 1].strip()
+
+        return False, line_no, f"Non-executable L1 trigger line ({line_text!r}) with no executable statement within ±2 lines"
 
     def ingest_audit_result(
         self,
@@ -122,7 +160,7 @@ class Observer:
             except (TypeError, ValueError):
                 trigger_line = 0
 
-            valid, line_text = self.verify_code_ref(file_path, trigger_line)
+            valid, calibrated_line, line_text = self.verify_trigger_line(file_path, trigger_line)
             if not valid:
                 self.db.append_evidence(
                     EvidenceRecord(
@@ -135,6 +173,7 @@ class Observer:
                     )
                 )
                 continue
+            trigger_line = calibrated_line
 
             self.db.append_evidence(
                 EvidenceRecord(

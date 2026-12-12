@@ -161,7 +161,7 @@ class PortfolioOptimizer:
             seen_loc: set[tuple[str, int]] = set()
 
             for item in items:
-                if item.get("upstream_status") == "PATCHED_UPSTREAM":
+                if item.get("upstream_status") in {"PATCHED_UPSTREAM", "KNOWN_ADVISORY"}:
                     port.excluded_upstream_patched.append(item["finding_id"])
                     continue
                 loc_key = (str(item["file_path"]), int(item["trigger_line"]))

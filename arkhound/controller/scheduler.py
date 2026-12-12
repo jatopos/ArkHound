@@ -10,6 +10,7 @@ from typing import Any
 from arkhound.config import AppConfig
 from arkhound.controller.observer import Observer, extract_json_payload
 from arkhound.controller.state_db import FindingRecord, StateDB, SurfaceNode
+from arkhound.controller.variant_hunter import find_variant_nodes
 from arkhound.harness.model_router import BudgetExceededError, VOIModelRouter
 from arkhound.harness.patterns import (
     build_batch_triage_task,
@@ -22,7 +23,7 @@ from arkhound.harness.patterns import (
     build_triage_task,
 )
 from arkhound.harness.runner import WorkerRunner
-from arkhound.infra.git_archaeology import SemBisectEngine
+from arkhound.infra.git_archaeology import AdvisoryMirror, SemBisectEngine
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ class CyberneticScheduler:
         self.db = db
         self.router = router
         self.runner = WorkerRunner(cfg, db, router)
+        self.advisory_mirror = AdvisoryMirror.from_env_or_path(cfg.resolve_advisory_mirror_root())
 
     @staticmethod
     def _read_source_slice(
@@ -178,7 +180,7 @@ class CyberneticScheduler:
     ) -> list[FindingRecord]:
         """Run VOI-escalated audit pipeline with pre-loaded surrounding context & parallel tool calls."""
         repo_root = self.cfg.resolve_repo_path(node.repo)
-        observer = Observer(self.db, repo_root)
+        observer = Observer(self.db, repo_root, required_subdir=self.cfg.resolve_repo_subdir(node.repo))
         # Pre-load ±25/±30 lines so sibling methods (e.g. Lock-Delta twins) and file globals are visible on Turn 1!
         is_engine_window = node.archetype == "ENGINE_SUBDIR"
         src_slice = self._read_source_slice(
@@ -308,8 +310,9 @@ class CyberneticScheduler:
             if parsed.get("verified_trigger_line") is not None:
                 try:
                     v_line = int(parsed["verified_trigger_line"])
-                    if v_line > 0 and observer.verify_code_ref(finding.file_path, v_line)[0]:
-                        finding.trigger_line = v_line
+                    ok_v, cal_v, _ = observer.verify_trigger_line(finding.file_path, v_line)
+                    if ok_v:
+                        finding.trigger_line = cal_v
                 except (TypeError, ValueError):
                     pass
             if parsed.get("refined_root_predicate"):
@@ -325,7 +328,7 @@ class CyberneticScheduler:
 
             if verdict == "SURVIVED":
                 baseline_ref = self.cfg.resolve_baseline_ref(node.repo)
-                if check_upstream and (git_root / ".git").exists():
+                if check_upstream and ((git_root / ".git").exists() or self.advisory_mirror is not None):
                     up_res = await git_engine.check_upstream_patched(
                         release_tag=baseline_ref,
                         upstream_ref=self.cfg.upstream_ref,
@@ -336,6 +339,10 @@ class CyberneticScheduler:
                             repo=_r, session_id=_s, tier=2, snapshot=snap, diff_text=diff, predicate=pred
                         ),
                         symbol_hint=node.symbol,
+                        advisory_mirror=self.advisory_mirror,
+                        repo_name=node.repo,
+                        cwe_id=finding.cwe_id,
+                        title=finding.title,
                     )
                     finding.upstream_status = up_res.status
 
@@ -415,6 +422,7 @@ class CyberneticScheduler:
         run_bisect: bool = False,
         check_upstream: bool = False,
         generate_remediation: bool = False,
+        variant_hunt: bool = False,
     ) -> dict[str, Any]:
         """Drive the Active SLAM frontier via a continuous asyncio.Queue worker pool (zero batch barriers)."""
         frontier = self.db.fetch_frontier_queue(
@@ -443,6 +451,7 @@ class CyberneticScheduler:
         processed = 0
         batch_cleaned = 0
         total_confirmed = 0
+        confirmed_records: list[FindingRecord] = []
         stop_event = asyncio.Event()
 
         # In onsite mode, run high-concurrency zero-tool batch pre-screening on short sibling nodes first!
@@ -516,6 +525,7 @@ class CyberneticScheduler:
                     )
                     processed += 1
                     total_confirmed += len(surv)
+                    confirmed_records.extend(surv)
                 except BudgetExceededError:
                     logger.warning("Stopping audit pool cleanly: budget ceiling reached.")
                     self.db.update_node_status(node.node_id, "UNVISITED")
@@ -540,6 +550,74 @@ class CyberneticScheduler:
         if not stop_event.is_set() and not queue.empty():
             await asyncio.gather(*(_worker() for _ in range(worker_count)))
 
+        # Optional bounded Variant-Hunt pass (`--variant-hunt`, OFF by default)
+        variant_nodes_audited = 0
+        variant_confirmed = 0
+        if variant_hunt and confirmed_records and not stop_event.is_set():
+            seeds_by_repo: dict[str, list[FindingRecord]] = {}
+            for rec in confirmed_records:
+                seeds_by_repo.setdefault(rec.repo, []).append(rec)
+
+            variant_nodes: list[SurfaceNode] = []
+            for rname, rseeds in seeds_by_repo.items():
+                repo_root = self.cfg.resolve_repo_path(rname)
+                arch = next((r.archetype for r in self.cfg.repos if r.name == rname), "SA_IPC")
+                existing = {
+                    (str(f["file_path"]), int(f["trigger_line"]))
+                    for f in self.db.list_findings(repo=rname)
+                }
+                vnodes = find_variant_nodes(
+                    repo_root=repo_root,
+                    seeds=rseeds,
+                    archetype=arch,
+                    required_subdir=self.cfg.resolve_repo_subdir(rname),
+                    existing_locs=existing,
+                    max_per_seed=3,
+                    max_total=12,
+                )
+                for vn in vnodes:
+                    self.db.upsert_surface_node(vn)
+                    variant_nodes.append(vn)
+
+            if variant_nodes:
+                vqueue: asyncio.Queue[SurfaceNode] = asyncio.Queue()
+                for vn in variant_nodes:
+                    vqueue.put_nowait(vn)
+                vworkers = max(1, min(self.cfg.budget.max_concurrency, vqueue.qsize()))
+
+                async def _variant_worker() -> None:
+                    nonlocal variant_nodes_audited, variant_confirmed, total_confirmed
+                    while not stop_event.is_set():
+                        try:
+                            vn = vqueue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            return
+                        pfx = build_module_prefix(vn.repo, vn.module_group, vn.archetype, [vn])
+                        try:
+                            vsurv = await self.audit_single_node(
+                                vn,
+                                module_prefix=pfx,
+                                mode=mode,
+                                run_bisect=run_bisect,
+                                check_upstream=check_upstream,
+                                generate_remediation=generate_remediation,
+                                skip_triage=True,
+                            )
+                            variant_nodes_audited += 1
+                            variant_confirmed += len(vsurv)
+                            total_confirmed += len(vsurv)
+                        except BudgetExceededError:
+                            logger.warning("Stopping variant-hunt cleanly: budget ceiling reached.")
+                            self.db.update_node_status(vn.node_id, "UNVISITED")
+                            stop_event.set()
+                        except Exception as exc:  # noqa: BLE001
+                            logger.error("Variant worker error on %s: %s", vn.node_id, exc)
+                            self.db.update_node_status(vn.node_id, "ERROR")
+                        finally:
+                            vqueue.task_done()
+
+                await asyncio.gather(*(_variant_worker() for _ in range(vworkers)))
+
         self.db.save_checkpoint(
             "scheduler:last_run",
             {
@@ -547,6 +625,8 @@ class CyberneticScheduler:
                 "processed": processed,
                 "batch_cleaned": batch_cleaned,
                 "confirmed": total_confirmed,
+                "variant_nodes_audited": variant_nodes_audited,
+                "variant_confirmed": variant_confirmed,
                 "spend_usd": self.db.get_total_spend_usd(),
             },
         )
@@ -555,6 +635,8 @@ class CyberneticScheduler:
             "processed_nodes": processed,
             "batch_screened_clean": batch_cleaned,
             "confirmed_findings": total_confirmed,
+            "variant_nodes_audited": variant_nodes_audited,
+            "variant_confirmed": variant_confirmed,
             "total_spend_usd": round(self.db.get_total_spend_usd(), 4),
             "coverage": self.db.get_coverage_summary(),
         }

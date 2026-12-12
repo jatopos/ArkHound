@@ -7,6 +7,7 @@ from typing import Any
 from .impact_graph import PortfolioOptimizer, RepoPortfolio, TrustChain, TrustChainAnalyzer
 from .observer import Observer
 from .state_db import EvidenceRecord, FindingRecord, StateDB, SurfaceNode
+from .variant_hunter import find_variant_nodes
 from .watchdog import ZeroStrategyWatchdog
 
 __all__ = [
@@ -22,6 +23,7 @@ __all__ = [
     "TrustChain",
     "TrustChainAnalyzer",
     "ZeroStrategyWatchdog",
+    "find_variant_nodes",
 ]
 
 

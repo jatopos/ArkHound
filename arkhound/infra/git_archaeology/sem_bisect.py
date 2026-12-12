@@ -15,7 +15,14 @@ import re
 import subprocess
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .advisory_mirror import AdvisoryMirror
+
+logger = logging.getLogger(__name__)
 
 PredicateEvaluator = Callable[[str, str, str], Awaitable[tuple[bool, str]]]
 
@@ -70,8 +77,9 @@ class BisectResult:
 
 @dataclass(slots=True)
 class UpstreamCheckResult:
-    status: str  # CLEAN_0DAY | PATCHED_UPSTREAM | MODIFIED_REVIEW_NEEDED | UNVERIFIED
+    status: str  # CLEAN_0DAY | PATCHED_UPSTREAM | KNOWN_ADVISORY | MODIFIED_REVIEW_NEEDED | UNVERIFIED
     post_release_commits: list[CommitRecord] = field(default_factory=list)
+    matched_advisories: list[dict[str, object]] = field(default_factory=list)
     rationale: str = ""
 
 
@@ -120,6 +128,20 @@ class SemBisectEngine:
             return False
         proc = self._run_git(["cat-file", "-t", sha.strip()], check=False, timeout_s=5.0)
         return proc.returncode == 0 and proc.stdout.strip() == "commit"
+
+    def is_shallow_repo(self) -> bool:
+        """Detect shallow git clones where L2 blame/bisect history would silently fail."""
+        proc = self._run_git(["rev-parse", "--is-shallow-repository"], check=False, timeout_s=5.0)
+        return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+
+    def is_ancestor(self, commit_sha: str, target_ref: str) -> bool:
+        """Deterministic `git merge-base --is-ancestor` check."""
+        proc = self._run_git(
+            ["merge-base", "--is-ancestor", commit_sha.strip(), target_ref.strip()],
+            check=False,
+            timeout_s=5.0,
+        )
+        return proc.returncode == 0
 
     def get_blame_anchor(self, ref: str, file_path: str, line_no: int) -> str | None:
         """Fast whitespace/move-resilient `git blame -w -M` anchor (avoids slow repo-wide `-C -C`)."""
@@ -627,8 +649,59 @@ class SemBisectEngine:
         predicate: str,
         evaluator: PredicateEvaluator | None = None,
         symbol_hint: str | None = None,
+        advisory_mirror: AdvisoryMirror | None = None,
+        repo_name: str = "",
+        cwe_id: str | None = None,
+        title: str = "",
     ) -> UpstreamCheckResult:
-        """Forward-mode check: detect if upstream commits after `release_tag` already fixed the flaw."""
+        """Forward-mode 0day dedup gate: checks local security advisories + post-release git commits & merge-base."""
+        advisory_hits: list[dict[str, object]] = []
+        if advisory_mirror is not None and repo_name:
+            matches = advisory_mirror.search(
+                repo=repo_name,
+                file_path=file_path,
+                symbol=symbol_hint,
+                cwe_id=cwe_id,
+                title=title,
+                limit=5,
+            )
+            advisory_hits = [m.to_dict() for m in matches]
+            # Strong advisory overlap (repo + file/symbol or repo + CWE + file/symbol) immediately blocks duplicate 0day
+            if matches and matches[0].score >= 0.70:
+                top = matches[0]
+                return UpstreamCheckResult(
+                    status="KNOWN_ADVISORY",
+                    matched_advisories=advisory_hits,
+                    rationale=(
+                        f"Matched local OpenHarmony advisory {top.record.cve_id} "
+                        f"(score={top.score:.2f}, cues={top.reasons}): {top.record.title}"
+                    ),
+                )
+
+        if self.is_shallow_repo():
+            logger.warning("Shallow git repository at %s; upstream/bisect dedup may be incomplete.", self.repo_path)
+
+        # Verify whether upstream_ref actually advances beyond release_tag via `merge-base --is-ancestor`
+        has_git_range = False
+        if (self.repo_path / ".git").exists():
+            proc_rev = self._run_git(["rev-parse", "--verify", upstream_ref], check=False, timeout_s=5.0)
+            has_git_range = proc_rev.returncode == 0
+
+        if not has_git_range:
+            if advisory_hits:
+                return UpstreamCheckResult(
+                    status="MODIFIED_REVIEW_NEEDED",
+                    matched_advisories=advisory_hits,
+                    rationale=(
+                        f"Upstream ref `{upstream_ref}` missing locally; {len(advisory_hits)} advisory candidate(s) "
+                        f"matched ({advisory_hits[0]['cve_id']}); manual dedup review recommended."
+                    ),
+                )
+            return UpstreamCheckResult(
+                status="UNVERIFIED",
+                rationale=f"Could not compare {release_tag}..{upstream_ref} (ref missing locally).",
+            )
+
         proc = self._run_git(
             [
                 "log",
@@ -643,6 +716,7 @@ class SemBisectEngine:
         if proc.returncode != 0:
             return UpstreamCheckResult(
                 status="UNVERIFIED",
+                matched_advisories=advisory_hits,
                 rationale=f"Could not compare {release_tag}..{upstream_ref} (ref missing locally).",
             )
 
@@ -651,20 +725,32 @@ class SemBisectEngine:
             if "\x1f" not in line:
                 continue
             sha, subject, date_str = line.split("\x1f", 2)
-            if SHA40_RE.match(sha):
+            if SHA40_RE.match(sha) and not self.is_ancestor(sha, release_tag):
                 post_commits.append(CommitRecord(sha=sha, subject=subject, author_date=date_str, file_path=file_path))
 
         if not post_commits:
+            if advisory_hits:
+                return UpstreamCheckResult(
+                    status="MODIFIED_REVIEW_NEEDED",
+                    post_release_commits=[],
+                    matched_advisories=advisory_hits,
+                    rationale=(
+                        f"No post-release commits touched {file_path}, but local advisory {advisory_hits[0]['cve_id']} "
+                        f"partially matched repo/CWE ({advisory_hits[0]['reasons']})."
+                    ),
+                )
             return UpstreamCheckResult(
                 status="CLEAN_0DAY",
                 post_release_commits=[],
-                rationale="No upstream commits modified this file after the release baseline.",
+                matched_advisories=[],
+                rationale="No upstream commits modified this file after the release baseline and no advisory matched.",
             )
 
         if evaluator is None:
             return UpstreamCheckResult(
                 status="MODIFIED_REVIEW_NEEDED",
                 post_release_commits=post_commits,
+                matched_advisories=advisory_hits,
                 rationale=f"{len(post_commits)} post-release upstream commit(s) modified this file; review required.",
             )
 
@@ -681,10 +767,12 @@ class SemBisectEngine:
             return UpstreamCheckResult(
                 status="PATCHED_UPSTREAM",
                 post_release_commits=post_commits,
+                matched_advisories=advisory_hits,
                 rationale=f"Upstream appears to have remediated the flaw by {latest.sha[:12]}: {rationale}",
             )
         return UpstreamCheckResult(
             status="CLEAN_0DAY",
             post_release_commits=post_commits,
+            matched_advisories=advisory_hits,
             rationale=f"File changed post-release, but flaw predicate still holds at {latest.sha[:12]}: {rationale}",
         )
