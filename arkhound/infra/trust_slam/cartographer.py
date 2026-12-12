@@ -16,6 +16,7 @@ from pathlib import Path
 from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.state_db import StateDB, SurfaceNode
 
+from .engine_parser import analyze_engine_subdir
 from .idl_parser import analyze_idl_server_rpcs
 from .ipc_stub_parser import analyze_stub_file, parse_sa_profiles, recompute_privilege_deltas
 from .native_sink_parser import analyze_native_sinks
@@ -50,6 +51,51 @@ class TrustSlamCartographer:
             raise FileNotFoundError(f"Repository path does not exist: {repo_root}")
 
         nodes: list[SurfaceNode] = []
+
+        # Fast-path for VM / Runtime / Browser Engine subdir challenges (skip SA/SELinux/IDL scanning completely!)
+        if target.archetype == "ENGINE_SUBDIR":
+            seen_eng: set[tuple[str, str]] = set()
+            for entry in analyze_engine_subdir(repo_root, subdir=target.subdir):
+                seen_eng.add((entry.file_path, entry.symbol))
+                node_id = f"{target.name}::ENGINE::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+                nodes.append(
+                    SurfaceNode(
+                        node_id=node_id,
+                        repo=target.name,
+                        module_group=entry.file_path,  # File-level clustering maximizes KV cache reuse across functions!
+                        archetype="ENGINE_SUBDIR",
+                        file_path=entry.file_path,
+                        start_line=entry.start_line,
+                        end_line=entry.end_line,
+                        symbol=entry.symbol,
+                        auth_summary={"risk_signals": entry.risk_signals},
+                        priority_score=round(entry.score_bonus, 2),
+                    )
+                )
+            for entry in analyze_native_sinks(
+                repo_root,
+                subdir=target.subdir,
+                archetype="ENGINE_SUBDIR",
+                exclude_symbols=seen_eng,
+            ):
+                node_id = f"{target.name}::ENGINE_SINK::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+                nodes.append(
+                    SurfaceNode(
+                        node_id=node_id,
+                        repo=target.name,
+                        module_group=entry.file_path,
+                        archetype="ENGINE_SUBDIR",
+                        file_path=entry.file_path,
+                        start_line=entry.start_line,
+                        end_line=entry.end_line,
+                        symbol=entry.symbol,
+                        auth_summary={"risk_signals": entry.risk_signals},
+                        priority_score=round(entry.score_bonus, 2),
+                    )
+                )
+            if nodes:
+                self.db.upsert_surface_nodes(nodes)
+            return nodes
 
         # Layer 1-3: SA/IPC Stubs + 1-hop delegated ServiceImpl auth check resolution
         sa_profiles = parse_sa_profiles(repo_root)

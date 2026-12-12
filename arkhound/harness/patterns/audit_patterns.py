@@ -14,7 +14,9 @@ SKILLS_DIR = Path(__file__).resolve().parent.parent.parent / "infra" / "skills"
 def _load_skill_text(archetype: str) -> str:
     if archetype == "SA_IPC":
         card_name = "sa_ipc_audit.md"
-    elif archetype in {"NATIVE_SINK", "ENGINE_SUBDIR"}:
+    elif archetype == "ENGINE_SUBDIR":
+        card_name = "ark_vm_audit.md"
+    elif archetype == "NATIVE_SINK":
         card_name = "native_memory_audit.md"
     else:
         card_name = "dsoftbus_media_audit.md"
