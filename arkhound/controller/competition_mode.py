@@ -125,6 +125,9 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
         k in fp_lower for k in ("_service.", "_server.", "_listen.")
     ):
         score -= 0.06
+    # Deprioritize LiteOS-M / mini-system microcontroller paths on OpenHarmony Standard System (Linux) targets
+    if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/")):
+        score -= 0.22
 
     # Slight nudge so non-LOW real crashes edge out LOW nits at identical confidence
     if sev in {"CRITICAL", "HIGH"}:

@@ -48,6 +48,13 @@ NOTHROW_OR_ALLOC_ASSIGN_RE = re.compile(
     r"\b([A-Za-z_]\w*)\s*=\s*(?:\([^)]+\)\s*)?"
     r"(?:new\s*\(\s*(?:std::)?nothrow\s*\)|(?:malloc|calloc|realloc|SoftBusMalloc|SoftBusCalloc)\b)"
 )
+OHOS_NULLABLE_ASSIGN_RE = re.compile(
+    r"\b([A-Za-z_]\w*)\s*=\s*[^;\n]*\b(?:ReadParcelable|ReadRemoteObject|iface_cast|cJSON_GetObjectItem|cJSON_Parse|\.promote\s*\()"
+)
+MEMCPY_S_SAME_LEN_RE = re.compile(
+    r"\b(?:memcpy_s|memmove_s)\s*\(\s*[^,]+,\s*([A-Za-z_]\w*(?:(?:\.|->)\w+)*)\s*,\s*[^,]+,\s*\1\s*\)"
+)
+LITEOS_PATH_RE = re.compile(r"(?:^|/)(?:liteos|liteos_m|liteos_a|lite|mini)(?:/|$)", re.IGNORECASE)
 SMART_PTR_DECL_RE = re.compile(
     r"\b(?:OHOS::)?(?:sptr|wptr)|(?:std::)?(?:shared_ptr|unique_ptr)\s*<[^>]+>\s+([A-Za-z_]\w*)\b"
 )
@@ -76,7 +83,8 @@ DYNAMIC_PATH_OR_CMD_RE = re.compile(r"(?:\+|\bStringPrintf\b|\bsnprintf\b|\bpush
 FD_OPEN_RE = re.compile(r"\b(socketpair|socket|open|openat|dup|dup2|CreateFd)\s*\(")
 DIV_VAR_RE = re.compile(r"(?<!/)/\s*([A-Za-z_]\w*)\b(?!/)")
 PARCEL_INT_READ_RE = re.compile(
-    r"\b([A-Za-z_]\w*)\s*=\s*[\w>.]+\s*Read(?:Int32|Uint32|Int64|Uint64|Int16|Uint16)\s*\("
+    r"(?:\b([A-Za-z_]\w*)\s*=\s*[\w>.]+\s*Read(?:Int32|Uint32|Int64|Uint64|Int16|Uint16)\s*\("
+    r"|\bRead(?:Int32|Uint32|Int64|Uint64|Int16|Uint16)\s*\(\s*([A-Za-z_]\w*)\s*\))"
 )
 ASYNC_RAW_THIS_RE = re.compile(
     r"\b(?:PostTask|PostDelayTask|PostSyncTask|std::thread|Submit|Async|AddDeathRecipient|SetCallback|RegisterCallback)\b"
@@ -328,13 +336,32 @@ def analyze_native_sinks(
                 signals.append("ioctl_or_rawdata_buffer_op")
                 bonus += 30.0
 
-            # Parcel integer read flowing into alloc/resize/copy/index without obvious upper-bound guard
+            # memcpy_s / memmove_s with identical non-literal variable for both destMax and count (defeats bounds check!)
+            same_len_m = MEMCPY_S_SAME_LEN_RE.search(body)
+            if same_len_m:
+                signals.append(f"memcpy_s_identical_destmax_count:{same_len_m.group(1)}")
+                bonus += 42.0
+
+            # Unchecked OpenHarmony nullable API return dereferenced without null guard (CWE-476)
+            for nm in OHOS_NULLABLE_ASSIGN_RE.finditer(body):
+                nvar = nm.group(1)
+                after = body[nm.end() :]
+                dm = re.search(rf"(?:\b{re.escape(nvar)}\s*->|\*\s*{re.escape(nvar)}\b)", after)
+                if dm and not _has_null_guard_between(after[: dm.start()], nvar):
+                    signals.append(f"unchecked_ohos_nullable_deref:{nvar}")
+                    bonus += 45.0
+                    break
+
+            # Parcel integer read (both `v = ReadUint32()` and by-ref `ReadUint32(v)`) flowing into alloc/resize/copy/index/loop
             for pm in PARCEL_INT_READ_RE.finditer(body):
-                pvar = pm.group(1)
+                pvar = pm.group(1) or pm.group(2)
+                if not pvar:
+                    continue
                 tail = body[pm.end() :]
                 use_re = re.compile(
                     rf"(?:\b(?:malloc|calloc|realloc|memcpy|memcpy_s|resize|reserve)\s*\([^;\n]*\b{re.escape(pvar)}\b"
-                    rf"|\[\s*{re.escape(pvar)}\s*\])"
+                    rf"|\[\s*{re.escape(pvar)}\s*\]"
+                    rf"|\bfor\s*\([^;\n]*;[^;\n]*<\s*{re.escape(pvar)}\b)"
                 )
                 um = use_re.search(tail)
                 if um:
@@ -342,7 +369,7 @@ def analyze_native_sinks(
                     bound_re = re.compile(rf"\b{re.escape(pvar)}\s*(?:>|>=|<|<=)\s*(?:MAX_|kMax|[A-Z_]+_MAX|\d+)")
                     if not bound_re.search(between):
                         signals.append(f"parcel_unchecked_size_or_index:{pvar}")
-                        bonus += 35.0
+                        bonus += 40.0
                         break
 
             # Raw `this` captured in async lambda / thread / death-recipient callback (classic OpenHarmony UAF)
@@ -358,9 +385,13 @@ def analyze_native_sinks(
                 else:
                     continue
 
-            # Slightly boost public native SDK / interfaces / frameworks / server entry files
-            if rel_path.startswith(("interfaces/", "frameworks/", "services/")):
-                bonus += 5.0
+            # Prioritize standard-system services over LiteOS-M/mini adaptation layers
+            if rel_path.startswith("services/"):
+                bonus += 10.0
+            elif rel_path.startswith(("interfaces/", "frameworks/")):
+                bonus += 4.0
+            if LITEOS_PATH_RE.search(rel_path):
+                bonus -= 25.0
 
             entries.append(
                 GenericEntryInfo(
