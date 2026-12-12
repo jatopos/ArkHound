@@ -11,9 +11,16 @@ from pathlib import Path
 
 from arkhound.adapters import ReportPackager
 from arkhound.config import RepoTarget, load_config
-from arkhound.controller import CyberneticScheduler, StateDB, ZeroStrategyWatchdog
+from arkhound.controller import (
+    CompetitionOrchestrator,
+    CyberneticScheduler,
+    PortfolioOptimizer,
+    StateDB,
+    TrustChainAnalyzer,
+    ZeroStrategyWatchdog,
+)
 from arkhound.controller.observer import extract_json_payload
-from arkhound.eval import evaluate_nday_benchmark, render_stats_markdown
+from arkhound.eval import evaluate_nday_benchmark, render_stats_html, render_stats_markdown
 from arkhound.harness import VOIModelRouter
 from arkhound.harness.patterns import build_sem_bisect_prompt
 from arkhound.infra.git_archaeology import SemBisectEngine
@@ -36,9 +43,11 @@ def _cmd_map(args: argparse.Namespace) -> int:
                 total += len(nodes)
                 pre_auth = sum(1 for n in nodes if n.pre_auth_reads > 0)
                 deltas = sum(1 for n in nodes if n.privilege_delta)
+                delegated = sum(1 for n in nodes if n.auth_summary.get("delegated_service_auth"))
                 print(
                     f"[OH-TrustSLAM] {target.name} ({target.archetype}): "
-                    f"mapped {len(nodes)} entry nodes (pre_auth={pre_auth}, privilege_delta={deltas})"
+                    f"mapped {len(nodes)} entry nodes "
+                    f"(pre_auth={pre_auth}, privilege_delta={deltas}, 1hop_service_auth={delegated})"
                 )
             except FileNotFoundError as exc:
                 print(f"[SKIP] {exc}", file=sys.stderr)
@@ -100,6 +109,37 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         db.close()
 
 
+def _cmd_compete(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    db = StateDB(cfg.db_path)
+    target = next(
+        (r for r in cfg.repos if r.name == args.repo),
+        RepoTarget(name=args.repo, rel_path=args.repo, archetype=args.archetype),
+    )
+
+    async def _run() -> None:
+        router = VOIModelRouter(cfg, db)
+        orch = CompetitionOrchestrator(cfg, db, router)
+        try:
+            res = await orch.solve_challenge(
+                challenge_id=args.challenge_id,
+                target=target,
+                max_nodes=args.max_nodes,
+                min_priority=args.min_priority,
+                dry_run=not args.live,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        finally:
+            await orch.aclose()
+            await router.aclose()
+
+    try:
+        asyncio.run(_run())
+        return 0
+    finally:
+        db.close()
+
+
 def _cmd_bisect(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     db = StateDB(cfg.db_path)
@@ -134,6 +174,7 @@ def _cmd_bisect(args: argparse.Namespace) -> int:
                     {
                         "introducing_commit": res.introducing_commit,
                         "blame_anchor_commit": res.blame_anchor_commit,
+                        "exposure_commit_hint": res.exposure_commit_hint,
                         "history_length": res.history_length,
                         "steps_evaluated": res.steps_evaluated,
                         "confidence": res.confidence,
@@ -149,6 +190,52 @@ def _cmd_bisect(args: argparse.Namespace) -> int:
 
     try:
         asyncio.run(_run())
+        return 0
+    finally:
+        db.close()
+
+
+def _cmd_portfolio(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    db = StateDB(cfg.db_path)
+    try:
+        target_names = {r.name for r in cfg.repos}
+        chains = TrustChainAnalyzer(db, target_repos=target_names).find_chains(max_hops=args.max_hops)
+        portfolios = PortfolioOptimizer(db).build_portfolios(max_per_repo=args.max_per_repo)
+        payload = {
+            "cross_repo_chains": [
+                {
+                    "chain_id": c.chain_id,
+                    "severity": c.combined_severity,
+                    "score": c.combined_score,
+                    "repos": c.repos,
+                    "finding_ids": c.finding_ids,
+                    "summary": c.summary,
+                }
+                for c in chains
+            ],
+            "per_repo_portfolios": [
+                {
+                    "repo": p.repo,
+                    "selected": [
+                        {
+                            "finding_id": f["finding_id"],
+                            "severity": f["severity_est"],
+                            "confidence": f["confidence"],
+                            "location": f"{f['file_path']}:{f['trigger_line']}",
+                            "cwe_id": f.get("cwe_id"),
+                            "upstream_status": f.get("upstream_status"),
+                            "title": f["title"],
+                        }
+                        for f in p.selected_findings
+                    ],
+                    "excluded_upstream_patched": p.excluded_upstream_patched,
+                    "excluded_quota_overflow": p.excluded_quota_overflow,
+                }
+                for p in portfolios
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
     finally:
         db.close()
@@ -180,9 +267,17 @@ def _cmd_stats(args: argparse.Namespace) -> int:
         md = render_stats_markdown(db, bench)
         if args.output:
             Path(args.output).write_text(md, encoding="utf-8")
-            print(f"Wrote stats report to {args.output}")
+            print(f"Wrote Markdown stats report to {args.output}")
         else:
             print(md)
+        if args.html:
+            html_out = render_stats_html(
+                db,
+                benchmark_result=bench,
+                target_repos={r.name for r in cfg.repos},
+            )
+            Path(args.html).write_text(html_out, encoding="utf-8")
+            print(f"Wrote single-file HTML dashboard to {args.html}")
         return 0
     finally:
         db.close()
@@ -219,6 +314,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--max-restarts", type=int, default=10, help="Zero-strategy watchdog max restarts")
     p_audit.set_defaults(func=_cmd_audit)
 
+    p_comp = sub.add_parser("compete", help="Run timed multi-track Nday/onsite orchestrator (dry-run by default)")
+    p_comp.add_argument("--challenge-id", required=True, help="Platform challenge ID")
+    p_comp.add_argument("--repo", required=True, help="Target repository name")
+    p_comp.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER"])
+    p_comp.add_argument("--max-nodes", type=int, default=30, help="Max entry nodes to audit")
+    p_comp.add_argument("--min-priority", type=float, default=20.0, help="Minimum static priority threshold")
+    p_comp.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
+    p_comp.set_defaults(func=_cmd_compete)
+
     p_bis = sub.add_parser("bisect", help="Run standalone O(log k) SemBisect-Blame git archaeology")
     p_bis.add_argument("--repo", required=True, help="Repository name")
     p_bis.add_argument("--repo-path", default=None, help="Optional explicit local git repo path")
@@ -229,6 +333,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_bis.add_argument("--tier", type=int, default=2, help="Model tier for semantic predicate oracle")
     p_bis.set_defaults(func=_cmd_bisect)
 
+    p_port = sub.add_parser("portfolio", help="Compute cross-repo trust chains and Top-3 per-repo selection")
+    p_port.add_argument("--max-per-repo", type=int, default=3, help="Quota cap per repository")
+    p_port.add_argument("--max-hops", type=int, default=3, help="Max hops for capability chain search")
+    p_port.set_defaults(func=_cmd_portfolio)
+
     p_san = sub.add_parser("sanitize", help="Export PII-sanitized report.md + ai_audit.log bundles")
     p_san.add_argument("--repo", default=None, help="Optional repository filter")
     p_san.add_argument("-o", "--output", default="./exports", help="Output directory for anonymized ZIPs")
@@ -237,6 +346,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_stats = sub.add_parser("stats", help="Print Active SLAM coverage, cost telemetry, and Nday ablation report")
     p_stats.add_argument("--benchmark", default=None, help="Optional ground-truth Nday JSON file for scoring")
     p_stats.add_argument("-o", "--output", default=None, help="Optional Markdown output path")
+    p_stats.add_argument("--html", default=None, help="Optional single-file HTML dashboard output path")
     p_stats.set_defaults(func=_cmd_stats)
 
     return parser

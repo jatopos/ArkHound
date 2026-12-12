@@ -2,5 +2,6 @@
 
 from .cartographer import TrustSlamCartographer
 from .selinux_parser import SelinuxPolicyIndex
+from .service_resolver import ServiceImplIndex
 
-__all__ = ["SelinuxPolicyIndex", "TrustSlamCartographer"]
+__all__ = ["SelinuxPolicyIndex", "ServiceImplIndex", "TrustSlamCartographer"]

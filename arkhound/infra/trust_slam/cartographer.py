@@ -1,6 +1,10 @@
 """OH-TrustSLAM Cartographer: fuses 4-layer trust boundaries into the Active SLAM Frontier.
 
-Also provides `map_pr_delta()` for incremental PR-level trust-boundary auditing (CI governance).
+Includes:
+- SELinux Layer-1 attribute-expanded reachability (`SelinuxPolicyIndex`)
+- Stub Layer-2/3 Pre-Auth Parcel Read detection & 1-hop Stub->Service auth resolution (`ServiceImplIndex`)
+- DSoftBus & Multimedia parser entry extraction
+- `map_pr_delta()` incremental PR-level trust-boundary diffing for CI governance
 """
 
 from __future__ import annotations
@@ -12,9 +16,10 @@ from pathlib import Path
 from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.state_db import StateDB, SurfaceNode
 
-from .ipc_stub_parser import analyze_stub_file, parse_sa_profiles
+from .ipc_stub_parser import analyze_stub_file, parse_sa_profiles, recompute_privilege_deltas
 from .net_media_parser import analyze_dsoftbus_repo, analyze_media_repo
 from .selinux_parser import SelinuxPolicyIndex
+from .service_resolver import ServiceImplIndex
 
 DIFF_FILE_RE = re.compile(r"^\+\+\+\s+b/(.+)$")
 DIFF_HUNK_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,(\d+))?\s+@@")
@@ -44,7 +49,7 @@ class TrustSlamCartographer:
 
         nodes: list[SurfaceNode] = []
 
-        # Layer 1-3: Always scan SA/IPC stubs if present (even distributed/media repos expose SA IPC)
+        # Layer 1-3: SA/IPC Stubs + 1-hop delegated ServiceImpl auth check resolution
         sa_profiles = parse_sa_profiles(repo_root)
         repo_callers: set[str] = set()
         for prof in sa_profiles:
@@ -54,51 +59,78 @@ class TrustSlamCartographer:
         sorted_callers = sorted(repo_callers)
         untrusted_reachable = self.selinux.has_untrusted_caller(sorted_callers)
 
+        service_index = ServiceImplIndex(repo_root)
+        all_handlers = []
+
         for cpp_file in repo_root.rglob("*.cpp"):
             parts_lower = {p.lower() for p in cpp_file.parts}
             if parts_lower & {"test", "tests", "unittest", "fuzztest", "mock"}:
                 continue
             handlers = analyze_stub_file(cpp_file, repo_root)
             for h in handlers:
-                score = 20.0
-                if untrusted_reachable or not sorted_callers:
-                    # If sepolicy is absent in partial checkout, do not drop nodes; boost when confirmed reachable.
-                    score += 25.0 if untrusted_reachable else 10.0
-                if h.pre_auth_reads > 0:
-                    score += min(35.0, 15.0 + 5.0 * h.pre_auth_reads)
-                if h.privilege_delta:
-                    score += 30.0
-                if not h.auth_checks and h.parcel_reads:
-                    score += 20.0
-                if h.sensitive_sinks:
-                    score += 15.0
-
-                node_id = f"{target.name}::{h.class_name}::{h.method_name}::{h.ipc_code or h.start_line}"
-                nodes.append(
-                    SurfaceNode(
-                        node_id=node_id,
-                        repo=target.name,
-                        module_group=f"{_module_group_for_path(h.file_path)}::{h.class_name}",
-                        archetype="SA_IPC",
-                        file_path=h.file_path,
-                        start_line=h.start_line,
-                        end_line=h.end_line,
-                        symbol=f"{h.class_name}::{h.method_name}",
-                        ipc_code=h.ipc_code,
-                        selinux_callers=sorted_callers,
-                        auth_summary={
-                            "auth_checks": [{"line": ln, "fn": fn} for ln, fn in h.auth_checks],
-                            "parcel_reads": [{"line": ln, "fn": fn} for ln, fn in h.parcel_reads[:20]],
-                            "sensitive_sinks": [{"line": ln, "fn": fn} for ln, fn in h.sensitive_sinks[:15]],
-                            "untrusted_selinux_reachable": untrusted_reachable,
-                        },
-                        pre_auth_reads=h.pre_auth_reads,
-                        privilege_delta=h.privilege_delta,
-                        priority_score=round(score, 2),
+                delegates = service_index.resolve_delegates(h.method_name, h.body)
+                for rec in delegates:
+                    h.delegated_targets.append(
+                        {
+                            "file": rec.file_path,
+                            "symbol": f"{rec.class_name}::{rec.method_name}",
+                            "lines": f"{rec.start_line}-{rec.end_line}",
+                        }
                     )
-                )
+                    for ln, fn in rec.auth_checks:
+                        h.delegated_auth_checks.append(
+                            {"file": rec.file_path, "line": ln, "fn": fn, "symbol": f"{rec.class_name}::{rec.method_name}"}
+                        )
+                    h.sensitive_sinks.extend(rec.sensitive_sinks[:5])
+            all_handlers.extend(handlers)
 
-        # Archetype-specific network / media static entry points
+        recompute_privilege_deltas(all_handlers)
+
+        for h in all_handlers:
+            has_any_auth = bool(h.auth_checks or h.delegated_auth_checks)
+            score = 20.0
+            if untrusted_reachable or not sorted_callers:
+                score += 25.0 if untrusted_reachable else 10.0
+            # Even when auth lives 1-hop down in ServiceImpl, Parcel reads in Stub happen BEFORE ServiceImpl runs!
+            if h.pre_auth_reads > 0:
+                score += min(35.0, 15.0 + 5.0 * h.pre_auth_reads)
+            if h.privilege_delta:
+                score += 35.0
+            if not has_any_auth and h.parcel_reads:
+                score += 25.0
+            elif h.delegated_auth_checks and not h.auth_checks:
+                # Auth exists 1-hop down: keep Pre-Auth Parcel deserialization score, avoid missing-auth false alarm
+                score -= 5.0
+            if h.sensitive_sinks:
+                score += 15.0
+
+            node_id = f"{target.name}::{h.class_name}::{h.method_name}::{h.ipc_code or h.start_line}"
+            nodes.append(
+                SurfaceNode(
+                    node_id=node_id,
+                    repo=target.name,
+                    module_group=f"{_module_group_for_path(h.file_path)}::{h.class_name}",
+                    archetype="SA_IPC",
+                    file_path=h.file_path,
+                    start_line=h.start_line,
+                    end_line=h.end_line,
+                    symbol=f"{h.class_name}::{h.method_name}",
+                    ipc_code=h.ipc_code,
+                    selinux_callers=sorted_callers,
+                    auth_summary={
+                        "stub_auth_checks": [{"line": ln, "fn": fn} for ln, fn in h.auth_checks],
+                        "delegated_service_auth": h.delegated_auth_checks,
+                        "delegated_targets": h.delegated_targets,
+                        "parcel_reads": [{"line": ln, "fn": fn} for ln, fn in h.parcel_reads[:20]],
+                        "sensitive_sinks": [{"line": ln, "fn": fn} for ln, fn in h.sensitive_sinks[:15]],
+                        "untrusted_selinux_reachable": untrusted_reachable,
+                    },
+                    pre_auth_reads=h.pre_auth_reads,
+                    privilege_delta=h.privilege_delta,
+                    priority_score=round(max(0.0, score), 2),
+                )
+            )
+
         if target.archetype == "DSOFTBUS_NET":
             for entry in analyze_dsoftbus_repo(repo_root):
                 node_id = f"{target.name}::NET::{entry.file_path}::{entry.symbol}:{entry.start_line}"
@@ -172,10 +204,22 @@ class TrustSlamCartographer:
         all_nodes = self.map_repository(target)
         impacted: list[SurfaceNode] = []
         for node in all_nodes:
-            ranges = changed_ranges.get(node.file_path)
-            if not ranges:
-                continue
-            if any(not (end < node.start_line or start > node.end_line) for start, end in ranges):
+            # Also match if a 1-hop delegated ServiceImpl file was modified by the PR!
+            touched = False
+            if ranges := changed_ranges.get(node.file_path):
+                if any(not (end < node.start_line or start > node.end_line) for start, end in ranges):
+                    touched = True
+            if not touched:
+                for tgt in node.auth_summary.get("delegated_targets", []):
+                    tgt_ranges = changed_ranges.get(str(tgt.get("file", "")))
+                    if not tgt_ranges:
+                        continue
+                    lo_s, hi_s = str(tgt.get("lines", "0-0")).split("-", 1)
+                    t_lo, t_hi = int(lo_s), int(hi_s)
+                    if any(not (end < t_lo or start > t_hi) for start, end in tgt_ranges):
+                        touched = True
+                        break
+            if touched:
                 node.priority_score = round(node.priority_score + 40.0, 2)
                 impacted.append(node)
 

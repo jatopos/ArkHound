@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 
 @dataclass(slots=True)
@@ -148,7 +147,15 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     if not cfg_path.exists():
         raise FileNotFoundError(f"Config file not found: {cfg_path}")
 
-    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    raw_text = cfg_path.read_text(encoding="utf-8")
+    if cfg_path.suffix.lower() == ".json":
+        data = json.loads(raw_text) or {}
+    else:
+        try:
+            import yaml
+        except ModuleNotFoundError as exc:
+            raise RuntimeError("Loading YAML config requires PyYAML (`pip install pyyaml`) or a .json config file.") from exc
+        data = yaml.safe_load(raw_text) or {}
     cfg.workspace_root = Path(data.get("workspace_root", cfg.workspace_root))
     cfg.ohos_source_root = Path(data.get("ohos_source_root", cfg.ohos_source_root))
     cfg.sepolicy_root = Path(data.get("sepolicy_root", cfg.sepolicy_root))

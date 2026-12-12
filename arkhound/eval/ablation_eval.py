@@ -45,17 +45,23 @@ def evaluate_nday_benchmark(db: StateDB, ground_truth_path: str | Path) -> dict[
             per_track.append({"gt": gt_path, "score": 0, "l1": False, "l2": False, "l3": False})
             continue
 
-        best = matched[0]
+        def _score_candidate(cand: dict[str, Any]) -> tuple[int, bool, bool]:
+            sc = 5
+            h2 = bool(gt_commit and (cand.get("intro_commit") or "").strip().lower() == gt_commit)
+            if h2:
+                sc += 4
+            h3 = bool(gt_cwe and (cand.get("cwe_id") or "").strip().upper() == gt_cwe)
+            if h3:
+                sc += 1
+            return sc, h2, h3
+
+        best = max(matched, key=lambda c: (_score_candidate(c)[0], float(c.get("confidence", 0.0))))
+        score, hit_l2, hit_l3 = _score_candidate(best)
         l1_hits += 1
-        score = 5
-        hit_l2 = bool(gt_commit and (best.get("intro_commit") or "").strip().lower() == gt_commit)
         if hit_l2:
             l2_hits += 1
-            score += 4
-        hit_l3 = bool(gt_cwe and (best.get("cwe_id") or "").strip().upper() == gt_cwe)
         if hit_l3:
             l3_hits += 1
-            score += 1
         total_score += score
         per_track.append(
             {

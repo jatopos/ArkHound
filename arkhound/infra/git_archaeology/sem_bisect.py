@@ -1,11 +1,11 @@
 """SemBisect-Blame: O(log k) Semantic Binary Search over Git history.
 
-Solves two high-leverage competition problems with one clean mechanism:
-1. Backward mode (Onsite L2, 4/10 pts): Traces the exact vulnerability-introducing commit
-   across renames, refactors, and formatting noise using `git log --follow -L` +
-   `git blame -w -M -C -C` + O(log k) LLM semantic predicate checks.
-2. Forward mode (0day Dedup): Checks commits between `release_tag` and `upstream_ref`
-   to catch already-patched Ndays before wasting non-withdrawable submission quota.
+Upgraded engineering guarantees:
+1. True historical path tracking across `git mv` / renames (`--follow --name-status`).
+2. Symbol-anchored function snapshots (resilient to large line-number drifts over years).
+3. Formatting/comment-only commit filtering (`diff-tree -w --ignore-blank-lines`).
+4. Phase-2 external exposure hint when `history[0]` already contains the pattern.
+5. Forward-mode check (`release_tag..upstream_ref`) to catch already-patched Ndays.
 """
 
 from __future__ import annotations
@@ -17,9 +17,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 PredicateEvaluator = Callable[[str, str, str], Awaitable[tuple[bool, str]]]
-# Signature: async def eval_predicate(code_snapshot: str, commit_diff: str, predicate: str) -> (has_flaw, rationale)
 
 SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+FUNC_HEADER_RE = re.compile(
+    r"^\s*(?:static\s+|inline\s+|virtual\s+)?(?:[\w:<>&*\s]+?)\s+((?:[A-Za-z_]\w*::)?[A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?\{",
+)
 
 
 @dataclass(slots=True)
@@ -27,13 +29,14 @@ class CommitRecord:
     sha: str
     subject: str
     author_date: str
-    file_path: str
+    file_path: str  # Exact path as it existed in this commit (tracks renames)
 
 
 @dataclass(slots=True)
 class BisectResult:
     introducing_commit: str | None
     blame_anchor_commit: str | None
+    exposure_commit_hint: str | None
     history_length: int
     steps_evaluated: int
     confidence: float
@@ -71,7 +74,7 @@ class SemBisectEngine:
         return proc.returncode == 0 and proc.stdout.strip() == "commit"
 
     def get_blame_anchor(self, ref: str, file_path: str, line_no: int) -> str | None:
-        """Fast whitespace/move/copy-resilient `git blame -w -M -C -C` anchor."""
+        """Whitespace/move/copy-resilient `git blame -w -M -C -C` anchor."""
         proc = self._run_git(
             ["blame", "-w", "-M", "-C", "-C", "--porcelain", "-L", f"{line_no},{line_no}", ref, "--", file_path],
             check=False,
@@ -81,6 +84,148 @@ class SemBisectEngine:
         first_token = proc.stdout.splitlines()[0].split()[0]
         return first_token if SHA40_RE.match(first_token) else None
 
+    def detect_enclosing_symbol(self, ref: str, file_path: str, line_no: int) -> str | None:
+        """Find enclosing C/C++ function name at `ref:file_path` around `line_no` for drift-proof slicing."""
+        proc = self._run_git(["show", f"{ref}:{file_path}"], check=False)
+        if proc.returncode != 0:
+            return None
+        lines = proc.stdout.splitlines()
+        upper = min(len(lines), max(1, line_no))
+        for idx in range(upper - 1, max(-1, upper - 180), -1):
+            m = FUNC_HEADER_RE.match(lines[idx])
+            if m:
+                return m.group(1)
+        return None
+
+    def _extract_rename_aware_file_history(
+        self,
+        ref: str,
+        file_path: str,
+        *,
+        max_commits: int = 50,
+    ) -> dict[str, CommitRecord]:
+        """Map commit SHA -> CommitRecord carrying the exact historical path across file renames."""
+        proc = self._run_git(
+            [
+                "log",
+                "--follow",
+                "-M20%",
+                "--no-merges",
+                f"--max-count={max_commits}",
+                "--name-status",
+                "--format=__COMMIT__%x1f%H%x1f%s%x1f%ai",
+                ref,
+                "--",
+                file_path,
+            ],
+            check=False,
+        )
+        mapping: dict[str, CommitRecord] = {}
+        cur_sha = ""
+        cur_subj = ""
+        cur_date = ""
+        cur_path = file_path
+
+        for raw in proc.stdout.splitlines():
+            if raw.startswith("__COMMIT__\x1f"):
+                parts = raw.split("\x1f", 3)
+                if len(parts) == 4 and SHA40_RE.match(parts[1]):
+                    cur_sha, cur_subj, cur_date = parts[1], parts[2], parts[3]
+                    mapping[cur_sha] = CommitRecord(
+                        sha=cur_sha,
+                        subject=cur_subj,
+                        author_date=cur_date,
+                        file_path=cur_path,
+                    )
+                continue
+            if not cur_sha or not raw.strip():
+                continue
+            cols = raw.split("\t")
+            status = cols[0]
+            if status.startswith("R") and len(cols) >= 3:
+                mapping[cur_sha].file_path = cols[2]
+                cur_path = cols[1]
+            elif len(cols) >= 2:
+                mapping[cur_sha].file_path = cols[1]
+                cur_path = cols[1]
+
+        return mapping
+
+    def _extract_cross_file_symbol_history(
+        self,
+        ref: str,
+        symbol: str,
+        *,
+        max_commits: int = 40,
+    ) -> list[CommitRecord]:
+        """Recover cross-file ancestry when a function was moved/extracted or heavily rewritten during rename."""
+        short_sym = symbol.split("::")[-1]
+        proc = self._run_git(
+            [
+                "log",
+                "--no-merges",
+                f"--max-count={max_commits}",
+                "--name-status",
+                "--format=__COMMIT__%x1f%H%x1f%s%x1f%ai",
+                "-S",
+                short_sym,
+                ref,
+            ],
+            check=False,
+        )
+        origin_files: set[str] = set()
+        for raw in proc.stdout.splitlines():
+            if raw.startswith("__COMMIT__\x1f") or not raw.strip():
+                continue
+            cols = raw.split("\t")
+            for col in cols[1:]:
+                if Path(col).suffix.lower() in {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"}:
+                    origin_files.add(col)
+
+        if not origin_files:
+            return []
+
+        hist_proc = self._run_git(
+            [
+                "log",
+                "--no-merges",
+                f"--max-count={max_commits}",
+                "--name-status",
+                "--format=__COMMIT__%x1f%H%x1f%s%x1f%ai",
+                ref,
+                "--",
+                *sorted(origin_files),
+            ],
+            check=False,
+        )
+        records: list[CommitRecord] = []
+        seen: set[str] = set()
+        cur_sha = ""
+        cur_subj = ""
+        cur_date = ""
+
+        for raw in hist_proc.stdout.splitlines():
+            if raw.startswith("__COMMIT__\x1f"):
+                parts = raw.split("\x1f", 3)
+                if len(parts) == 4 and SHA40_RE.match(parts[1]):
+                    cur_sha, cur_subj, cur_date = parts[1], parts[2], parts[3]
+                else:
+                    cur_sha = ""
+                continue
+            if not cur_sha or cur_sha in seen or not raw.strip():
+                continue
+            cols = raw.split("\t")
+            status = cols[0]
+            cand_path = cols[2] if (status.startswith("R") and len(cols) >= 3) else (cols[1] if len(cols) >= 2 else "")
+            if not cand_path or cand_path not in origin_files:
+                continue
+            if self._is_formatting_only_commit(cur_sha, cand_path):
+                continue
+            seen.add(cur_sha)
+            records.append(CommitRecord(sha=cur_sha, subject=cur_subj, author_date=cur_date, file_path=cand_path))
+
+        return records
+
     def extract_semantic_history(
         self,
         ref: str,
@@ -88,10 +233,12 @@ class SemBisectEngine:
         start_line: int,
         end_line: int,
         *,
+        symbol_hint: str | None = None,
         max_commits: int = 40,
     ) -> list[CommitRecord]:
-        """Return oldest-to-newest non-trivial commits touching `[start_line, end_line]`."""
-        # Prefer `git log -L` for line-range tracking; fallback to `--follow` on file if -L fails.
+        """Return oldest-to-newest non-trivial commits touching `[start_line, end_line]`, preserving renames & moves."""
+        rename_map = self._extract_rename_aware_file_history(ref, file_path, max_commits=max(max_commits, 50))
+
         proc = self._run_git(
             [
                 "log",
@@ -106,6 +253,7 @@ class SemBisectEngine:
         )
         records: list[CommitRecord] = []
         seen: set[str] = set()
+
         if proc.returncode == 0 and proc.stdout.strip():
             for line in proc.stdout.splitlines():
                 if "\x1f" not in line:
@@ -117,42 +265,46 @@ class SemBisectEngine:
                 if sha in seen:
                     continue
                 seen.add(sha)
-                if self._is_formatting_only_commit(sha, file_path):
+                hist_path = rename_map[sha].file_path if sha in rename_map else file_path
+                if self._is_formatting_only_commit(sha, hist_path):
                     continue
-                records.append(CommitRecord(sha=sha, subject=subject, author_date=date_str, file_path=file_path))
+                records.append(CommitRecord(sha=sha, subject=subject, author_date=date_str, file_path=hist_path))
 
-        if not records:
-            fallback = self._run_git(
-                [
-                    "log",
-                    "--follow",
-                    "--no-merges",
-                    f"--max-count={max_commits}",
-                    "--format=%H%x1f%s%x1f%ai",
-                    ref,
-                    "--",
-                    file_path,
-                ],
-                check=False,
-            )
-            for line in fallback.stdout.splitlines():
-                if "\x1f" not in line:
+        if not records and rename_map:
+            for rec in rename_map.values():
+                if rec.sha in seen:
                     continue
-                sha, subject, date_str = line.split("\x1f", 2)
-                if sha in seen or not SHA40_RE.match(sha):
+                seen.add(rec.sha)
+                if self._is_formatting_only_commit(rec.sha, rec.file_path):
                     continue
-                seen.add(sha)
-                records.append(CommitRecord(sha=sha, subject=subject, author_date=date_str, file_path=file_path))
+                records.append(rec)
+
+        # If `-L` stopped early (e.g. heavy rewrite during git mv or cross-file function extraction),
+        # supplement with cross-file symbol ancestry so bisect reaches the true pre-move origin.
+        if symbol_hint and len(records) <= 2:
+            sym_records = self._extract_cross_file_symbol_history(ref, symbol_hint, max_commits=max_commits)
+            for rec in sym_records:
+                if rec.sha not in seen:
+                    seen.add(rec.sha)
+                    records.append(rec)
 
         # Reverse so index 0 is oldest and index k-1 is newest (at `ref`)
         records.reverse()
         return records
 
     def _is_formatting_only_commit(self, sha: str, file_path: str) -> bool:
-        """Filter commits whose diff disappears under `-w` (whitespace/reformat only)."""
-        proc = self._run_git(["diff-tree", "-p", "-w", "--ignore-blank-lines", sha, "--", file_path], check=False)
+        """Filter commits whose diff disappears under `-w` (whitespace/comment reformat only)."""
+        proc = self._run_git(
+            ["diff-tree", "-p", "-M", "-w", "--ignore-blank-lines", sha, "--", file_path],
+            check=False,
+        )
         if proc.returncode != 0:
             return False
+        # Do not drop root/initial commits (diff-tree without --root prints empty for root commit)
+        parent_check = self._run_git(["rev-list", "--parents", "-n", "1", sha], check=False)
+        if parent_check.returncode == 0 and len(parent_check.stdout.strip().split()) == 1:
+            return False
+
         changed_code_lines = [
             ln
             for ln in proc.stdout.splitlines()
@@ -172,20 +324,48 @@ class SemBisectEngine:
         file_path: str,
         center_line: int,
         *,
+        symbol_hint: str | None = None,
         radius: int = 55,
     ) -> tuple[str, str]:
-        """Read bounded source snapshot at `sha` plus the commit's patch for `file_path`."""
+        """Read symbol-anchored source snapshot at `sha:file_path` plus commit patch."""
         show_file = self._run_git(["show", f"{sha}:{file_path}"], check=False)
         snapshot = ""
         if show_file.returncode == 0:
             lines = show_file.stdout.splitlines()
-            lo = max(1, center_line - radius)
-            hi = min(len(lines), center_line + radius)
+            anchor_line = center_line
+            if symbol_hint:
+                short_sym = symbol_hint.split("::")[-1]
+                for idx, txt in enumerate(lines, start=1):
+                    if symbol_hint in txt and "(" in txt:
+                        anchor_line = idx
+                        break
+                    if short_sym in txt and "(" in txt and FUNC_HEADER_RE.match(txt):
+                        anchor_line = idx
+                        break
+            lo = max(1, anchor_line - 15 if symbol_hint else anchor_line - radius)
+            hi = min(len(lines), anchor_line + radius * 2 if symbol_hint else anchor_line + radius)
             snapshot = "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(lo, hi + 1))
 
-        show_diff = self._run_git(["show", "--format=%H %s", "-U5", sha, "--", file_path], check=False)
+        show_diff = self._run_git(["show", "-M", "--format=%H %s", "-U5", sha, "--", file_path], check=False)
         diff_text = show_diff.stdout[:8000] if show_diff.returncode == 0 else ""
         return snapshot, diff_text
+
+    def trace_exposure_commit(self, ref: str, symbol: str | None, current_file: str) -> str | None:
+        """Locate the earliest commit that wired `symbol` into another file (e.g. a Stub handler)."""
+        if not symbol:
+            return None
+        short_sym = symbol.split("::")[-1]
+        proc = self._run_git(
+            ["log", "--no-merges", "--reverse", "-S", short_sym, "--format=%H", ref, "--", ":!" + current_file],
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        for line in proc.stdout.splitlines():
+            sha = line.strip()
+            if SHA40_RE.match(sha):
+                return sha
+        return None
 
     async def semantic_bisect(
         self,
@@ -197,31 +377,36 @@ class SemBisectEngine:
         evaluator: PredicateEvaluator,
         func_start: int | None = None,
         func_end: int | None = None,
+        symbol_hint: str | None = None,
     ) -> BisectResult:
         """Execute O(log k) binary search to locate the exact vulnerability-introducing commit."""
         anchor = self.get_blame_anchor(ref, file_path, trigger_line)
+        resolved_sym = symbol_hint or self.detect_enclosing_symbol(ref, file_path, trigger_line)
         start_ln = func_start or max(1, trigger_line - 25)
         end_ln = func_end or (trigger_line + 25)
-        history = self.extract_semantic_history(ref, file_path, start_ln, end_ln)
+        history = self.extract_semantic_history(ref, file_path, start_ln, end_ln, symbol_hint=resolved_sym)
 
         if not history:
             return BisectResult(
                 introducing_commit=anchor,
                 blame_anchor_commit=anchor,
+                exposure_commit_hint=None,
                 history_length=0,
                 steps_evaluated=0,
                 confidence=0.4 if anchor else 0.0,
-                rationale="Empty git -L history; fell back to git blame -w -M -C -C anchor.",
+                rationale="Empty git history slice; fell back to git blame -w -M -C -C anchor.",
             )
 
         if len(history) == 1:
+            exposure = self.trace_exposure_commit(ref, resolved_sym, file_path)
             return BisectResult(
                 introducing_commit=history[0].sha,
                 blame_anchor_commit=anchor,
+                exposure_commit_hint=exposure,
                 history_length=1,
                 steps_evaluated=0,
                 confidence=0.85,
-                rationale=f"Single semantic commit in range history: {history[0].subject}",
+                rationale=f"Single semantic commit in history: {history[0].subject}",
             )
 
         lo, hi = 0, len(history) - 1
@@ -231,13 +416,19 @@ class SemBisectEngine:
         while lo < hi:
             mid = (lo + hi) // 2
             commit = history[mid]
-            snapshot, diff_text = self.get_snapshot_and_diff(commit.sha, commit.file_path, trigger_line)
+            snapshot, diff_text = self.get_snapshot_and_diff(
+                commit.sha,
+                commit.file_path,
+                trigger_line,
+                symbol_hint=resolved_sym,
+            )
             has_flaw, rationale = await evaluator(snapshot, diff_text, predicate)
             steps += 1
             trace.append(
                 {
                     "index": mid,
                     "sha": commit.sha,
+                    "file_path": commit.file_path,
                     "subject": commit.subject,
                     "has_flaw": has_flaw,
                     "rationale": rationale,
@@ -249,14 +440,19 @@ class SemBisectEngine:
                 lo = mid + 1
 
         chosen = history[lo]
-        # Verify final boundary commit directly
-        snap, diff_text = self.get_snapshot_and_diff(chosen.sha, chosen.file_path, trigger_line)
+        snap, diff_text = self.get_snapshot_and_diff(
+            chosen.sha,
+            chosen.file_path,
+            trigger_line,
+            symbol_hint=resolved_sym,
+        )
         confirmed, final_rationale = await evaluator(snap, diff_text, predicate)
         steps += 1
         trace.append(
             {
                 "index": lo,
                 "sha": chosen.sha,
+                "file_path": chosen.file_path,
                 "subject": chosen.subject,
                 "has_flaw": confirmed,
                 "rationale": final_rationale,
@@ -264,6 +460,7 @@ class SemBisectEngine:
             }
         )
 
+        exposure_hint = self.trace_exposure_commit(ref, resolved_sym, file_path) if lo == 0 else None
         confidence = 0.9 if confirmed else 0.55
         if anchor and anchor == chosen.sha:
             confidence = min(0.96, confidence + 0.05)
@@ -271,6 +468,7 @@ class SemBisectEngine:
         return BisectResult(
             introducing_commit=chosen.sha,
             blame_anchor_commit=anchor,
+            exposure_commit_hint=exposure_hint,
             history_length=len(history),
             steps_evaluated=steps,
             confidence=confidence,
@@ -287,6 +485,7 @@ class SemBisectEngine:
         trigger_line: int,
         predicate: str,
         evaluator: PredicateEvaluator | None = None,
+        symbol_hint: str | None = None,
     ) -> UpstreamCheckResult:
         """Forward-mode check: detect if upstream commits after `release_tag` already fixed the flaw."""
         proc = self._run_git(
@@ -325,11 +524,17 @@ class SemBisectEngine:
             return UpstreamCheckResult(
                 status="MODIFIED_REVIEW_NEEDED",
                 post_release_commits=post_commits,
-                rationale=f"{len(post_commits)} post-release upstream commit(s) modified this file; manual or LLM check required.",
+                rationale=f"{len(post_commits)} post-release upstream commit(s) modified this file; review required.",
             )
 
         latest = post_commits[0]
-        snap, diff_text = self.get_snapshot_and_diff(latest.sha, file_path, trigger_line)
+        resolved_sym = symbol_hint or self.detect_enclosing_symbol(release_tag, file_path, trigger_line)
+        snap, diff_text = self.get_snapshot_and_diff(
+            latest.sha,
+            file_path,
+            trigger_line,
+            symbol_hint=resolved_sym,
+        )
         still_has_flaw, rationale = await evaluator(snap, diff_text, predicate)
         if not still_has_flaw:
             return UpstreamCheckResult(

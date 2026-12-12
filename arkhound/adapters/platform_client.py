@@ -14,8 +14,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-import httpx
-
 from arkhound.config import AppConfig
 from arkhound.controller.state_db import StateDB
 
@@ -34,13 +32,24 @@ class CompetitionPlatformClient:
     def __init__(self, cfg: AppConfig, db: StateDB) -> None:
         self.cfg = cfg
         self.db = db
-        self._client = httpx.AsyncClient(
-            base_url=cfg.platform.base_url.rstrip("/"),
-            timeout=30.0,
-        )
+        self._client: Any = None
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            try:
+                import httpx
+            except ModuleNotFoundError as exc:
+                raise SubmissionGuardError("Live platform submission requires httpx (`pip install httpx`).") from exc
+            self._client = httpx.AsyncClient(
+                base_url=self.cfg.platform.base_url.rstrip("/"),
+                timeout=30.0,
+            )
+        return self._client
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
     def _headers(self) -> dict[str, str]:
         token = self.cfg.platform.resolve_token()
@@ -99,7 +108,7 @@ class CompetitionPlatformClient:
         return finding
 
     async def get_challenge_status(self, challenge_id: str) -> dict[str, Any]:
-        resp = await self._client.get(
+        resp = await self._get_client().get(
             f"/api/contests/{self.cfg.platform.contest_id}/challenges/{challenge_id}",
             headers=self._headers(),
         )
@@ -150,7 +159,7 @@ class CompetitionPlatformClient:
         if status.get("cooldownRemaining", 0) > 0 or status.get("locked") or status.get("banned"):
             raise SubmissionGuardError(f"Challenge {challenge_id} is in cooldown/locked/banned state: {status}")
 
-        resp = await self._client.post(
+        resp = await self._get_client().post(
             f"/api/contests/{self.cfg.platform.contest_id}/challenges/{challenge_id}/submit",
             headers=self._headers(),
             json=payload,

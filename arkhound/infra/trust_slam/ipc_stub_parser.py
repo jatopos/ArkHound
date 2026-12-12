@@ -1,10 +1,11 @@
 """Deterministic OpenHarmony SA / IPC Stub static analyzer (Layers 2 & 3 of OH-TrustSLAM).
 
 Analyzes `sa_profile/*.json` and `*_stub.cpp` / `OnRemoteRequest` implementations to:
-1. Extract IPC dispatch handlers and command codes.
+1. Extract IPC dispatch handlers and command codes (map registrations, switch cases, IDL stubs).
 2. Measure statement ordering between untrusted `MessageParcel::Read*` deserialization calls
    and permission/identity verification (`VerifyCallingPermission`, `IsSystemApp`, etc.).
-3. Detect intra-Stub Privilege Delta (outlier handlers lacking checks present in sibling handlers).
+3. Expose stub body text so `ServiceImplIndex` can resolve 1-hop delegated `*Service` auth checks.
+4. Detect intra-Stub Privilege Delta (outlier handlers lacking checks present in sibling handlers).
 """
 
 from __future__ import annotations
@@ -15,20 +16,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-# C++ member function signature (e.g. ErrCode FooStub::HandleBar(MessageParcel &data, ...))
 CPP_METHOD_SIG_RE = re.compile(
     r"^\s*(?:[\w:<>&*\s]+?)\s+([A-Za-z_]\w*)::([A-Za-z_]\w*)\s*\(([^;{}]*)\)\s*(?:const\s*)?\{",
     re.MULTILINE,
 )
 
-# IPC map registration patterns in OHOS Stubs:
-# memberFuncMap_[static_cast<uint32_t>(Code::FOO)] = &MyStub::HandleFoo;
-# or case static_cast<uint32_t>(Code::FOO): return HandleFoo(data, reply);
 MAP_BINDING_RE = re.compile(
-    r"(?:FuncMap_|funcMap_|memberFuncMap_|requestFuncMap_)\s*\[\s*([^\]]+)\s*\]\s*=\s*&?(?:[A-Za-z_]\w*::)?([A-Za-z_]\w*)",
+    r"(?:FuncMap_|funcMap_|memberFuncMap_|requestFuncMap_|handlerMap_)\s*\[\s*([^\]]+)\s*\]\s*=\s*&?(?:[A-Za-z_]\w*::)?([A-Za-z_]\w*)",
 )
 SWITCH_CASE_RE = re.compile(
-    r"case\s+([^:]+):\s*(?:\n\s*)?(?:return\s+|ret\s*=\s*)?([A-Za-z_]\w*)\s*\(",
+    r"case\s+([^:]+):\s*(?:\n\s*)?(?:return\s+|ret\s*=\s*|errCode\s*=\s*)?(?:this->)?([A-Za-z_]\w*)\s*\(",
 )
 
 PARCEL_READ_RE = re.compile(
@@ -57,9 +54,12 @@ class StubHandlerInfo:
     method_name: str
     start_line: int
     end_line: int
+    body: str = ""
     ipc_code: str | None = None
     parcel_reads: list[tuple[int, str]] = field(default_factory=list)
     auth_checks: list[tuple[int, str]] = field(default_factory=list)
+    delegated_auth_checks: list[dict[str, Any]] = field(default_factory=list)
+    delegated_targets: list[dict[str, Any]] = field(default_factory=list)
     sensitive_sinks: list[tuple[int, str]] = field(default_factory=list)
     pre_auth_reads: int = 0
     privilege_delta: bool = False
@@ -165,15 +165,31 @@ def _offset_to_line(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
+def recompute_privilege_deltas(handlers: list[StubHandlerInfo]) -> None:
+    """Detect intra-Stub Privilege Delta accounting for both Stub-level and 1-hop Service auth checks."""
+    by_class: dict[str, list[StubHandlerInfo]] = {}
+    for h in handlers:
+        if h.method_name != "OnRemoteRequest":
+            by_class.setdefault(h.class_name, []).append(h)
+
+    for class_handlers in by_class.values():
+        if len(class_handlers) < 3:
+            continue
+        with_auth = sum(1 for h in class_handlers if (h.auth_checks or h.delegated_auth_checks))
+        if with_auth / len(class_handlers) >= 0.5:
+            for h in class_handlers:
+                if not h.auth_checks and not h.delegated_auth_checks and h.parcel_reads:
+                    h.privilege_delta = True
+
+
 def analyze_stub_file(file_path: Path, repo_root: Path) -> list[StubHandlerInfo]:
-    """Extract IPC stub handlers, Pre-Auth Parcel read counts, and Privilege Delta signals."""
+    """Extract IPC stub handlers and Pre-Auth Parcel read counts."""
     text = file_path.read_text(encoding="utf-8", errors="replace")
     if "OnRemoteRequest" not in text and "MessageParcel" not in text:
         return []
 
     rel_path = file_path.relative_to(repo_root).as_posix()
 
-    # Map method_name -> ipc_code expression from func maps or switch statements
     method_to_code: dict[str, str] = {}
     for code_expr, method in MAP_BINDING_RE.findall(text):
         method_to_code[method] = code_expr.strip()
@@ -219,6 +235,7 @@ def analyze_stub_file(file_path: Path, repo_root: Path) -> list[StubHandlerInfo]
                 method_name=method_name,
                 start_line=start_line,
                 end_line=end_line,
+                body=body,
                 ipc_code=method_to_code.get(method_name),
                 parcel_reads=parcel_reads,
                 auth_checks=auth_checks,
@@ -226,20 +243,5 @@ def analyze_stub_file(file_path: Path, repo_root: Path) -> list[StubHandlerInfo]
                 pre_auth_reads=pre_auth_reads,
             )
         )
-
-    # Compute intra-Stub Privilege Delta (CodeScan-Artex insight adapted to OHOS Stubs)
-    by_class: dict[str, list[StubHandlerInfo]] = {}
-    for h in handlers:
-        if h.method_name != "OnRemoteRequest":
-            by_class.setdefault(h.class_name, []).append(h)
-
-    for class_handlers in by_class.values():
-        if len(class_handlers) < 3:
-            continue
-        with_auth = sum(1 for h in class_handlers if h.auth_checks)
-        if with_auth / len(class_handlers) >= 0.5:
-            for h in class_handlers:
-                if not h.auth_checks and h.parcel_reads:
-                    h.privilege_delta = True
 
     return handlers

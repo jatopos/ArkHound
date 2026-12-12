@@ -1,0 +1,559 @@
+"""Automated unit and integration tests for ArkHound core subsystems."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from arkhound.adapters import (
+    CompetitionPlatformClient,
+    ComplianceViolationError,
+    PIISanitizer,
+    ReportPackager,
+    SubmissionGuardError,
+)
+from arkhound.config import AppConfig, RepoTarget
+from arkhound.controller import (
+    EvidenceRecord,
+    FindingRecord,
+    Observer,
+    PortfolioOptimizer,
+    StateDB,
+    TrustChainAnalyzer,
+)
+from arkhound.eval import evaluate_nday_benchmark, render_stats_html, render_stats_markdown
+from arkhound.harness.model_router import LLMResponse
+from arkhound.harness.runner import WorkerRunner
+from arkhound.harness.tools import RepoReadOnlyTools
+from arkhound.controller.watchdog import ZeroStrategyWatchdog
+from arkhound.infra.git_archaeology import SemBisectEngine
+from arkhound.infra.trust_slam import TrustSlamCartographer
+
+
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+class TestTrustSlamCartographer(unittest.TestCase):
+    def test_selinux_attributes_1hop_service_auth_and_pr_delta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sepolicy = root / "sepolicy"
+            sepolicy.mkdir(parents=True)
+            (sepolicy / "service_contexts").write_text("200 u:object_r:sa_accountmgr:s0\n", encoding="utf-8")
+            (sepolicy / "app.te").write_text(
+                "typeattribute normal_hap hap_domain;\n"
+                "allow hap_domain sa_accountmgr:samgr_class { get };\n",
+                encoding="utf-8",
+            )
+
+            repo_dir = root / "account_os_account"
+            (repo_dir / "sa_profile").mkdir(parents=True)
+            (repo_dir / "services").mkdir(parents=True)
+            (repo_dir / "sa_profile" / "200.json").write_text(
+                json.dumps({"process": "accountmgr", "systemability": [{"name": 200}]}),
+                encoding="utf-8",
+            )
+            (repo_dir / "services" / "account_stub.cpp").write_text(
+                """
+class AccountStub {
+    int32_t OnRemoteRequest(uint32_t code, MessageParcel &data, MessageParcel &reply);
+};
+
+void AccountStub::InitMap() {
+    memberFuncMap_[1] = &AccountStub::HandleCreateAccount;
+    memberFuncMap_[2] = &AccountStub::HandleDeleteAccount;
+    memberFuncMap_[3] = &AccountStub::HandleQueryInfo;
+    memberFuncMap_[4] = &AccountStub::HandleUncheckedRaw;
+}
+
+int32_t AccountStub::HandleCreateAccount(MessageParcel &data, MessageParcel &reply) {
+    if (!VerifyCallingPermission("ohos.permission.MANAGE_LOCAL_ACCOUNTS")) {
+        return -1;
+    }
+    std::string name = data.ReadString();
+    return service_->CreateAccount(name);
+}
+
+int32_t AccountStub::HandleDeleteAccount(MessageParcel &data, MessageParcel &reply) {
+    int32_t id = data.ReadInt32();
+    return service_->DeleteAccount(id);
+}
+
+int32_t AccountStub::HandleQueryInfo(MessageParcel &data, MessageParcel &reply) {
+    if (!IsSystemApp()) {
+        return -1;
+    }
+    int32_t id = data.ReadInt32();
+    return service_->QueryInfo(id);
+}
+
+int32_t AccountStub::HandleUncheckedRaw(MessageParcel &data, MessageParcel &reply) {
+    uint32_t len = data.ReadUint32();
+    const void *buf = data.ReadRawData(len);
+    char dst[64];
+    memcpy(dst, buf, len);
+    return 0;
+}
+""".strip()
+                + "\n",
+                encoding="utf-8",
+            )
+            (repo_dir / "services" / "account_service.cpp").write_text(
+                """
+int32_t AccountService::DeleteAccount(int32_t id) {
+    if (!VerifyCallingPermission("ohos.permission.MANAGE_LOCAL_ACCOUNTS")) {
+        return -1;
+    }
+    return DoDelete(id);
+}
+""".strip()
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # Initialize git for PR-Delta test
+            _git(repo_dir, "init", "-b", "main")
+            _git(repo_dir, "config", "user.name", "tester")
+            _git(repo_dir, "config", "user.email", "tester@example.com")
+            _git(repo_dir, "add", ".")
+            _git(repo_dir, "commit", "-m", "base")
+            base_sha = _git(repo_dir, "rev-parse", "HEAD")
+
+            # Modify 1-hop service file in a follow-up commit
+            svc_path = repo_dir / "services" / "account_service.cpp"
+            svc_path.write_text(
+                svc_path.read_text(encoding="utf-8").replace("DoDelete(id)", "DoDelete(id + 1)"),
+                encoding="utf-8",
+            )
+            _git(repo_dir, "add", ".")
+            _git(repo_dir, "commit", "-m", "touch delegated service")
+
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root,
+                sepolicy_root=sepolicy,
+                repos=[RepoTarget("account_os_account", "account_os_account", "SA_IPC")],
+            )
+            db = StateDB(cfg.db_path)
+            try:
+                carto = TrustSlamCartographer(cfg, db)
+                nodes = carto.map_repository(cfg.repos[0])
+                by_sym = {n.symbol: n for n in nodes}
+
+                self.assertIn("AccountStub::HandleDeleteAccount", by_sym)
+                self.assertIn("AccountStub::HandleUncheckedRaw", by_sym)
+
+                del_node = by_sym["AccountStub::HandleDeleteAccount"]
+                raw_node = by_sym["AccountStub::HandleUncheckedRaw"]
+
+                # SELinux attribute expansion found normal_hap via hap_domain
+                self.assertIn("normal_hap", raw_node.selinux_callers)
+                self.assertTrue(raw_node.auth_summary["untrusted_selinux_reachable"])
+
+                # 1-hop ServiceImpl resolution found VerifyCallingPermission in AccountService::DeleteAccount
+                self.assertTrue(del_node.auth_summary["delegated_service_auth"])
+                self.assertFalse(del_node.privilege_delta)
+
+                # Truly unauthenticated outlier handler flagged with privilege_delta and pre_auth_reads=2
+                self.assertTrue(raw_node.privilege_delta)
+                self.assertEqual(raw_node.pre_auth_reads, 2)
+                self.assertGreater(raw_node.priority_score, del_node.priority_score)
+
+                # PR-Delta detects change in 1-hop delegated service file
+                impacted = carto.map_pr_delta(cfg.repos[0], base_ref=base_sha, head_ref="HEAD")
+                impacted_syms = {n.symbol for n in impacted}
+                self.assertIn("AccountStub::HandleDeleteAccount", impacted_syms)
+            finally:
+                db.close()
+
+
+class TestSemBisectBlame(unittest.TestCase):
+    def test_rename_symbol_anchor_bisect_and_upstream_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            _git(repo, "init", "-b", "main")
+            _git(repo, "config", "user.name", "tester")
+            _git(repo, "config", "user.email", "tester@example.com")
+
+            # C1: Safe initial implementation
+            f1 = repo / "old_parser.cpp"
+            f1.write_text(
+                """
+int ParsePacket(const uint8_t *buf, uint32_t len) {
+    if (len > MAX_PACKET_LEN) {
+        return -1;
+    }
+    char out[64];
+    memcpy(out, buf, len);
+    return 0;
+}
+""".strip()
+                + "\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "C1: initial safe parser")
+
+            # C2: Introducing commit removes upper bound check
+            f1.write_text(
+                """
+int ParsePacket(const uint8_t *buf, uint32_t len) {
+    char out[64];
+    memcpy(out, buf, len);
+    return 0;
+}
+""".strip()
+                + "\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "C2: refactor drops len bound check")
+            c2_sha = _git(repo, "rev-parse", "HEAD")
+
+            # C3: Formatting / comment-only commit (must be skipped)
+            f1.write_text(
+                """
+// pure comment update
+int ParsePacket(const uint8_t *buf, uint32_t len) {
+    char out[64];
+    memcpy(out, buf, len);
+    return 0;
+}
+""".strip()
+                + "\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "C3: add comment only")
+
+            # C4: Rename file and prepend 60 lines (testing rename tracking + line drift immunity)
+            _git(repo, "mv", "old_parser.cpp", "new_parser.cpp")
+            f2 = repo / "new_parser.cpp"
+            padding = "\n".join(f"static const int PAD_{i} = {i};" for i in range(60))
+            f2.write_text(padding + "\n\n" + f2.read_text(encoding="utf-8"), encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "C4: rename file and add constants")
+            _git(repo, "tag", "OpenHarmony-7.0-Release")
+
+            # C5: Upstream fix after release tag
+            f2.write_text(
+                f2.read_text(encoding="utf-8").replace(
+                    "    char out[64];",
+                    "    if (len > MAX_PACKET_LEN) { return -1; }\n    char out[64];",
+                ),
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "C5: fix missing len check")
+
+            engine = SemBisectEngine(repo)
+
+            async def mock_eval(snapshot: str, _diff: str, _pred: str) -> tuple[bool, str]:
+                has_flaw = ("memcpy(out, buf, len)" in snapshot) and ("MAX_PACKET_LEN" not in snapshot)
+                return has_flaw, "checked MAX_PACKET_LEN guard presence"
+
+            bisect_res = asyncio.run(
+                engine.semantic_bisect(
+                    ref="OpenHarmony-7.0-Release",
+                    file_path="new_parser.cpp",
+                    trigger_line=66,
+                    predicate="memcpy without MAX_PACKET_LEN check",
+                    evaluator=mock_eval,
+                )
+            )
+            self.assertEqual(bisect_res.introducing_commit, c2_sha)
+            self.assertLessEqual(bisect_res.steps_evaluated, 4)
+
+            up_res = asyncio.run(
+                engine.check_upstream_patched(
+                    release_tag="OpenHarmony-7.0-Release",
+                    upstream_ref="main",
+                    file_path="new_parser.cpp",
+                    trigger_line=66,
+                    predicate="memcpy without MAX_PACKET_LEN check",
+                    evaluator=mock_eval,
+                )
+            )
+            self.assertEqual(up_res.status, "PATCHED_UPSTREAM")
+
+
+class TestImpactGraphSanitizerPlatformAndEval(unittest.TestCase):
+    def test_chains_portfolio_sanitizer_platform_and_dashboard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_dir = root / "security_access_token"
+            repo_dir.mkdir(parents=True)
+            src = repo_dir / "token_stub.cpp"
+            src.write_text("int Foo() {\n    return Bar();\n}\nint Bar() { return 0; }\n", encoding="utf-8")
+
+            # Tools path traversal & symbol search tests
+            tools = RepoReadOnlyTools(repo_dir)
+            self.assertIn("[ERROR]", tools.read_lines("../outside.txt", 1, 5))
+            self.assertIn("token_stub.cpp:1", tools.find_definition("Foo"))
+            self.assertIn("token_stub.cpp:2", tools.find_callers("Bar"))
+
+            cfg = AppConfig(workspace_root=root / "ws", ohos_source_root=root)
+            cfg.sanitizer.forbidden_terms = ["SecretTeamAlpha", "AliceZhang"]
+            db = StateDB(cfg.db_path)
+            try:
+                obs = Observer(db, repo_dir)
+                ok, line_txt = obs.verify_code_ref("token_stub.cpp", 2)
+                self.assertTrue(ok)
+                self.assertIn("Bar()", line_txt)
+
+                # Seed confirmed findings for chain & Top-3 portfolio tests
+                f1 = FindingRecord(
+                    finding_id="FND-0001",
+                    node_id="n1",
+                    repo="security_access_token",
+                    file_path="token_stub.cpp",
+                    trigger_line=2,
+                    title="Token bypass",
+                    root_cause="Missing caller verification",
+                    intro_commit="a" * 40,
+                    cwe_id="CWE-862",
+                    upstream_status="CLEAN_0DAY",
+                    falsify_verdict="SURVIVED",
+                    capability_edge={"requires": "normal_hap", "grants": "auth_bypass"},
+                    severity_est="MEDIUM",
+                    confidence=0.9,
+                )
+                f2 = FindingRecord(
+                    finding_id="FND-0002",
+                    node_id="n2",
+                    repo="ability_ability_runtime",
+                    file_path="ability_stub.cpp",
+                    trigger_line=44,
+                    title="Privileged ability start",
+                    root_cause="Relies solely on bypassed token state",
+                    intro_commit="b" * 40,
+                    cwe_id="CWE-863",
+                    upstream_status="CLEAN_0DAY",
+                    falsify_verdict="SURVIVED",
+                    capability_edge={"requires": "auth_bypass", "grants": "system_privilege"},
+                    severity_est="HIGH",
+                    confidence=0.85,
+                )
+                f_patched = FindingRecord(
+                    finding_id="FND-0003",
+                    node_id="n3",
+                    repo="security_access_token",
+                    file_path="token_stub.cpp",
+                    trigger_line=1,
+                    title="Already patched Nday",
+                    root_cause="Fixed upstream",
+                    upstream_status="PATCHED_UPSTREAM",
+                    falsify_verdict="SURVIVED",
+                    severity_est="CRITICAL",
+                    confidence=0.99,
+                )
+                f_killed = FindingRecord(
+                    finding_id="FND-0004",
+                    node_id="n4",
+                    repo="security_access_token",
+                    file_path="token_stub.cpp",
+                    trigger_line=3,
+                    title="False positive",
+                    root_cause="Guarded upstream",
+                    falsify_verdict="KILLED_FP",
+                    severity_est="HIGH",
+                    confidence=0.2,
+                )
+                for f in (f1, f2, f_patched, f_killed):
+                    db.upsert_finding(f)
+
+                db.append_evidence(
+                    EvidenceRecord(
+                        node_id="n1",
+                        worker_session="sess-1",
+                        evidence_type="CODE_SLICE",
+                        caller_context="normal_hap",
+                        raw_ref="token_stub.cpp:2",
+                        structured_fact={"note": "C:\\Users\\AliceZhang\\proj secret sk-1234567890abcdef12345"},
+                    )
+                )
+                db.record_llm_call(
+                    worker_session="sess-1",
+                    pattern="triage",
+                    repo="security_access_token",
+                    model_tier=1,
+                    model_name="deepseek-chat",
+                    input_tokens=10000,
+                    cached_tokens=7500,
+                    output_tokens=400,
+                    cost_usd=0.002,
+                    latency_ms=800,
+                )
+
+                # TrustChainAnalyzer discovers cross-repo CRITICAL chain
+                chains = TrustChainAnalyzer(db, target_repos={"security_access_token"}).find_chains()
+                self.assertEqual(len(chains), 1)
+                self.assertEqual(chains[0].combined_severity, "CRITICAL")
+                self.assertEqual(chains[0].finding_ids, ["FND-0001", "FND-0002"])
+
+                # PortfolioOptimizer excludes PATCHED_UPSTREAM
+                ports = {p.repo: p for p in PortfolioOptimizer(db).build_portfolios(max_per_repo=3)}
+                self.assertEqual([f["finding_id"] for f in ports["security_access_token"].selected_findings], ["FND-0001"])
+                self.assertEqual(ports["security_access_token"].excluded_upstream_patched, ["FND-0003"])
+
+                # PII Sanitizer & ReportPackager
+                san = PIISanitizer(forbidden_terms=["SecretTeamAlpha"])
+                cleaned = san.sanitize_text("Contact test@demo.edu 13812345678 from SecretTeamAlpha at /home/alice/x")
+                self.assertNotIn("test@demo.edu", cleaned)
+                self.assertNotIn("13812345678", cleaned)
+                self.assertNotIn("SecretTeamAlpha", cleaned)
+                self.assertNotIn("/home/alice", cleaned)
+                with self.assertRaises(ComplianceViolationError):
+                    san.assert_clean("leaked SecretTeamAlpha")
+
+                bundle = ReportPackager(cfg, db).export_finding_bundle("FND-0001", root / "exports", index=1)
+                self.assertTrue(bundle.is_file())
+                with zipfile.ZipFile(bundle, "r") as zf:
+                    names = set(zf.namelist())
+                    self.assertEqual(names, {"report.md", "ai_audit.log"})
+                    log_text = zf.read("ai_audit.log").decode("utf-8")
+                    self.assertNotIn("AliceZhang", log_text)
+                    self.assertNotIn("sk-1234567890abcdef12345", log_text)
+
+                # Platform Client guards
+                client = CompetitionPlatformClient(cfg, db)
+                dry_res = asyncio.run(
+                    client.submit_level(
+                        challenge_id="C1",
+                        finding_id="FND-0001",
+                        level=1,
+                        answer="token_stub.cpp:2",
+                        dry_run=True,
+                    )
+                )
+                self.assertTrue(dry_res["dry_run"])
+                with self.assertRaises(SubmissionGuardError):
+                    asyncio.run(
+                        client.submit_level(
+                            challenge_id="C1",
+                            finding_id="FND-0004",  # KILLED_FP must be blocked
+                            level=1,
+                            answer="token_stub.cpp:3",
+                            dry_run=True,
+                        )
+                    )
+                asyncio.run(client.aclose())
+
+                # Nday benchmark & HTML / Markdown stats exporters
+                gt_file = root / "gt.json"
+                gt_file.write_text(
+                    json.dumps(
+                        [
+                            {
+                                "repo": "security_access_token",
+                                "file_path": "token_stub.cpp",
+                                "line_start": 1,
+                                "line_end": 3,
+                                "intro_commit": "a" * 40,
+                                "cwe_id": "CWE-862",
+                            }
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                bench = evaluate_nday_benchmark(db, gt_file)
+                self.assertEqual(bench["total_score"], 10)
+                self.assertEqual(bench["l1_hits"], 1)
+                self.assertEqual(bench["l2_hits"], 1)
+                self.assertEqual(bench["l3_hits"], 1)
+
+                md = render_stats_markdown(db, bench)
+                self.assertIn("75.0%", md)
+                html_doc = render_stats_html(db, benchmark_result=bench, target_repos={"security_access_token"})
+                self.assertIn("ArkHound", html_doc)
+                self.assertIn("CHAIN-", html_doc)
+            finally:
+                db.close()
+
+
+class TestWorkerRunnerAndWatchdog(unittest.TestCase):
+    def test_runner_tool_call_json_repair_and_watchdog_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_dir = root / "demo_repo"
+            repo_dir.mkdir()
+            (repo_dir / "sample.cpp").write_text("int Demo() {\n    return 42;\n}\n", encoding="utf-8")
+
+            cfg = AppConfig(workspace_root=root / "ws", ohos_source_root=root)
+            db = StateDB(cfg.db_path)
+            try:
+                # Scripted fake router: turn 1 calls read_lines, turn 2 returns plain text (triggers JSON repair),
+                # turn 3 returns valid JSON block.
+                replies = iter(
+                    [
+                        '<tool_call>{"name": "read_lines", "args": {"file_path": "sample.cpp", "start_line": 1, "end_line": 3}}</tool_call>',
+                        "I checked sample.cpp and found it clean without JSON formatting.",
+                        '```json\n{"verdict": "CLEAN", "confidence": 0.95, "findings": []}\n```',
+                    ]
+                )
+
+                class _FakeRouter:
+                    async def complete(self, **kwargs):  # type: ignore[no-untyped-def]
+                        text = next(replies)
+                        return LLMResponse(
+                            text=text,
+                            model_tier=kwargs["tier"],
+                            model_name="mock-model",
+                            input_tokens=200,
+                            cached_tokens=100,
+                            output_tokens=50,
+                            cost_usd=0.0005,
+                            latency_ms=10,
+                        )
+
+                runner = WorkerRunner(cfg, db, _FakeRouter())  # type: ignore[arg-type]
+                res = asyncio.run(
+                    runner.run(
+                        repo="demo_repo",
+                        repo_root=repo_dir,
+                        pattern="triage",
+                        tier=1,
+                        task_prompt="Audit Demo()",
+                        max_turns=5,
+                    )
+                )
+                self.assertEqual(res.turns_used, 3)
+                self.assertEqual(res.tool_calls_count, 1)
+                self.assertIn('"verdict": "CLEAN"', res.final_text)
+                self.assertTrue(res.jsonl_log_path.is_file())
+
+                # Watchdog recovers from a transient crash on attempt 1 and completes on attempt 2
+                attempts = {"n": 0}
+
+                async def _flaky_task() -> None:
+                    attempts["n"] += 1
+                    if attempts["n"] == 1:
+                        raise ConnectionError("transient network drop")
+
+                wd = ZeroStrategyWatchdog(db, max_restarts=3, base_backoff_s=0.01, max_backoff_s=0.05)
+                asyncio.run(wd.supervise("flaky_demo", _flaky_task))
+                self.assertEqual(attempts["n"], 2)
+                cp = db.load_checkpoint("watchdog:flaky_demo")
+                self.assertIsNotNone(cp)
+                self.assertEqual(cp["state"], "COMPLETED")
+                self.assertEqual(cp["restarts"], 1)
+            finally:
+                db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

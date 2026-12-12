@@ -182,6 +182,7 @@ class CyberneticScheduler:
                         evaluator=lambda snap, diff, pred, _r=node.repo, _s=falsify_res.session_id: self._eval_sem_bisect_predicate(
                             repo=_r, session_id=_s, tier=2, snapshot=snap, diff_text=diff, predicate=pred
                         ),
+                        symbol_hint=node.symbol,
                     )
                     finding.upstream_status = up_res.status
 
@@ -197,6 +198,7 @@ class CyberneticScheduler:
                         ),
                         func_start=node.start_line,
                         func_end=node.end_line,
+                        symbol_hint=node.symbol,
                     )
                     finding.intro_commit = bisect_res.introducing_commit
 

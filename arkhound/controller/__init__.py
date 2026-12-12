@@ -1,16 +1,37 @@
 """Cybernetic control-loop modules: dual-ledger SQLite state, observer, scheduler, watchdog."""
 
+from __future__ import annotations
+
+from typing import Any
+
+from .impact_graph import PortfolioOptimizer, RepoPortfolio, TrustChain, TrustChainAnalyzer
 from .observer import Observer
-from .scheduler import CyberneticScheduler
 from .state_db import EvidenceRecord, FindingRecord, StateDB, SurfaceNode
 from .watchdog import ZeroStrategyWatchdog
 
 __all__ = [
+    "CompetitionOrchestrator",
     "CyberneticScheduler",
     "EvidenceRecord",
     "FindingRecord",
     "Observer",
+    "PortfolioOptimizer",
+    "RepoPortfolio",
     "StateDB",
     "SurfaceNode",
+    "TrustChain",
+    "TrustChainAnalyzer",
     "ZeroStrategyWatchdog",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "CyberneticScheduler":
+        from .scheduler import CyberneticScheduler
+
+        return CyberneticScheduler
+    if name == "CompetitionOrchestrator":
+        from .competition_mode import CompetitionOrchestrator
+
+        return CompetitionOrchestrator
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

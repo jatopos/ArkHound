@@ -17,8 +17,6 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-import httpx
-
 from arkhound.config import AppConfig, BudgetConfig, ModelTierConfig
 from arkhound.controller.state_db import StateDB
 
@@ -46,10 +44,21 @@ class VOIModelRouter:
         self.cfg = cfg
         self.db = db
         self._key_cycles: dict[int, itertools.cycle[str]] = {}
-        self._client = httpx.AsyncClient()
+        self._client: Any = None
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            try:
+                import httpx
+            except ModuleNotFoundError as exc:
+                raise RuntimeError("Live LLM API calls require httpx (`pip install httpx`).") from exc
+            self._client = httpx.AsyncClient()
+        return self._client
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
     def _next_api_key(self, tier: int, tier_cfg: ModelTierConfig) -> str:
         if tier not in self._key_cycles:
@@ -151,7 +160,9 @@ class VOIModelRouter:
                     cost_usd=cost,
                     latency_ms=latency_ms,
                 )
-            except (httpx.HTTPError, KeyError, ValueError) as exc:
+            except (BudgetExceededError, RuntimeError):
+                raise
+            except Exception as exc:  # noqa: BLE001
                 last_exc = exc
                 await asyncio.sleep(min(20.0, 2.0 * (2**attempt)))
 
@@ -173,7 +184,7 @@ class VOIModelRouter:
             "max_tokens": tier_cfg.max_tokens,
             "messages": [{"role": "system", "content": full_system}, *messages],
         }
-        resp = await self._client.post(
+        resp = await self._get_client().post(
             url,
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json=payload,
@@ -214,7 +225,7 @@ class VOIModelRouter:
             "system": system_blocks,
             "messages": messages,
         }
-        resp = await self._client.post(
+        resp = await self._get_client().post(
             url,
             headers={
                 "x-api-key": api_key,
@@ -260,7 +271,7 @@ class VOIModelRouter:
                 "maxOutputTokens": tier_cfg.max_tokens,
             },
         }
-        resp = await self._client.post(url, json=payload, timeout=tier_cfg.timeout_s)
+        resp = await self._get_client().post(url, json=payload, timeout=tier_cfg.timeout_s)
         resp.raise_for_status()
         data = resp.json()
         candidates = data.get("candidates") or []

@@ -1,4 +1,4 @@
-"""Sandboxed read-only source-code inspection & git archaeology tools for audit workers."""
+"""Sandboxed read-only source-code inspection & C++ symbol navigation tools for audit workers."""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import Any
 
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "infra" / "skills"
+CPP_EXTS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".idl"}
 
 
 class RepoReadOnlyTools:
-    """Strictly read-only tools scoped to `repo_root` so workers can trace C/C++ call graphs safely."""
+    """Strictly read-only tools scoped to `repo_root` so workers can trace C/C++ call graphs efficiently."""
 
     def __init__(self, repo_root: Path, release_tag: str = "HEAD") -> None:
         self.repo_root = repo_root.resolve()
@@ -40,6 +41,10 @@ class RepoReadOnlyTools:
                 subdir=str(args.get("subdir", "")),
                 max_hits=int(args.get("max_hits", 30)),
             )
+        if name == "find_definition":
+            return self.find_definition(str(args.get("symbol", "")), max_hits=int(args.get("max_hits", 15)))
+        if name == "find_callers":
+            return self.find_callers(str(args.get("symbol", "")), max_hits=int(args.get("max_hits", 25)))
         if name == "find_files":
             return self.find_files(str(args.get("pattern", "*")), max_results=int(args.get("max_results", 40)))
         if name == "git_blame_line":
@@ -47,6 +52,17 @@ class RepoReadOnlyTools:
         if name == "read_skill_card":
             return self.read_skill_card(str(args.get("card_name", "")))
         return f"[ERROR] Unknown tool: {name}"
+
+    def _iter_code_files(self, search_root: Path) -> list[Path]:
+        out: list[Path] = []
+        for path in search_root.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in CPP_EXTS:
+                continue
+            parts_lower = {p.lower() for p in path.parts}
+            if parts_lower & {"test", "tests", "unittest", "fuzztest", "mock", "mocks"}:
+                continue
+            out.append(path)
+        return out
 
     def read_lines(self, file_path: str, start_line: int, end_line: int) -> str:
         try:
@@ -107,15 +123,12 @@ class RepoReadOnlyTools:
                 normalized.append(cleaned[:240])
             return "\n".join(normalized) if normalized else f"[NO MATCHES] query={query}"
 
-        # Pure Python fallback when ripgrep is unavailable
         try:
             pattern = re.compile(query)
         except re.error:
             pattern = re.compile(re.escape(query))
         hits: list[str] = []
-        for path in search_root.rglob("*"):
-            if not path.is_file() or path.suffix.lower() not in {".c", ".cc", ".cpp", ".h", ".hpp", ".te", ".json", ".idl"}:
-                continue
+        for path in self._iter_code_files(search_root):
             rel = path.relative_to(self.repo_root).as_posix()
             for idx, text_line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
                 if pattern.search(text_line):
@@ -123,6 +136,45 @@ class RepoReadOnlyTools:
                     if len(hits) >= max_hits:
                         return "\n".join(hits)
         return "\n".join(hits) if hits else f"[NO MATCHES] query={query}"
+
+    def find_definition(self, symbol: str, *, max_hits: int = 15) -> str:
+        """Locate C/C++ function, method, class, struct, or enum definitions for `symbol`."""
+        sym = symbol.strip()
+        if not sym:
+            return "[ERROR] Empty symbol."
+        esc = re.escape(sym)
+        def_re = re.compile(
+            rf"(?:(?:::|\s){esc}\s*\([^;]*\)\s*(?:const\s*)?(?:\{{|$)|\b(?:class|struct|enum(?:\s+class)?)\s+{esc}\b)"
+        )
+        hits: list[str] = []
+        for path in self._iter_code_files(self.repo_root):
+            rel = path.relative_to(self.repo_root).as_posix()
+            for idx, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                if def_re.search(line):
+                    hits.append(f"{rel}:{idx}: {line.strip()[:200]}")
+                    if len(hits) >= max_hits:
+                        return "\n".join(hits)
+        return "\n".join(hits) if hits else f"[NO DEFINITIONS] symbol={sym}"
+
+    def find_callers(self, symbol: str, *, max_hits: int = 25) -> str:
+        """Locate non-test call sites invoking `symbol(...)` (excluding obvious function definitions)."""
+        sym = symbol.strip().split("::")[-1]
+        if not sym:
+            return "[ERROR] Empty symbol."
+        call_re = re.compile(rf"\b{re.escape(sym)}\s*\(")
+        def_filter_re = re.compile(rf"::{re.escape(sym)}\s*\([^;]*\)\s*(?:const\s*)?\{{")
+        hits: list[str] = []
+        for path in self._iter_code_files(self.repo_root):
+            rel = path.relative_to(self.repo_root).as_posix()
+            for idx, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                stripped = line.strip()
+                if stripped.startswith("//") or stripped.startswith("*"):
+                    continue
+                if call_re.search(stripped) and not def_filter_re.search(stripped):
+                    hits.append(f"{rel}:{idx}: {stripped[:200]}")
+                    if len(hits) >= max_hits:
+                        return "\n".join(hits)
+        return "\n".join(hits) if hits else f"[NO CALLERS] symbol={sym}"
 
     def find_files(self, pattern: str, *, max_results: int = 40) -> str:
         matches: list[str] = []
