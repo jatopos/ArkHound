@@ -18,7 +18,12 @@ from arkhound.controller.state_db import StateDB, SurfaceNode
 
 from .engine_parser import analyze_engine_subdir
 from .idl_parser import analyze_idl_server_rpcs
-from .ipc_stub_parser import analyze_stub_file, parse_sa_profiles, recompute_privilege_deltas
+from .ipc_stub_parser import (
+    analyze_c_dispatch_table_handlers,
+    analyze_stub_file,
+    parse_sa_profiles,
+    recompute_privilege_deltas,
+)
 from .native_sink_parser import analyze_native_sinks
 from .net_media_parser import analyze_dsoftbus_repo, analyze_media_repo
 from .selinux_parser import SelinuxPolicyIndex
@@ -131,6 +136,13 @@ class TrustSlamCartographer:
                         )
                     h.sensitive_sinks.extend(rec.sensitive_sinks[:5])
             all_handlers.extend(handlers)
+
+        # Layer 2c: C/C++ struct IPC dispatch tables (e.g., g_cmIpcHandler[] / g_hksIpcMessageHandler[])
+        existing_handler_keys = {(h.file_path, h.method_name) for h in all_handlers}
+        for ch in analyze_c_dispatch_table_handlers(repo_root):
+            if (ch.file_path, ch.method_name) not in existing_handler_keys:
+                existing_handler_keys.add((ch.file_path, ch.method_name))
+                all_handlers.append(ch)
 
         recompute_privilege_deltas(all_handlers)
 

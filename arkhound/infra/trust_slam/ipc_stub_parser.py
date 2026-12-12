@@ -38,9 +38,18 @@ PARCEL_READ_RE = re.compile(
 # True authorization/privilege verification APIs (excludes bare GetCallingPid/Uid/TokenID identity getters)
 AUTH_CHECK_RE = re.compile(
     r"\b(VerifyCallingPermission|VerifyPermission|VerifyAccessToken|CheckCallerPermission|"
-    r"CheckPermission|Check[A-Za-z0-9_]*Permission|CheckSystemApp|IsSystemApp|VerifySystemApp|"
+    r"CheckPermission|Check[A-Za-z0-9_]*Permission|Has[A-Za-z0-9_]*Permission|PermissionCheck|"
+    r"CheckSystemApp|IsSystemApp|[A-Za-z0-9_]*IsSystemApp|VerifySystemApp|"
     r"VerifyNativeToken|IsRootOrShell|CheckCallingToken|VerifyCallingOrSelfPermission|"
     r"JudgeCallerIsAllowedToUseSystemAPI|IsSystemCalling)\s*\("
+)
+
+STRUCT_DISPATCH_ENTRY_RE = re.compile(
+    r"\{\s*([A-Z][A-Z0-9_]{3,})\s*,\s*&?([A-Za-z_]\w*(?:::[A-Za-z_]\w*)?)\s*(?:,|\})"
+)
+C_BLOB_READ_RE = re.compile(
+    r"\b(GetInputParams|CmGetParamSet|CmParamSetToParams|HksGetParamSet|Unpack[A-Za-z0-9_]*|"
+    r"Deserialize[A-Za-z0-9_]*|ReadRawData|ReadBuffer|cJSON_Parse)\s*\("
 )
 
 SENSITIVE_SINK_RE = re.compile(
@@ -272,4 +281,99 @@ def analyze_stub_file(file_path: Path, repo_root: Path) -> list[StubHandlerInfo]
             )
         )
 
+    return handlers
+
+
+def analyze_c_dispatch_table_handlers(repo_root: Path) -> list[StubHandlerInfo]:
+    """Extract SA IPC handlers registered via C/C++ struct dispatch tables (e.g., g_cmIpcHandler[] / g_hksIpcMessageHandler[])."""
+    skip_dirs = {"test", "tests", "unittest", "fuzztest", "mock"}
+    dispatch_targets: dict[str, tuple[str, str]] = {}  # func_short_name -> (ipc_code, table_owner)
+
+    for src in repo_root.rglob("*"):
+        if not src.is_file() or src.suffix.lower() not in {".c", ".cpp", ".cc"}:
+            continue
+        if skip_dirs & {p.lower() for p in src.parts}:
+            continue
+        fname = src.name.lower()
+        if "proxy" in fname or "client" in fname:
+            continue
+        text = src.read_text(encoding="utf-8", errors="replace")
+        if "OnRemoteRequest" not in text and "IpcHandler" not in text and "MessageHandler" not in text:
+            continue
+        entries = STRUCT_DISPATCH_ENTRY_RE.findall(text)
+        # Filter out obvious non-function ALL_CAPS constants on the RHS
+        func_entries = [(code, fn) for code, fn in entries if not fn.isupper() and fn not in {"NULL", "nullptr"}]
+        if len(func_entries) < 3:
+            continue
+        owner = src.stem
+        for code, fn in func_entries:
+            short = fn.split("::")[-1]
+            dispatch_targets.setdefault(short, (code, owner))
+
+    if not dispatch_targets:
+        return []
+
+    target_pat = "|".join(re.escape(name) for name in sorted(dispatch_targets, key=len, reverse=True))
+    c_func_re = re.compile(
+        rf"^[ \t]*(?:(?:static|inline|extern|const|struct|unsigned|signed)[ \t]+)*"
+        rf"(?:[\w:*&<>]+[ \t]+)+?"
+        rf"(?:[A-Za-z_]\w*::)?({target_pat})[ \t]*\(([^;{{}}]{{0,600}})\)[ \t]*(?:const[ \t]*)?(?:\r?\n[ \t]*)?\{{",
+        re.MULTILINE,
+    )
+
+    handlers: list[StubHandlerInfo] = []
+    seen: set[tuple[str, str]] = set()
+    for src in repo_root.rglob("*"):
+        if not src.is_file() or src.suffix.lower() not in {".c", ".cpp", ".cc"}:
+            continue
+        if skip_dirs & {p.lower() for p in src.parts}:
+            continue
+        text = src.read_text(encoding="utf-8", errors="replace")
+        if not any(name in text for name in dispatch_targets):
+            continue
+        rel_path = src.relative_to(repo_root).as_posix()
+        for m in c_func_re.finditer(text):
+            fn_name = m.group(1)
+            if (rel_path, fn_name) in seen:
+                continue
+            seen.add((rel_path, fn_name))
+            ipc_code, owner = dispatch_targets[fn_name]
+            open_brace = m.end() - 1
+            close_brace = _find_matching_brace(text, open_brace)
+            start_line = _offset_to_line(text, m.start())
+            end_line = _offset_to_line(text, close_brace)
+            body = text[open_brace : close_brace + 1]
+
+            parcel_reads: list[tuple[int, str]] = []
+            auth_checks: list[tuple[int, str]] = []
+            sensitive_sinks: list[tuple[int, str]] = []
+            for rel_idx, line_str in enumerate(body.splitlines()):
+                abs_line = start_line + rel_idx
+                for rm in PARCEL_READ_RE.finditer(line_str):
+                    if rm.group(1) != "ReadInterfaceToken":
+                        parcel_reads.append((abs_line, rm.group(1)))
+                for cm in C_BLOB_READ_RE.finditer(line_str):
+                    parcel_reads.append((abs_line, cm.group(1)))
+                for am in AUTH_CHECK_RE.finditer(line_str):
+                    auth_checks.append((abs_line, am.group(1)))
+                for sm in SENSITIVE_SINK_RE.finditer(line_str):
+                    sensitive_sinks.append((abs_line, sm.group(1)))
+
+            first_auth_line = min((ln for ln, _ in auth_checks), default=10**9)
+            pre_auth_reads = sum(1 for ln, _ in parcel_reads if ln < first_auth_line)
+            handlers.append(
+                StubHandlerInfo(
+                    file_path=rel_path,
+                    class_name=f"{owner}_dispatch",
+                    method_name=fn_name,
+                    start_line=start_line,
+                    end_line=end_line,
+                    body=body,
+                    ipc_code=ipc_code,
+                    parcel_reads=parcel_reads,
+                    auth_checks=auth_checks,
+                    sensitive_sinks=sensitive_sinks,
+                    pre_auth_reads=pre_auth_reads,
+                )
+            )
     return handlers
