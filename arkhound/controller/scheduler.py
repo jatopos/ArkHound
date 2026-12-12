@@ -472,10 +472,16 @@ class CyberneticScheduler:
             for key, grp in cluster_nodes.items():
                 small: list[SurfaceNode] = []
                 for n in grp:
-                    # Never send ENGINE_SUBDIR windows or high-signal SA_IPC thin wrappers (privilege_delta/pre_auth)
-                    # to zero-tool batch_triage — thin wrappers require 1-hop tool inspection of the real callee!
+                    # Never send ENGINE_SUBDIR windows, high-signal SA_IPC thin wrappers, or high-signal NATIVE_SINK
+                    # memory/race/memcpy_s sinks (P>=60) to zero-tool batch_triage — they need tool inspection of callers/headers!
                     is_high_signal_ipc = n.archetype == "SA_IPC" and (n.privilege_delta or n.pre_auth_reads > 0)
-                    if n.archetype != "ENGINE_SUBDIR" and not is_high_signal_ipc and (n.end_line - n.start_line) <= 65:
+                    is_high_signal_sink = n.archetype == "NATIVE_SINK" and n.priority_score >= 60.0
+                    if (
+                        n.archetype != "ENGINE_SUBDIR"
+                        and not is_high_signal_ipc
+                        and not is_high_signal_sink
+                        and (n.end_line - n.start_line) <= 65
+                    ):
                         small.append(n)
                     else:
                         work_items.append((n, False))
