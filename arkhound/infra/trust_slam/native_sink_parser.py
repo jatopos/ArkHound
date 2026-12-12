@@ -386,9 +386,9 @@ def analyze_native_sinks(
                     continue
 
             # Prioritize standard-system services over LiteOS-M/mini adaptation layers
-            if rel_path.startswith("services/"):
+            if rel_path.startswith("services/") or "/services/" in rel_path:
                 bonus += 10.0
-            elif rel_path.startswith(("interfaces/", "frameworks/")):
+            elif rel_path.startswith(("interfaces/", "frameworks/")) or "/frameworks/" in rel_path:
                 bonus += 4.0
             if LITEOS_PATH_RE.search(rel_path):
                 bonus -= 25.0

@@ -119,11 +119,17 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
         score -= 0.25
 
     # Server-side trust-boundary boost: privileged services/ server code outranks client-side SDK/framework code
-    if fp_lower.startswith("services/") or "/server/" in fp_lower or fp_lower.endswith(("_service.cpp", "_server.cpp")):
-        score += 0.12
-    elif fp_lower.startswith(("framework/", "frameworks/", "interfaces/")) and not any(
-        k in fp_lower for k in ("_service.", "_server.", "_listen.")
+    if (
+        fp_lower.startswith("services/")
+        or "/services/" in fp_lower
+        or "/server/" in fp_lower
+        or fp_lower.endswith(("_service.cpp", "_server.cpp"))
     ):
+        score += 0.12
+    elif (
+        fp_lower.startswith(("framework/", "frameworks/", "interfaces/"))
+        or any(tok in fp_lower for tok in ("/framework/", "/frameworks/", "/interfaces/"))
+    ) and not any(k in fp_lower for k in ("_service.", "_server.", "_listen.")):
         score -= 0.06
     # Deprioritize LiteOS-M / mini-system microcontroller paths on OpenHarmony Standard System (Linux) targets
     if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/")):
