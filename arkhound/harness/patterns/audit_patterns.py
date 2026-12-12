@@ -406,37 +406,3 @@ Return ONLY one ```json``` block:
   "regression_test_plan": "how an OpenHarmony XTS/GTest unit test verifies both the fix and normal behavior"
 }}
 ```"""
-
-
-def build_l1_calibrator_prompt(finding: FindingRecord, numbered_code_slice: str) -> str:
-    """Zero-tool precision trigger-line calibrator for confirmed SURVIVED findings (Level 1)."""
-    return f"""## Task: Level-1 Exact Vulnerability Trigger-Line Calibration
-You are given a confirmed security/memory-safety vulnerability and numbered source lines around the initial line `{finding.trigger_line}` in `{finding.file_path}`.
-
-### Confirmed Vulnerability
-- Title: {finding.title}
-- CWE: {finding.cwe_id or "UNKNOWN"}
-- Root Cause: {finding.root_cause}
-- Initial Reported Line: {finding.trigger_line}
-
-### Numbered Source Context (`{finding.file_path}`)
-```cpp
-{numbered_code_slice}
-```
-
-### Rules
-1. Pick the **single most direct executable statement line** where the defect manifests or triggers:
-   - OOB read/write / buffer overflow (`CWE-125`/`787`/`119`/`121`/`122`): the exact memory copy (`memcpy`/`memcpy_s`), array/pointer index/write (`*q++ = ...`, `arr[i] = ...`), or loop bound/read statement — NEVER a function signature or wrapping `if (...) {{` header unless the condition itself is the defective check!
-   - Null/Exception deref or Type Confusion (`CWE-476`/`843`/`755`): the exact pointer dereference (`ptr->...`), unchecked `Foo::Cast(...)`, or the exact unguarded call line missing `RETURN_EXCEPTION_IF_ABRUPT_COMPLETION`.
-   - Race / Lock omission (`CWE-362`): the exact unguarded shared-member read/write/mutation statement inside the unlocked function.
-   - Path traversal / Command injection / Missing auth (`CWE-22`/`78`/`862`/`639`): the exact dangerous sink (`open`/`unlink`/`ForkExec`/`system`) or the exact privileged dispatch/operation line lacking the check.
-2. NEVER pick a comment, blank line, brace-only line, or function signature.
-3. If the initial line `{finding.trigger_line}` is ALREADY the exact best trigger line, keep `{finding.trigger_line}` unchanged.
-
-Return ONLY one ```json``` block:
-```json
-{{
-  "trigger_line": {finding.trigger_line},
-  "reason": "1 concise sentence citing the exact executable statement on that line"
-}}
-```"""
