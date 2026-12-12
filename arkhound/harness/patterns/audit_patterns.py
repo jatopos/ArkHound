@@ -47,6 +47,46 @@ def build_module_prefix(repo: str, module_group: str, archetype: str, sibling_no
     )
 
 
+def build_batch_triage_task(items: list[tuple[SurfaceNode, str]]) -> str:
+    """Zero-tool single-turn batch screening prompt for 2-6 small sibling nodes at once."""
+    blocks: list[str] = []
+    for idx, (node, snippet) in enumerate(items, start=1):
+        blocks.append(
+            f"### Node #{idx}\n"
+            f"- node_id: `{node.node_id}`\n"
+            f"- archetype: `{node.archetype}` | file: `{node.file_path}` (lines {node.start_line}-{node.end_line})\n"
+            f"- symbol: `{node.symbol}` | pre_auth_reads={node.pre_auth_reads} | privilege_delta={node.privilege_delta}\n"
+            f"- static_summary: `{json.dumps(node.auth_summary, ensure_ascii=False)[:500]}`\n"
+            f"```cpp\n{snippet}\n```"
+        )
+    joined = "\n\n".join(blocks)
+    return f"""## Task: Fast Zero-Tool Batch Security Triage ({len(items)} Sibling Nodes)
+Screen ALL {len(items)} nodes below in ONE pass without calling tools.
+For each node decide strictly:
+- `CLEAN`: clearly guarded / safe / benign wrapper / test-only / obvious false alarm.
+- `SUSPECT`: plausible security flaw (asymmetric locking race CWE-362, unchecked allocation deref CWE-476,
+  smart-ptr double free CWE-415, dangling/async-this UAF CWE-416, OOB/buffer overflow CWE-787/125,
+  integer overflow/div-by-zero CWE-190/369, missing SA auth / UID spoofing CWE-862/863) needing deeper verification.
+
+{joined}
+
+Return ONLY one ```json``` block listing EVERY `node_id`:
+```json
+{{
+  "results": [
+    {{
+      "node_id": "exact_node_id",
+      "verdict": "CLEAN | SUSPECT",
+      "confidence": 0.0,
+      "reason": "1-sentence grounded observation",
+      "likely_line": 0,
+      "likely_cwe": "CWE-476"
+    }}
+  ]
+}}
+```"""
+
+
 def build_triage_task(node: SurfaceNode, source_slice: str) -> str:
     """Tier-1 fast triage prompt: rapid reachability & risk screening with explicit uncertainty score."""
     if node.archetype in {"NATIVE_SINK", "ENGINE_SUBDIR"}:

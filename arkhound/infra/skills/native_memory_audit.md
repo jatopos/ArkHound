@@ -23,4 +23,8 @@ layers (`frameworks/`), utilities (`utils/`), and runtime/VM engines (`ecmascrip
 7. **Asymmetric Locking / Data Race / TOCTOU (`CWE-362` / `CWE-667`)**:
    - A shared non-atomic member variable (`foo_`, counter, container, or pointer) is mutated under a `std::mutex` (`std::lock_guard`/`std::unique_lock`) in sibling methods (e.g., `SetDec*`/`Remove*`/`Release*`), while another concurrent method (e.g., `SetInc*`/`Add*`/`Get*`) mutates or reads it **without holding the mutex** (verify callers do not always hold the same mutex and the member is not `std::atomic`).
    - Pinpoint the exact unlocked mutation line as `trigger_line`.
+8. **Async Raw `this` Capture UAF (`CWE-416`) & Parcel Unchecked Index/Size (`CWE-129`/`CWE-787`/`CWE-190`)**:
+   - Capturing raw `[this]` in `PostTask`/`std::thread`/callback lambdas without holding `shared_from_this()`/`wptr` when object destruction can race with callback execution.
+   - Using `MessageParcel::ReadInt32/ReadUint32` values directly in `vector::resize`/`malloc`/`memcpy`/`array[idx]` without upper/lower bound checks.
+
 

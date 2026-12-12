@@ -1,6 +1,7 @@
 """Macro worker patterns for OpenHarmony white-box security auditing and falsification."""
 
 from .audit_patterns import (
+    build_batch_triage_task,
     build_cwe_prompt,
     build_deep_audit_task,
     build_falsifier_task,
@@ -11,6 +12,7 @@ from .audit_patterns import (
 )
 
 __all__ = [
+    "build_batch_triage_task",
     "build_cwe_prompt",
     "build_deep_audit_task",
     "build_falsifier_task",

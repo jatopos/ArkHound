@@ -287,6 +287,21 @@ static void DestroyBad()
                     any("asymmetric_lock_mutation:streamCnt_@lifeMutex_" in sig for sig in lock_sinks["StreamMgr::SetIncStreamCnt"].risk_signals)
                 )
                 self.assertNotIn("StreamMgr::SetIncAtomicCnt", lock_sinks)
+
+                # Parcel unchecked size/index & async raw `this` capture static detectors
+                (repo_dir / "services" / "async_parcel.cpp").write_text(
+                    "void AsyncSvc::HandleParcel(MessageParcel &data)\n{\n"
+                    "    uint32_t cnt = data.ReadUint32();\n"
+                    "    buf_.resize(cnt);\n"
+                    "    handler_->PostTask([this]() { this->Run(); });\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                extra_sinks = {s.symbol: s for s in analyze_native_sinks(repo_dir, subdir="services")}
+                self.assertIn("AsyncSvc::HandleParcel", extra_sinks)
+                sigs = extra_sinks["AsyncSvc::HandleParcel"].risk_signals
+                self.assertTrue(any("parcel_unchecked_size_or_index:cnt" in s for s in sigs))
+                self.assertIn("async_raw_this_capture", sigs)
             finally:
                 db.close()
 
@@ -729,6 +744,65 @@ class TestWorkerRunnerAndWatchdog(unittest.TestCase):
                     extract_tool_calls(dsml_mangled),
                     [("read_lines", {"file_path": "sample.cpp", "start_line": 1, "end_line": 100})],
                 )
+
+                # Verify native OpenAI parallel tool_calls path executes multiple tools in 1 turn
+                native_replies = iter(
+                    [
+                        LLMResponse(
+                            text="",
+                            model_tier=1,
+                            model_name="mock-native",
+                            input_tokens=150,
+                            cached_tokens=50,
+                            output_tokens=40,
+                            cost_usd=0.0002,
+                            latency_ms=10,
+                            tool_calls=[
+                                {
+                                    "id": "call_1",
+                                    "name": "read_lines",
+                                    "args": {"file_path": "sample.cpp", "start_line": 1, "end_line": 3},
+                                    "raw": {"id": "call_1", "type": "function", "function": {"name": "read_lines", "arguments": '{"file_path":"sample.cpp","start_line":1,"end_line":3}'}},
+                                },
+                                {
+                                    "id": "call_2",
+                                    "name": "find_definition",
+                                    "args": {"symbol": "Demo"},
+                                    "raw": {"id": "call_2", "type": "function", "function": {"name": "find_definition", "arguments": '{"symbol":"Demo"}'}},
+                                },
+                            ],
+                        ),
+                        LLMResponse(
+                            text='```json\n{"verdict": "CLEAN", "confidence": 0.99, "findings": []}\n```',
+                            model_tier=1,
+                            model_name="mock-native",
+                            input_tokens=200,
+                            cached_tokens=100,
+                            output_tokens=30,
+                            cost_usd=0.0002,
+                            latency_ms=10,
+                        ),
+                    ]
+                )
+
+                class _NativeRouter:
+                    async def complete(self, **kwargs):  # type: ignore[no-untyped-def]
+                        return next(native_replies)
+
+                native_runner = WorkerRunner(cfg, db, _NativeRouter())  # type: ignore[arg-type]
+                nres = asyncio.run(
+                    native_runner.run(
+                        repo="demo_repo",
+                        repo_root=repo_dir,
+                        pattern="triage",
+                        tier=1,
+                        task_prompt="Audit Demo() with native parallel tools",
+                        max_turns=4,
+                    )
+                )
+                self.assertEqual(nres.turns_used, 2)
+                self.assertEqual(nres.tool_calls_count, 2)
+                self.assertIn('"verdict": "CLEAN"', nres.final_text)
 
                 # Watchdog recovers from a transient crash on attempt 1 and completes on attempt 2
                 attempts = {"n": 0}

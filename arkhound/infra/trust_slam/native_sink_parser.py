@@ -65,6 +65,13 @@ ALLOC_ARITH_RE = re.compile(
 MAP_BRACKET_DEREF_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\[[^\]\n]+\]\s*->")
 FD_OPEN_RE = re.compile(r"\b(socketpair|socket|open|openat|dup|dup2|CreateFd)\s*\(")
 DIV_VAR_RE = re.compile(r"(?<!/)/\s*([A-Za-z_]\w*)\b(?!/)")
+PARCEL_INT_READ_RE = re.compile(
+    r"\b([A-Za-z_]\w*)\s*=\s*[\w>.]+\s*Read(?:Int32|Uint32|Int64|Uint64|Int16|Uint16)\s*\("
+)
+ASYNC_RAW_THIS_RE = re.compile(
+    r"\b(?:PostTask|PostDelayTask|PostSyncTask|std::thread|Submit|Async|AddDeathRecipient|SetCallback|RegisterCallback)\b"
+    r"[^;]{0,180}\[(?:=|&|[^\]\n]*,)?\s*this\b"
+)
 
 LOCK_GUARD_RE = re.compile(
     r"\b(?:std::)?(?:lock_guard|unique_lock|shared_lock|scoped_lock)\s*<[^>]+>\s+\w+\s*\(\s*([A-Za-z_]\w*)"
@@ -289,6 +296,28 @@ def analyze_native_sinks(
             if FD_OPEN_RE.search(body) and body.count("return ") >= 2 and "close(" not in body:
                 signals.append("potential_fd_leak_on_early_return")
                 bonus += 20.0
+
+            # Parcel integer read flowing into alloc/resize/copy/index without obvious upper-bound guard
+            for pm in PARCEL_INT_READ_RE.finditer(body):
+                pvar = pm.group(1)
+                tail = body[pm.end() :]
+                use_re = re.compile(
+                    rf"(?:\b(?:malloc|calloc|realloc|memcpy|memcpy_s|resize|reserve)\s*\([^;\n]*\b{re.escape(pvar)}\b"
+                    rf"|\[\s*{re.escape(pvar)}\s*\])"
+                )
+                um = use_re.search(tail)
+                if um:
+                    between = tail[: um.start()]
+                    bound_re = re.compile(rf"\b{re.escape(pvar)}\s*(?:>|>=|<|<=)\s*(?:MAX_|kMax|[A-Z_]+_MAX|\d+)")
+                    if not bound_re.search(between):
+                        signals.append(f"parcel_unchecked_size_or_index:{pvar}")
+                        bonus += 35.0
+                        break
+
+            # Raw `this` captured in async lambda / thread / death-recipient callback (classic OpenHarmony UAF)
+            if ASYNC_RAW_THIS_RE.search(body) and "weak_from_this" not in body and "wptr<" not in body:
+                signals.append("async_raw_this_capture")
+                bonus += 35.0
 
             if not signals:
                 # For ENGINE_SUBDIR, keep non-trivial parser/builtin/runtime functions with safe-copy ops

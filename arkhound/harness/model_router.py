@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from arkhound.config import AppConfig, BudgetConfig, ModelTierConfig
@@ -31,6 +32,7 @@ class LLMResponse:
     output_tokens: int
     cost_usd: float
     latency_ms: int
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
 
 class BudgetExceededError(RuntimeError):
@@ -52,7 +54,9 @@ class VOIModelRouter:
                 import httpx
             except ModuleNotFoundError as exc:
                 raise RuntimeError("Live LLM API calls require httpx (`pip install httpx`).") from exc
-            self._client = httpx.AsyncClient()
+            self._client = httpx.AsyncClient(
+                limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
+            )
         return self._client
 
     async def aclose(self) -> None:
@@ -106,10 +110,11 @@ class VOIModelRouter:
         tier: int,
         system_prompt: str,
         cached_prefix: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         worker_session: str,
         pattern: str,
         repo: str,
+        tools: list[dict[str, Any]] | None = None,
         max_retries: int = 3,
     ) -> LLMResponse:
         if self.db.get_total_spend_usd() >= self.cfg.budget.max_total_usd:
@@ -124,6 +129,7 @@ class VOIModelRouter:
             api_key = self._next_api_key(tier, tier_cfg)
             t0 = time.perf_counter()
             try:
+                parsed_tools: list[dict[str, Any]] = []
                 if tier_cfg.provider == "anthropic":
                     text, in_tok, cache_tok, out_tok = await self._call_anthropic(
                         tier_cfg, api_key, system_prompt, cached_prefix, messages
@@ -133,8 +139,8 @@ class VOIModelRouter:
                         tier_cfg, api_key, system_prompt, cached_prefix, messages
                     )
                 else:
-                    text, in_tok, cache_tok, out_tok = await self._call_openai_compat(
-                        tier_cfg, api_key, system_prompt, cached_prefix, messages
+                    text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_openai_compat(
+                        tier_cfg, api_key, system_prompt, cached_prefix, messages, tools=tools
                     )
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 cost = self.compute_cost(tier_cfg, in_tok, cache_tok, out_tok)
@@ -159,6 +165,7 @@ class VOIModelRouter:
                     output_tokens=out_tok,
                     cost_usd=cost,
                     latency_ms=latency_ms,
+                    tool_calls=parsed_tools,
                 )
             except (BudgetExceededError, RuntimeError):
                 raise
@@ -174,16 +181,21 @@ class VOIModelRouter:
         api_key: str,
         system_prompt: str,
         cached_prefix: str,
-        messages: list[dict[str, str]],
-    ) -> tuple[str, int, int, int]:
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> tuple[str, int, int, int, list[dict[str, Any]]]:
         url = f"{tier_cfg.base_url.rstrip('/')}/chat/completions"
         full_system = system_prompt if not cached_prefix else f"{system_prompt}\n\n{cached_prefix}"
-        payload = {
+        payload: dict[str, Any] = {
             "model": tier_cfg.model,
             "temperature": tier_cfg.temperature,
             "max_tokens": tier_cfg.max_tokens,
             "messages": [{"role": "system", "content": full_system}, *messages],
         }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
         resp = await self._get_client().post(
             url,
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -192,13 +204,37 @@ class VOIModelRouter:
         )
         resp.raise_for_status()
         data = resp.json()
-        text = str(data["choices"][0]["message"]["content"] or "")
+        msg = data["choices"][0]["message"]
+        text = str(msg.get("content") or "")
+        raw_tcs = msg.get("tool_calls") or []
+        parsed_tools: list[dict[str, Any]] = []
+        for tc in raw_tcs:
+            fn = tc.get("function") or {}
+            raw_args = fn.get("arguments", "{}")
+            if isinstance(raw_args, str):
+                try:
+                    args_obj = json.loads(raw_args) if raw_args.strip() else {}
+                except json.JSONDecodeError:
+                    args_obj = {}
+            elif isinstance(raw_args, dict):
+                args_obj = raw_args
+            else:
+                args_obj = {}
+            if fn.get("name"):
+                parsed_tools.append(
+                    {
+                        "id": str(tc.get("id") or f"call_{len(parsed_tools)}"),
+                        "name": str(fn["name"]),
+                        "args": args_obj if isinstance(args_obj, dict) else {},
+                        "raw": tc,
+                    }
+                )
         usage = data.get("usage") or {}
         in_tok = int(usage.get("prompt_tokens", 0))
         out_tok = int(usage.get("completion_tokens", 0))
         details = usage.get("prompt_tokens_details") or {}
         cache_tok = int(details.get("cached_tokens", usage.get("prompt_cache_hit_tokens", 0)))
-        return text, in_tok, cache_tok, out_tok
+        return text, in_tok, cache_tok, out_tok, parsed_tools
 
     async def _call_anthropic(
         self,

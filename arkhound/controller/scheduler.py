@@ -1,4 +1,4 @@
-"""Cybernetic Active SLAM Scheduler: coordinates coverage frontier, VOI-Router, falsifier, and SemBisect."""
+"""Cybernetic Active SLAM Scheduler: continuous async worker pool, batched triage, falsifier, and SemBisect."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from arkhound.controller.observer import Observer, extract_json_payload
 from arkhound.controller.state_db import FindingRecord, StateDB, SurfaceNode
 from arkhound.harness.model_router import BudgetExceededError, VOIModelRouter
 from arkhound.harness.patterns import (
+    build_batch_triage_task,
     build_cwe_prompt,
     build_deep_audit_task,
     build_falsifier_task,
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 class CyberneticScheduler:
-    """Closed-loop controller driving coverage frontier to zero under strict budget & falsification gates."""
+    """Closed-loop controller driving coverage frontier to zero with continuous async concurrency."""
 
     def __init__(self, cfg: AppConfig, db: StateDB, router: VOIModelRouter) -> None:
         self.cfg = cfg
@@ -36,13 +37,22 @@ class CyberneticScheduler:
         self.runner = WorkerRunner(cfg, db, router)
 
     @staticmethod
-    def _read_source_slice(repo_root: Path, rel_path: str, start_line: int, end_line: int) -> str:
+    def _read_source_slice(
+        repo_root: Path,
+        rel_path: str,
+        start_line: int,
+        end_line: int,
+        *,
+        pad_before: int = 0,
+        pad_after: int = 0,
+        max_lines: int = 240,
+    ) -> str:
         full_path = repo_root / rel_path
         if not full_path.is_file():
             return f"// [Source file unavailable: {rel_path}]"
         lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        lo = max(1, start_line)
-        hi = min(len(lines), max(lo, min(end_line, lo + 240)))
+        lo = max(1, start_line - pad_before)
+        hi = min(len(lines), max(lo, min(end_line + pad_after, lo + max_lines)))
         return "\n".join(f"{ln}: {lines[ln - 1]}" for ln in range(lo, hi + 1))
 
     async def _eval_sem_bisect_predicate(
@@ -68,86 +78,213 @@ class CyberneticScheduler:
         parsed = extract_json_payload(resp.text) or {}
         return bool(parsed.get("has_flaw", False)), str(parsed.get("rationale", ""))
 
+    async def bisect_finding(self, finding: FindingRecord, *, symbol_hint: str | None = None) -> str | None:
+        """On-demand lazy O(log k) SemBisect-Blame for a single confirmed finding (used after L1 hits)."""
+        git_root = self.cfg.resolve_git_repo_path(finding.repo)
+        if not (git_root / ".git").exists():
+            return finding.intro_commit
+        git_engine = SemBisectEngine(git_root)
+        baseline_ref = self.cfg.resolve_baseline_ref(finding.repo)
+        node = self.db.get_surface_node(finding.node_id)
+        bisect_res = await git_engine.semantic_bisect(
+            ref=baseline_ref,
+            file_path=finding.file_path,
+            trigger_line=finding.trigger_line,
+            predicate=finding.root_predicate or finding.root_cause,
+            evaluator=lambda snap, diff, pred: self._eval_sem_bisect_predicate(
+                repo=finding.repo,
+                session_id=f"lazy-bisect-{finding.finding_id}",
+                tier=2,
+                snapshot=snap,
+                diff_text=diff,
+                predicate=pred,
+            ),
+            func_start=node.start_line if node else None,
+            func_end=node.end_line if node else None,
+            symbol_hint=symbol_hint or (node.symbol if node else None),
+        )
+        if bisect_res.introducing_commit:
+            finding.intro_commit = bisect_res.introducing_commit
+            self.db.upsert_finding(finding)
+        return bisect_res.introducing_commit
+
+    async def batch_triage_nodes(
+        self,
+        nodes: list[SurfaceNode],
+        *,
+        module_prefix: str,
+    ) -> tuple[list[SurfaceNode], list[SurfaceNode]]:
+        """Zero-tool single-turn batch screening for 2-5 short sibling nodes; returns (clean_nodes, suspect_nodes)."""
+        if len(nodes) < 2:
+            return [], list(nodes)
+        repo_name = nodes[0].repo
+        repo_root = self.cfg.resolve_repo_path(repo_name)
+        items = [
+            (
+                n,
+                self._read_source_slice(
+                    repo_root,
+                    n.file_path,
+                    n.start_line,
+                    n.end_line,
+                    pad_before=15,
+                    pad_after=20,
+                    max_lines=100,
+                ),
+            )
+            for n in nodes
+        ]
+        res = await self.runner.run(
+            repo=repo_name,
+            repo_root=repo_root,
+            pattern="batch_triage",
+            tier=1,
+            task_prompt=build_batch_triage_task(items),
+            cached_prefix=module_prefix,
+            max_turns=2,
+            meter_extra=f"batch_n={len(nodes)}",
+            allow_tools=False,
+        )
+        parsed = extract_json_payload(res.final_text) or {}
+        raw_results = parsed.get("results") or []
+        by_id = {str(r.get("node_id", "")): r for r in raw_results if isinstance(r, dict)}
+
+        clean: list[SurfaceNode] = []
+        suspect: list[SurfaceNode] = []
+        for n in nodes:
+            entry = by_id.get(n.node_id)
+            if not entry:
+                suspect.append(n)
+                continue
+            verdict = str(entry.get("verdict", "SUSPECT")).upper()
+            conf = float(entry.get("confidence", 0.5))
+            if verdict == "CLEAN" and conf >= 0.72:
+                self.db.update_node_status(n.node_id, "AUDITED_CLEAN", assigned_tier=1)
+                clean.append(n)
+            else:
+                suspect.append(n)
+        return clean, suspect
+
     async def audit_single_node(
         self,
         node: SurfaceNode,
         *,
         module_prefix: str,
+        mode: str = "0day",
         run_bisect: bool = False,
         check_upstream: bool = False,
         generate_remediation: bool = False,
+        skip_triage: bool = False,
     ) -> list[FindingRecord]:
-        """Run VOI-escalated audit pipeline: Tier-1 Triage -> Tier-2 DeepAudit -> Tier-3 Falsifier."""
+        """Run VOI-escalated audit pipeline with pre-loaded surrounding context & parallel tool calls."""
         repo_root = self.cfg.resolve_repo_path(node.repo)
         observer = Observer(self.db, repo_root)
-        src_slice = self._read_source_slice(repo_root, node.file_path, node.start_line, node.end_line)
+        # Pre-load ±25/±30 lines so sibling methods (e.g. Lock-Delta twins) and file globals are visible on Turn 1!
+        src_slice = self._read_source_slice(
+            repo_root,
+            node.file_path,
+            node.start_line,
+            node.end_line,
+            pad_before=25,
+            pad_after=30,
+            max_lines=190,
+        )
+        onsite = mode == "onsite"
+        candidates: list[FindingRecord] = []
+        triage_conf = 0.0
+        triage_escalate = True
 
-        # Stage 1: Tier-1 fast triage (uses shared repo/module KV cache prefix)
-        triage_res = await self.runner.run(
-            repo=node.repo,
-            repo_root=repo_root,
-            pattern="triage",
-            tier=1,
-            task_prompt=build_triage_task(node, src_slice),
-            cached_prefix=module_prefix,
-            max_turns=min(6, self.cfg.budget.max_worker_turns),
-            meter_extra=f"node={node.symbol}",
-        )
-        triage_obs = observer.ingest_audit_result(
-            node_id=node.node_id,
-            repo=node.repo,
-            worker_session=triage_res.session_id,
-            raw_output=triage_res.final_text,
-        )
+        if not skip_triage:
+            # Stage 1: Tier-1 fast triage (capped turns; pre-loaded context cuts round-trips sharply)
+            triage_turns = 3 if onsite else min(5, self.cfg.budget.max_worker_turns)
+            triage_res = await self.runner.run(
+                repo=node.repo,
+                repo_root=repo_root,
+                pattern="triage",
+                tier=1,
+                task_prompt=build_triage_task(node, src_slice),
+                cached_prefix=module_prefix,
+                max_turns=triage_turns,
+                meter_extra=f"node={node.symbol}",
+            )
+            triage_obs = observer.ingest_audit_result(
+                node_id=node.node_id,
+                repo=node.repo,
+                worker_session=triage_res.session_id,
+                raw_output=triage_res.final_text,
+            )
+            candidates = list(triage_obs.get("findings", []))
+            triage_conf = float(triage_obs.get("confidence", 0.5))
+            triage_escalate = self.router.should_escalate_to_tier2(
+                verdict=str(triage_obs.get("status", "CLEAN")),
+                confidence=triage_conf,
+                needs_escalation=bool(triage_obs.get("escalate", False)),
+                has_findings=bool(candidates),
+                budget=self.cfg.budget,
+            )
+            if not triage_escalate:
+                self.db.update_node_status(node.node_id, "AUDITED_CLEAN", assigned_tier=1)
+                return []
 
-        candidates: list[FindingRecord] = list(triage_obs.get("findings", []))
-        escalate = self.router.should_escalate_to_tier2(
-            verdict=str(triage_obs.get("status", "CLEAN")),
-            confidence=float(triage_obs.get("confidence", 0.5)),
-            needs_escalation=bool(triage_obs.get("escalate", False)),
-            has_findings=bool(candidates),
-            budget=self.cfg.budget,
-        )
-
-        if not escalate:
-            self.db.update_node_status(node.node_id, "AUDITED_CLEAN", assigned_tier=1)
-            return []
-
-        # Stage 2: Tier-2 deep interprocedural audit
-        self.db.update_node_status(node.node_id, "TRIAGED", assigned_tier=2)
-        prior_evidence = self.db.get_evidence_for_node(node.node_id)
-        deep_res = await self.runner.run(
-            repo=node.repo,
-            repo_root=repo_root,
-            pattern="deep_audit",
-            tier=2,
-            task_prompt=build_deep_audit_task(node, src_slice, prior_evidence),
-            cached_prefix=module_prefix,
-            max_turns=self.cfg.budget.max_worker_turns,
-            meter_extra=f"node={node.symbol}",
-        )
-        deep_obs = observer.ingest_audit_result(
-            node_id=node.node_id,
-            repo=node.repo,
-            worker_session=deep_res.session_id,
-            raw_output=deep_res.final_text,
-        )
-        if deep_obs.get("findings"):
-            candidates = list(deep_obs["findings"])
+        # Stage 2: Tier-2 DeepAudit (in onsite mode, skip redundant Tier-2 if Tier-1 already produced a high-conf finding)
+        skip_tier2 = onsite and bool(candidates) and triage_conf >= 0.78
+        if not skip_tier2:
+            self.db.update_node_status(node.node_id, "TRIAGED", assigned_tier=2)
+            prior_evidence = self.db.get_evidence_for_node(node.node_id)
+            deep_turns = min(6, self.cfg.budget.max_worker_turns) if onsite else self.cfg.budget.max_worker_turns
+            deep_res = await self.runner.run(
+                repo=node.repo,
+                repo_root=repo_root,
+                pattern="deep_audit",
+                tier=2,
+                task_prompt=build_deep_audit_task(node, src_slice, prior_evidence),
+                cached_prefix=module_prefix,
+                max_turns=deep_turns,
+                meter_extra=f"node={node.symbol}",
+            )
+            deep_obs = observer.ingest_audit_result(
+                node_id=node.node_id,
+                repo=node.repo,
+                worker_session=deep_res.session_id,
+                raw_output=deep_res.final_text,
+            )
+            if deep_obs.get("findings"):
+                candidates = list(deep_obs["findings"])
 
         if not candidates:
+            self.db.delete_pending_findings_for_node(node.node_id)
             self.db.update_node_status(node.node_id, "AUDITED_CLEAN", assigned_tier=2)
             return []
 
-        # Stage 3: Tier-3 Cold-Start Independent Falsifier (zero upstream dialogue history!)
+        # Deduplicate candidate findings targeting the exact same (file_path, trigger_line) before falsification
+        deduped: list[FindingRecord] = []
+        seen_loc: set[tuple[str, int]] = set()
+        for c in sorted(candidates, key=lambda x: x.confidence, reverse=True):
+            loc = (c.file_path, c.trigger_line)
+            if loc in seen_loc:
+                continue
+            seen_loc.add(loc)
+            deduped.append(c)
+        candidates = deduped[:4] if onsite else deduped
+
+        # Stage 3: Tier-3 Cold-Start Independent Falsifier
         self.db.update_node_status(node.node_id, "CANDIDATE", assigned_tier=3)
         survived: list[FindingRecord] = []
         git_root = self.cfg.resolve_git_repo_path(node.repo)
         git_engine = SemBisectEngine(git_root)
+        falsify_turns = min(5, self.cfg.budget.max_worker_turns) if onsite else min(8, self.cfg.budget.max_worker_turns)
+        kept_ids: set[str] = set()
 
         for finding in candidates:
+            kept_ids.add(finding.finding_id)
             falsify_slice = self._read_source_slice(
-                repo_root, finding.file_path, finding.trigger_line - 40, finding.trigger_line + 35
+                repo_root,
+                finding.file_path,
+                finding.trigger_line,
+                finding.trigger_line,
+                pad_before=40,
+                pad_after=35,
+                max_lines=100,
             )
             falsify_res = await self.runner.run(
                 repo=node.repo,
@@ -155,8 +292,8 @@ class CyberneticScheduler:
                 pattern="falsify",
                 tier=3,
                 task_prompt=build_falsifier_task(finding, node, source_context=falsify_slice),
-                cached_prefix="",  # Cold-start: intentionally no anchoring prefix from triage/deep audit
-                max_turns=min(10, self.cfg.budget.max_worker_turns),
+                cached_prefix="",
+                max_turns=falsify_turns,
                 meter_extra=f"falsify={finding.finding_id}",
             )
             parsed = extract_json_payload(falsify_res.final_text) or {}
@@ -183,7 +320,6 @@ class CyberneticScheduler:
 
             if verdict == "SURVIVED":
                 baseline_ref = self.cfg.resolve_baseline_ref(node.repo)
-                # Optional Stage 4a: Forward upstream dedup (avoid submitting already-fixed Ndays as 0day)
                 if check_upstream and (git_root / ".git").exists():
                     up_res = await git_engine.check_upstream_patched(
                         release_tag=baseline_ref,
@@ -198,7 +334,6 @@ class CyberneticScheduler:
                     )
                     finding.upstream_status = up_res.status
 
-                # Optional Stage 4b: Backward O(log k) SemBisect-Blame for L2 introducing commit
                 if run_bisect and (git_root / ".git").exists():
                     bisect_res = await git_engine.semantic_bisect(
                         ref=baseline_ref,
@@ -214,10 +349,9 @@ class CyberneticScheduler:
                     )
                     finding.intro_commit = bisect_res.introducing_commit
 
-                # Canonical L3 CWE normalization if missing or generic
                 if not finding.cwe_id or finding.cwe_id == "CWE-0":
                     c_slice = self._read_source_slice(
-                        repo_root, finding.file_path, finding.trigger_line - 25, finding.trigger_line + 25
+                        repo_root, finding.file_path, finding.trigger_line, finding.trigger_line, pad_before=25, pad_after=25
                     )
                     cwe_resp = await self.router.complete(
                         tier=2,
@@ -232,10 +366,9 @@ class CyberneticScheduler:
                     if cwe_json.get("cwe_id"):
                         finding.cwe_id = str(cwe_json["cwe_id"]).upper()
 
-                # Optional defensive patch suggestion for PR-Delta governance
                 if generate_remediation:
                     c_slice = self._read_source_slice(
-                        repo_root, finding.file_path, finding.trigger_line - 30, finding.trigger_line + 30
+                        repo_root, finding.file_path, finding.trigger_line, finding.trigger_line, pad_before=30, pad_after=30
                     )
                     patch_resp = await self.router.complete(
                         tier=2,
@@ -258,6 +391,8 @@ class CyberneticScheduler:
 
             self.db.upsert_finding(finding)
 
+        # Clean up superseded Tier-1 PENDING drafts so findings table stays crisp
+        self.db.delete_pending_findings_for_node(node.node_id, keep_ids=kept_ids)
         self.db.update_node_status(
             node.node_id,
             "CONFIRMED" if survived else "FALSIFIED",
@@ -271,75 +406,149 @@ class CyberneticScheduler:
         repo_filter: str | None = None,
         max_nodes: int | None = None,
         min_priority: float = 0.0,
+        mode: str = "0day",
         run_bisect: bool = False,
         check_upstream: bool = False,
         generate_remediation: bool = False,
     ) -> dict[str, Any]:
-        """Drive the Active SLAM frontier forward in module-clustered concurrent batches."""
+        """Drive the Active SLAM frontier via a continuous asyncio.Queue worker pool (zero batch barriers)."""
+        frontier = self.db.fetch_frontier_queue(
+            status="UNVISITED",
+            repo=repo_filter,
+            limit=max_nodes,
+            min_priority=min_priority,
+        )
+        if not frontier:
+            return {
+                "processed_nodes": 0,
+                "confirmed_findings": 0,
+                "total_spend_usd": round(self.db.get_total_spend_usd(), 4),
+                "coverage": self.db.get_coverage_summary(),
+            }
+
+        # Precompute shared KV-cacheable prefix per (repo, module_group) cluster
+        cluster_nodes: dict[tuple[str, str], list[SurfaceNode]] = {}
+        for n in frontier:
+            cluster_nodes.setdefault((n.repo, n.module_group), []).append(n)
+        cluster_prefixes: dict[tuple[str, str], str] = {
+            key: build_module_prefix(key[0], key[1], grp[0].archetype, grp)
+            for key, grp in cluster_nodes.items()
+        }
+
         processed = 0
+        batch_cleaned = 0
         total_confirmed = 0
-        sem = asyncio.Semaphore(self.cfg.budget.max_concurrency)
+        stop_event = asyncio.Event()
 
-        async def _guarded(node: SurfaceNode, prefix: str) -> list[FindingRecord]:
-            async with sem:
-                return await self.audit_single_node(
-                    node,
-                    module_prefix=prefix,
-                    run_bisect=run_bisect,
-                    check_upstream=check_upstream,
-                    generate_remediation=generate_remediation,
-                )
+        # In onsite mode, run high-concurrency zero-tool batch pre-screening on short sibling nodes first!
+        work_items: list[tuple[SurfaceNode, bool]] = []  # (node, skip_triage)
+        if mode == "onsite":
+            packs: list[list[SurfaceNode]] = []
+            for key, grp in cluster_nodes.items():
+                small: list[SurfaceNode] = []
+                for n in grp:
+                    if (n.end_line - n.start_line) <= 65:
+                        small.append(n)
+                    else:
+                        work_items.append((n, False))
+                for i in range(0, len(small), 5):
+                    chunk = small[i : i + 5]
+                    if len(chunk) >= 2:
+                        packs.append(chunk)
+                    else:
+                        work_items.extend((n, False) for n in chunk)
 
-        while True:
-            if max_nodes is not None and processed >= max_nodes:
-                break
-            batch_limit = self.cfg.budget.max_concurrency
-            if max_nodes is not None:
-                batch_limit = min(batch_limit, max_nodes - processed)
+            if packs:
+                sem_bt = asyncio.Semaphore(max(1, self.cfg.budget.max_concurrency))
 
-            batch = self.db.fetch_next_cluster_batch(
-                status="UNVISITED",
-                repo=repo_filter,
-                limit=batch_limit,
-                min_priority=min_priority,
-            )
-            if not batch:
-                break
+                async def _screen_pack(pack: list[SurfaceNode]) -> tuple[list[SurfaceNode], list[SurfaceNode]]:
+                    if stop_event.is_set():
+                        return [], []
+                    async with sem_bt:
+                        pfx = cluster_prefixes[(pack[0].repo, pack[0].module_group)]
+                        try:
+                            return await self.batch_triage_nodes(pack, module_prefix=pfx)
+                        except BudgetExceededError:
+                            stop_event.set()
+                            return [], []
 
-            first = batch[0]
-            module_prefix = build_module_prefix(first.repo, first.module_group, first.archetype, batch)
+                pack_results = await asyncio.gather(*(_screen_pack(p) for p in packs), return_exceptions=True)
+                for p, res in zip(packs, pack_results, strict=True):
+                    if isinstance(res, Exception):
+                        logger.warning("Batch triage fallback on cluster: %s", res)
+                        work_items.extend((n, False) for n in p)
+                    else:
+                        cln, susp = res
+                        batch_cleaned += len(cln)
+                        processed += len(cln)
+                        work_items.extend((n, True) for n in susp)
+        else:
+            work_items = [(n, False) for n in frontier]
 
-            try:
-                results = await asyncio.gather(*(_guarded(n, module_prefix) for n in batch), return_exceptions=True)
-            except BudgetExceededError:
-                logger.warning("Stopping audit loop cleanly: budget ceiling reached.")
-                break
+        queue: asyncio.Queue[tuple[SurfaceNode, bool]] = asyncio.Queue()
+        for item in work_items:
+            queue.put_nowait(item)
 
-            budget_hit = False
-            for node, res in zip(batch, results, strict=True):
-                processed += 1
-                if isinstance(res, BudgetExceededError):
-                    budget_hit = True
+        worker_count = max(1, min(self.cfg.budget.max_concurrency, max(1, queue.qsize())))
+
+        async def _worker() -> None:
+            nonlocal processed, total_confirmed
+            while not stop_event.is_set():
+                try:
+                    node, skip_triage = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                pfx = cluster_prefixes[(node.repo, node.module_group)]
+                try:
+                    surv = await self.audit_single_node(
+                        node,
+                        module_prefix=pfx,
+                        mode=mode,
+                        run_bisect=run_bisect,
+                        check_upstream=check_upstream,
+                        generate_remediation=generate_remediation,
+                        skip_triage=skip_triage,
+                    )
+                    processed += 1
+                    total_confirmed += len(surv)
+                except BudgetExceededError:
+                    logger.warning("Stopping audit pool cleanly: budget ceiling reached.")
                     self.db.update_node_status(node.node_id, "UNVISITED")
-                elif isinstance(res, Exception):
-                    logger.error("Worker error on %s: %s", node.node_id, res)
+                    stop_event.set()
+                except Exception as exc:  # noqa: BLE001
+                    logger.error("Worker error on %s: %s", node.node_id, exc)
                     self.db.update_node_status(node.node_id, "ERROR")
-                else:
-                    total_confirmed += len(res)
+                finally:
+                    queue.task_done()
+                    if processed % 5 == 0:
+                        self.db.save_checkpoint(
+                            "scheduler:progress",
+                            {
+                                "mode": mode,
+                                "processed": processed,
+                                "batch_cleaned": batch_cleaned,
+                                "confirmed": total_confirmed,
+                                "spend_usd": self.db.get_total_spend_usd(),
+                            },
+                        )
 
-            self.db.save_checkpoint(
-                "scheduler:last_batch",
-                {
-                    "processed": processed,
-                    "confirmed": total_confirmed,
-                    "spend_usd": self.db.get_total_spend_usd(),
-                },
-            )
-            if budget_hit:
-                break
+        if not stop_event.is_set() and not queue.empty():
+            await asyncio.gather(*(_worker() for _ in range(worker_count)))
 
+        self.db.save_checkpoint(
+            "scheduler:last_run",
+            {
+                "mode": mode,
+                "processed": processed,
+                "batch_cleaned": batch_cleaned,
+                "confirmed": total_confirmed,
+                "spend_usd": self.db.get_total_spend_usd(),
+            },
+        )
         return {
+            "mode": mode,
             "processed_nodes": processed,
+            "batch_screened_clean": batch_cleaned,
             "confirmed_findings": total_confirmed,
             "total_spend_usd": round(self.db.get_total_spend_usd(), 4),
             "coverage": self.db.get_coverage_summary(),

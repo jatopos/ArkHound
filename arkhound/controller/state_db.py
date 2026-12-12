@@ -274,6 +274,71 @@ class StateDB:
             ).fetchall()
             return [self._row_to_node(r) for r in rows]
 
+    def fetch_frontier_queue(
+        self,
+        *,
+        status: str = "UNVISITED",
+        repo: str | None = None,
+        limit: int | None = None,
+        min_priority: float = 0.0,
+    ) -> list[SurfaceNode]:
+        """Fetch prioritized frontier nodes ordered by (cluster_max_priority DESC, module_group, node priority DESC).
+
+        Preserves KV prefix cache affinity across concurrent workers without introducing batch barriers.
+        """
+        with self._lock:
+            params: list[Any] = [status, min_priority]
+            repo_clause = ""
+            if repo:
+                repo_clause = "AND repo = ?"
+                params.append(repo)
+            lim_clause = ""
+            if limit is not None:
+                lim_clause = "LIMIT ?"
+                params.append(limit)
+            rows = self._conn.execute(
+                f"""
+                SELECT * FROM surface_nodes
+                WHERE status = ? AND priority_score >= ? {repo_clause}
+                ORDER BY priority_score DESC, repo ASC, module_group ASC, start_line ASC
+                {lim_clause}
+                """,
+                params,
+            ).fetchall()
+            nodes = [self._row_to_node(r) for r in rows]
+        # Cluster nodes by (repo, module_group) while keeping highest-priority clusters first
+        grouped: dict[tuple[str, str], list[SurfaceNode]] = {}
+        group_order: list[tuple[str, str]] = []
+        for n in nodes:
+            key = (n.repo, n.module_group)
+            if key not in grouped:
+                grouped[key] = []
+                group_order.append(key)
+            grouped[key].append(n)
+        ordered: list[SurfaceNode] = []
+        for key in group_order:
+            ordered.extend(grouped[key])
+        return ordered
+
+    def delete_pending_findings_for_node(self, node_id: str, keep_ids: set[str] | None = None) -> int:
+        """Remove superseded Tier-1 PENDING draft findings for a node after Tier-2/3 completes."""
+        keep = keep_ids or set()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT finding_id FROM findings WHERE node_id = ? AND falsify_verdict = 'PENDING'",
+                (node_id,),
+            ).fetchall()
+            to_delete = [r["finding_id"] for r in rows if r["finding_id"] not in keep]
+            if not to_delete:
+                return 0
+            placeholders = ",".join("?" for _ in to_delete)
+            cur = self._conn.execute(
+                f"DELETE FROM findings WHERE finding_id IN ({placeholders})",
+                to_delete,
+            )
+            self._conn.commit()
+            return cur.rowcount
+
     def update_node_status(
         self,
         node_id: str,
@@ -376,6 +441,8 @@ class StateDB:
                     created_at, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(finding_id) DO UPDATE SET
+                    trigger_line=excluded.trigger_line,
+                    root_predicate=COALESCE(excluded.root_predicate, findings.root_predicate),
                     intro_commit=COALESCE(excluded.intro_commit, findings.intro_commit),
                     cwe_id=COALESCE(excluded.cwe_id, findings.cwe_id),
                     upstream_status=excluded.upstream_status,

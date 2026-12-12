@@ -86,37 +86,47 @@ class SemBisectEngine:
         args: list[str],
         *,
         check: bool = True,
-        timeout_s: float = 20.0,
+        timeout_s: float = 15.0,
     ) -> subprocess.CompletedProcess[str]:
+        cmd = ["git", "-C", str(self.repo_path), *args]
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         try:
-            return subprocess.run(
-                ["git", "-C", str(self.repo_path), *args],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=check,
-                timeout=timeout_s,
-            )
+            stdout, stderr = proc.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.communicate(timeout=2.0)
+            except Exception:  # noqa: BLE001
+                pass
             return subprocess.CompletedProcess(
-                args=["git", *args],
+                args=cmd,
                 returncode=124,
                 stdout="",
                 stderr=f"git timed out after {timeout_s}s",
             )
+        if check and proc.returncode != 0:
+            raise subprocess.CalledProcessError(proc.returncode, cmd, output=stdout, stderr=stderr)
+        return subprocess.CompletedProcess(args=cmd, returncode=proc.returncode, stdout=stdout, stderr=stderr)
 
     def is_valid_commit(self, sha: str) -> bool:
         if not SHA40_RE.match(sha.strip()):
             return False
-        proc = self._run_git(["cat-file", "-t", sha.strip()], check=False)
+        proc = self._run_git(["cat-file", "-t", sha.strip()], check=False, timeout_s=5.0)
         return proc.returncode == 0 and proc.stdout.strip() == "commit"
 
     def get_blame_anchor(self, ref: str, file_path: str, line_no: int) -> str | None:
-        """Whitespace/move/copy-resilient `git blame -w -M -C -C` anchor."""
+        """Fast whitespace/move-resilient `git blame -w -M` anchor (avoids slow repo-wide `-C -C`)."""
         proc = self._run_git(
-            ["blame", "-w", "-M", "-C", "-C", "--porcelain", "-L", f"{line_no},{line_no}", ref, "--", file_path],
+            ["blame", "-w", "-M", "--porcelain", "-L", f"{line_no},{line_no}", ref, "--", file_path],
             check=False,
+            timeout_s=8.0,
         )
         if proc.returncode != 0 or not proc.stdout:
             return None
@@ -347,19 +357,34 @@ class SemBisectEngine:
                     continue
                 records.append(CommitRecord(sha=sha, subject=subject, author_date=date_str, file_path=hist_path))
 
-        if not records and rename_map:
-            for rec in list(rename_map.values())[:25]:
-                if rec.sha in seen:
-                    continue
-                seen.add(rec.sha)
-                if len(records) < 12 and self._is_formatting_only_commit(rec.sha, rec.file_path):
-                    continue
-                records.append(rec)
+        # If `git log -L` stopped at a file creation or heavy-rewrite rename (`A`/`R` status on earliest_hit),
+        # check `rename_map` first, and only fall back to scoped `git log -S` when still stuck at that boundary!
+        is_rename_boundary = False
+        if len(records) <= 1:
+            earliest_hit = records[0].sha if records else None
+            if earliest_hit:
+                st_proc = self._run_git(
+                    ["diff-tree", "--no-commit-id", "--name-status", "-r", "-M20%", earliest_hit],
+                    check=False,
+                    timeout_s=5.0,
+                )
+                for ln in st_proc.stdout.splitlines():
+                    cols = ln.split("\t")
+                    if cols and cols[0].startswith(("R", "A")) and file_path in cols[1:]:
+                        is_rename_boundary = True
+                        break
+            if (is_rename_boundary or not records) and len(rename_map) > len(records):
+                for rec in list(rename_map.values())[:25]:
+                    if rec.sha in seen:
+                        continue
+                    seen.add(rec.sha)
+                    if len(records) < 16 and self._is_formatting_only_commit(rec.sha, rec.file_path):
+                        continue
+                    records.append(rec)
 
-        # `git log -L` / `git log --follow` already emit newest-to-oldest order.
-        # Only pay for full `rev-list --topo-order` when merging cross-file symbol ancestry.
-        if symbol_hint and len(records) <= 1:
-            topo_proc = self._run_git(["rev-list", "--reverse", "--topo-order", ref], check=False, timeout_s=15.0)
+        # Only pay for cross-file `git log -S` when file-level history is empty OR stopped at an `A`/`R` boundary.
+        if symbol_hint and (len(records) == 0 or (len(records) == 1 and is_rename_boundary)):
+            topo_proc = self._run_git(["rev-list", "--reverse", "--topo-order", ref], check=False, timeout_s=10.0)
             order_idx = (
                 {sha: idx for idx, sha in enumerate(topo_proc.stdout.splitlines())}
                 if (topo_proc.returncode == 0 and topo_proc.stdout.strip())
@@ -481,6 +506,7 @@ class SemBisectEngine:
         func_start: int | None = None,
         func_end: int | None = None,
         symbol_hint: str | None = None,
+        include_exposure_hint: bool = False,
     ) -> BisectResult:
         """Execute O(log k) binary search to locate the exact vulnerability-introducing commit."""
         anchor = await asyncio.to_thread(self.get_blame_anchor, ref, file_path, trigger_line)
@@ -499,11 +525,15 @@ class SemBisectEngine:
                 history_length=0,
                 steps_evaluated=0,
                 confidence=0.4 if anchor else 0.0,
-                rationale="Empty git history slice; fell back to git blame -w -M -C -C anchor.",
+                rationale="Empty git history slice; fell back to git blame -w -M anchor.",
             )
 
         if len(history) == 1:
-            exposure = await asyncio.to_thread(self.trace_exposure_commit, ref, resolved_sym, file_path)
+            exposure = (
+                await asyncio.to_thread(self.trace_exposure_commit, ref, resolved_sym, file_path)
+                if include_exposure_hint
+                else None
+            )
             return BisectResult(
                 introducing_commit=history[0].sha,
                 blame_anchor_commit=anchor,
@@ -568,7 +598,9 @@ class SemBisectEngine:
         )
 
         exposure_hint = (
-            await asyncio.to_thread(self.trace_exposure_commit, ref, resolved_sym, file_path) if lo == 0 else None
+            await asyncio.to_thread(self.trace_exposure_commit, ref, resolved_sym, file_path)
+            if (include_exposure_hint and lo == 0)
+            else None
         )
         confidence = 0.9 if confirmed else 0.55
         if anchor and anchor == chosen.sha:

@@ -9,6 +9,7 @@ Design principles (from FreeHand & ChainReactor 'Less Than Nothing'):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -22,7 +23,7 @@ from arkhound.controller.observer import extract_json_payload
 from arkhound.controller.state_db import StateDB
 
 from .model_router import VOIModelRouter
-from .tools import RepoReadOnlyTools
+from .tools import OPENAI_TOOL_SCHEMAS, RepoReadOnlyTools
 
 TOOL_CALL_OPEN_RE = re.compile(r"<tool_call>\s*", re.IGNORECASE)
 DSML_INVOKE_OPEN_RE = re.compile(r"<[|｜]+DSML[|｜]+\s*invoke\s+name=\"([^\"]+)\"\s*>", re.DOTALL)
@@ -124,6 +125,18 @@ When you have gathered sufficient grounded evidence, stop calling tools and emit
 as a single ```json ... ``` block matching the requested output schema.
 Pay attention to the [METER] header: conserve turns and tokens, and return early if an entry point is clean."""
 
+NATIVE_TOOLS_SYSTEM_PROMPT = """You are a senior systems security auditor analyzing OpenHarmony C/C++ source code.
+Verify every claim directly against source files using the provided read-only inspection tools.
+Never invent file paths, symbols, or line numbers.
+To minimize latency, batch independent inspections (e.g. reading a header + finding callers + searching a symbol)
+into PARALLEL tool calls in a single turn whenever possible.
+When you have sufficient grounded evidence (or when the entry point is clearly clean), stop calling tools and emit
+your final answer as ONE ```json ... ``` block matching the requested output schema.
+Pay attention to the [METER] header: conserve turns and tokens, and return early if an entry point is clean."""
+
+ZERO_TOOL_SYSTEM_PROMPT = """You are a senior systems security auditor performing rapid static source triage on OpenHarmony C/C++ code.
+Do NOT call tools; evaluate strictly from the provided source context and static signals, and emit ONE valid ```json ... ``` block."""
+
 
 @dataclass(slots=True)
 class WorkerResult:
@@ -182,11 +195,19 @@ class WorkerRunner:
         cached_prefix: str = "",
         max_turns: int | None = None,
         meter_extra: str = "",
+        allow_tools: bool = True,
     ) -> WorkerResult:
         session_id = f"{pattern}-{repo}-{uuid.uuid4().hex[:8]}"
         log_path = self.cfg.logs_dir / f"{session_id}.jsonl"
-        tools = RepoReadOnlyTools(repo_root, release_tag=self.cfg.release_tag)
+        tools = RepoReadOnlyTools(repo_root, release_tag=self.cfg.resolve_baseline_ref(repo))
         turn_cap = max_turns or self.cfg.budget.max_worker_turns
+        tier_cfg = self.cfg.get_tier_config(tier)
+        use_native_tools = allow_tools and tier_cfg.provider == "openai_compat"
+        sys_prompt = (
+            ZERO_TOOL_SYSTEM_PROMPT
+            if not allow_tools
+            else (NATIVE_TOOLS_SYSTEM_PROMPT if use_native_tools else MINIMAL_SYSTEM_PROMPT)
+        )
 
         self._append_jsonl(
             log_path,
@@ -197,10 +218,11 @@ class WorkerRunner:
                 "repo": repo,
                 "pattern": pattern,
                 "tier": tier,
+                "native_tools": use_native_tools,
             },
         )
 
-        messages: list[dict[str, str]] = [
+        messages: list[dict[str, Any]] = [
             {
                 "role": "user",
                 "content": f"{self._format_meter(tier=tier, turn=1, max_turns=turn_cap, session_cost=0.0, context_chars=len(task_prompt), extra=meter_extra)}\n\n{task_prompt}",
@@ -213,16 +235,27 @@ class WorkerRunner:
         repaired_once = False
         turns_used = 0
 
+        async def _exec_tool(t_name: str, t_args: dict[str, Any]) -> tuple[str, str | None]:
+            if t_name == "prune_context":
+                return "[CONTEXT_PRUNED] Retained structured summary.", str(t_args.get("keep_summary", "")).strip()
+            try:
+                out = await asyncio.to_thread(tools.dispatch, t_name, t_args)
+            except Exception as exc:
+                out = f"[TOOL_ERROR] {t_name}: {exc}"
+            return out, None
+
         for turn in range(1, turn_cap + 1):
             turns_used = turn
+            active_tools = OPENAI_TOOL_SCHEMAS if (use_native_tools and turn < turn_cap) else None
             resp = await self.router.complete(
                 tier=tier,
-                system_prompt=MINIMAL_SYSTEM_PROMPT,
+                system_prompt=sys_prompt,
                 cached_prefix=cached_prefix,
                 messages=messages,
                 worker_session=session_id,
                 pattern=pattern,
                 repo=repo,
+                tools=active_tools,
             )
             session_cost += resp.cost_usd
             final_text = resp.text
@@ -238,11 +271,71 @@ class WorkerRunner:
                     "cached_tokens": resp.cached_tokens,
                     "output_tokens": resp.output_tokens,
                     "cost_usd": resp.cost_usd,
+                    "native_tool_calls": len(resp.tool_calls),
                     "content": resp.text,
                 },
             )
 
-            parsed_calls = extract_tool_calls(resp.text)
+            # Path A: Native OpenAI parallel tool_calls
+            if allow_tools and resp.tool_calls:
+                batch_tcs = resp.tool_calls[:8]
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": resp.text or "",
+                        "tool_calls": [tc["raw"] for tc in batch_tcs],
+                    }
+                )
+                exec_results = await asyncio.gather(*(_exec_tool(tc["name"], tc["args"]) for tc in batch_tcs))
+                pruned_summary: str | None = None
+                for tc, (result_str, p_sum) in zip(batch_tcs, exec_results, strict=True):
+                    tool_calls_count += 1
+                    if p_sum:
+                        pruned_summary = p_sum
+                    self._append_jsonl(
+                        log_path,
+                        {
+                            "ts": time.time(),
+                            "event": "tool_result",
+                            "turn": turn,
+                            "tool": tc["name"],
+                            "args": tc["args"],
+                            "result_preview": result_str[:2500],
+                        },
+                    )
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": result_str[:6000],
+                        }
+                    )
+                if pruned_summary:
+                    messages = [
+                        {
+                            "role": "user",
+                            "content": f"[RETAINED_CONTEXT]\n{pruned_summary}\n\n[ORIGINAL_TASK]\n{task_prompt}",
+                        }
+                    ]
+                ctx_chars = sum(len(str(m.get("content") or "")) for m in messages)
+                if ctx_chars > self.cfg.budget.max_context_chars and len(messages) > 6:
+                    # Preserve user task + recent tool interaction window cleanly
+                    messages = [messages[0], *messages[-5:]]
+                    ctx_chars = sum(len(str(m.get("content") or "")) for m in messages)
+                if turn == turn_cap - 1:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"{self._format_meter(tier=tier, turn=turn_cap, max_turns=turn_cap, session_cost=session_cost, context_chars=ctx_chars, extra=meter_extra)}\n"
+                                "[FINAL TURN] Do not call more tools; output your final grounded JSON block now."
+                            ),
+                        }
+                    )
+                continue
+
+            # Path B: Text/DSML fallback tool calls (for Anthropic, Gemini, mocks, or models ignoring native tools)
+            parsed_calls = extract_tool_calls(resp.text) if allow_tools else []
             if not parsed_calls:
                 if extract_json_payload(resp.text) is None and not repaired_once and turn < turn_cap:
                     repaired_once = True
@@ -261,19 +354,13 @@ class WorkerRunner:
 
             messages.append({"role": "assistant", "content": resp.text})
             tool_outputs: list[str] = []
-            pruned_summary: str | None = None
-
-            for t_name, t_args in parsed_calls[:6]:
+            pruned_summary = None
+            batch_parsed = parsed_calls[:8]
+            exec_results = await asyncio.gather(*(_exec_tool(t_name, t_args) for t_name, t_args in batch_parsed))
+            for (t_name, t_args), (result_str, p_sum) in zip(batch_parsed, exec_results, strict=True):
                 tool_calls_count += 1
-                if t_name == "prune_context":
-                    pruned_summary = str(t_args.get("keep_summary", "")).strip()
-                    result_str = "[CONTEXT_PRUNED] Retained structured summary."
-                else:
-                    try:
-                        result_str = tools.dispatch(t_name, t_args)
-                    except Exception as exc:
-                        result_str = f"[TOOL_ERROR] {t_name}: {exc}"
-
+                if p_sum:
+                    pruned_summary = p_sum
                 self._append_jsonl(
                     log_path,
                     {
@@ -298,10 +385,10 @@ class WorkerRunner:
                     }
                 ]
 
-            ctx_chars = sum(len(m["content"]) for m in messages)
+            ctx_chars = sum(len(str(m.get("content") or "")) for m in messages)
             if ctx_chars > self.cfg.budget.max_context_chars and len(messages) > 4:
                 messages = [messages[0], *messages[-3:]]
-                ctx_chars = sum(len(m["content"]) for m in messages)
+                ctx_chars = sum(len(str(m.get("content") or "")) for m in messages)
 
             next_meter = self._format_meter(
                 tier=tier,

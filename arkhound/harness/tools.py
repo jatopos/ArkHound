@@ -12,6 +12,131 @@ from typing import Any
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "infra" / "skills"
 CPP_EXTS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".idl"}
 
+OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_lines",
+            "description": "Read a line range from a source or header file relative to the repository root.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "Repository-relative file path"},
+                    "start_line": {"type": "integer", "description": "1-based start line"},
+                    "end_line": {"type": "integer", "description": "1-based inclusive end line (max 220 lines)"},
+                },
+                "required": ["file_path", "start_line", "end_line"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_code",
+            "description": "Search regex/text pattern across non-test repository files.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Regex or literal pattern"},
+                    "subdir": {"type": "string", "description": "Optional subdirectory to restrict search"},
+                    "max_hits": {"type": "integer", "description": "Max matches (default 25)"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_definition",
+            "description": "Find C/C++ function, method, class, or struct definition sites for a symbol.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Symbol name or Class::Method"},
+                    "max_hits": {"type": "integer", "description": "Max matches (default 15)"},
+                },
+                "required": ["symbol"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_callers",
+            "description": "Find non-test call sites invoking a C/C++ function or method.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Method or function name"},
+                    "max_hits": {"type": "integer", "description": "Max matches (default 25)"},
+                },
+                "required": ["symbol"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_files",
+            "description": "Find repository files matching a glob pattern (e.g. '*stub*.cpp' or '*.h').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "Filename or path glob pattern"},
+                    "max_results": {"type": "integer", "description": "Max files returned (default 40)"},
+                },
+                "required": ["pattern"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git_blame_line",
+            "description": "Run git blame on a specific baseline line to inspect authorship/origin commit.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "Repository-relative file path"},
+                    "line_no": {"type": "integer", "description": "1-based line number"},
+                },
+                "required": ["file_path", "line_no"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_skill_card",
+            "description": "Read a distilled OpenHarmony audit skill card (pass 'list' to see available cards).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "card_name": {"type": "string", "description": "Skill card filename or 'list'"},
+                },
+                "required": ["card_name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "prune_context",
+            "description": "Compact conversation history while retaining key grounded facts and file:line refs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keep_summary": {"type": "string", "description": "Concise factual summary with exact file:line refs"},
+                },
+                "required": ["keep_summary"],
+            },
+        },
+    },
+]
+
+_CODE_FILES_CACHE: dict[Path, list[Path]] = {}
+
 
 class RepoReadOnlyTools:
     """Strictly read-only tools scoped to `repo_root` so workers can trace C/C++ call graphs efficiently."""
@@ -54,14 +179,19 @@ class RepoReadOnlyTools:
         return f"[ERROR] Unknown tool: {name}"
 
     def _iter_code_files(self, search_root: Path) -> list[Path]:
+        resolved = search_root.resolve()
+        cached = _CODE_FILES_CACHE.get(resolved)
+        if cached is not None:
+            return cached
         out: list[Path] = []
-        for path in search_root.rglob("*"):
+        for path in resolved.rglob("*"):
             if not path.is_file() or path.suffix.lower() not in CPP_EXTS:
                 continue
             parts_lower = {p.lower() for p in path.parts}
             if parts_lower & {"test", "tests", "unittest", "fuzztest", "mock", "mocks"}:
                 continue
             out.append(path)
+        _CODE_FILES_CACHE[resolved] = out
         return out
 
     def read_lines(self, file_path: str, start_line: int, end_line: int) -> str:

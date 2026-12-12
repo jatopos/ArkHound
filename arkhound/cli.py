@@ -80,6 +80,8 @@ def _cmd_pr_delta(args: argparse.Namespace) -> int:
 
 def _cmd_audit(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
+    if args.concurrency is not None and args.concurrency > 0:
+        cfg.budget.max_concurrency = args.concurrency
     db = StateDB(cfg.db_path)
 
     async def _run() -> None:
@@ -92,6 +94,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
                     repo_filter=args.repo,
                     max_nodes=args.max_nodes,
                     min_priority=args.min_priority,
+                    mode=args.mode,
                     run_bisect=args.bisect,
                     check_upstream=args.check_upstream,
                     generate_remediation=args.remediation,
@@ -380,7 +383,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--repo", default=None, help="Filter to a single repository name")
     p_audit.add_argument("--max-nodes", type=int, default=None, help="Cap number of entry nodes processed")
     p_audit.add_argument("--min-priority", type=float, default=0.0, help="Minimum static priority score")
-    p_audit.add_argument("--bisect", action="store_true", help="Run SemBisect-Blame for confirmed findings")
+    p_audit.add_argument("--mode", default="0day", choices=["0day", "onsite"], help="0day deep mode or onsite high-speed batch mode")
+    p_audit.add_argument("--concurrency", type=int, default=None, help="Override max concurrent async workers (e.g. 12)")
+    p_audit.add_argument("--bisect", action="store_true", help="Run SemBisect-Blame eagerly for confirmed findings")
     p_audit.add_argument("--check-upstream", action="store_true", help="Check upstream commits post-release")
     p_audit.add_argument("--remediation", action="store_true", help="Generate defensive C++ remediation plans")
     p_audit.add_argument("--max-restarts", type=int, default=10, help="Zero-strategy watchdog max restarts")

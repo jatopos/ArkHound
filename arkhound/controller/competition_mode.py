@@ -19,7 +19,7 @@ from typing import Any
 from arkhound.adapters.platform_client import CompetitionPlatformClient, SubmissionGuardError
 from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.scheduler import CyberneticScheduler
-from arkhound.controller.state_db import StateDB
+from arkhound.controller.state_db import FindingRecord, StateDB
 from arkhound.harness.model_router import VOIModelRouter
 from arkhound.infra.trust_slam import TrustSlamCartographer
 
@@ -80,11 +80,13 @@ class CompetitionOrchestrator:
                 raise SubmissionGuardError(f"Aborted before audit: {reason}")
 
         mapped_nodes = self.cartographer.map_repository(target)
+        # Fast onsite mode with LAZY L2 bisect: skip expensive git bisect until a finding's L1 hits a real Track!
         audit_summary = await self.scheduler.run_audit_loop(
             repo_filter=target.name,
             max_nodes=max_nodes,
             min_priority=min_priority,
-            run_bisect=True,
+            mode="onsite",
+            run_bisect=False,
             check_upstream=False,
             generate_remediation=False,
         )
@@ -125,13 +127,33 @@ class CompetitionOrchestrator:
                         submissions.append(track_report)
                         continue
 
-                    if finding.get("intro_commit"):
+                    # On-demand lazy L2 SemBisect-Blame ONLY after L1 hit a valid Track!
+                    intro_commit = finding.get("intro_commit")
+                    if not intro_commit:
+                        f_obj = FindingRecord(
+                            finding_id=fid,
+                            node_id=str(finding["node_id"]),
+                            repo=str(finding["repo"]),
+                            file_path=str(finding["file_path"]),
+                            trigger_line=int(finding["trigger_line"]),
+                            title=str(finding["title"]),
+                            root_cause=str(finding["root_cause"]),
+                            root_predicate=str(finding.get("root_predicate") or finding["root_cause"]),
+                            cwe_id=finding.get("cwe_id"),
+                            falsify_verdict=str(finding.get("falsify_verdict", "SURVIVED")),
+                            severity_est=str(finding.get("severity_est", "MEDIUM")),
+                            confidence=float(finding.get("confidence", 0.5)),
+                        )
+                        intro_commit = await self.scheduler.bisect_finding(f_obj)
+                        track_report["l2"] = intro_commit
+
+                    if intro_commit:
                         r2 = await self.platform.submit_level(
                             game_id=game_id,
                             challenge_id=challenge_id,
                             finding_id=fid,
                             level=2,
-                            answer=str(finding["intro_commit"]),
+                            answer=str(intro_commit),
                             track_id_override=str(active_track),
                             dry_run=False,
                         )
