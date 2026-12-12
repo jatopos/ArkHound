@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ CPP_METHOD_SIG_RE = re.compile(
 )
 
 MAP_BINDING_RE = re.compile(
-    r"(?:FuncMap_|funcMap_|memberFuncMap_|requestFuncMap_|handlerMap_)\s*\[\s*([^\]]+)\s*\]\s*=\s*&?(?:[A-Za-z_]\w*::)?([A-Za-z_]\w*)",
+    r"(?:[A-Za-z_]\w*(?:FuncMap_|funcMap_|Funcs_|funcs_|handlerMap_))\s*\[\s*([^\]]+)\s*\]\s*=\s*&?(?:[A-Za-z_]\w*::)?([A-Za-z_]\w*)",
 )
 SWITCH_CASE_RE = re.compile(
     r"case\s+([^:]+):\s*(?:\n\s*)?(?:return\s+|ret\s*=\s*|errCode\s*=\s*)?(?:this->)?([A-Za-z_]\w*)\s*\(",
@@ -34,11 +35,12 @@ PARCEL_READ_RE = re.compile(
     r"UnpadBuffer|FileDescriptor|Parcelable|StrongParcelable|RemoteObject|InterfaceToken|CString))\s*\("
 )
 
+# True authorization/privilege verification APIs (excludes bare GetCallingPid/Uid/TokenID identity getters)
 AUTH_CHECK_RE = re.compile(
     r"\b(VerifyCallingPermission|VerifyPermission|VerifyAccessToken|CheckCallerPermission|"
-    r"CheckPermission|CheckSystemApp|IsSystemApp|VerifySystemApp|VerifyNativeToken|"
-    r"GetCallingUid|GetCallingPid|GetCallingTokenID|GetCallingFullTokenID|"
-    r"IsRootOrShell|CheckCallingToken|VerifyCallingOrSelfPermission|JudgeCallerIsAllowedToUseSystemAPI)\s*\("
+    r"CheckPermission|Check[A-Za-z0-9_]*Permission|CheckSystemApp|IsSystemApp|VerifySystemApp|"
+    r"VerifyNativeToken|IsRootOrShell|CheckCallingToken|VerifyCallingOrSelfPermission|"
+    r"JudgeCallerIsAllowedToUseSystemAPI|IsSystemCalling)\s*\("
 )
 
 SENSITIVE_SINK_RE = re.compile(
@@ -66,7 +68,7 @@ class StubHandlerInfo:
 
 
 def parse_sa_profiles(repo_root: Path) -> list[dict[str, Any]]:
-    """Extract System Ability IDs and process metadata from `sa_profile/*.json`."""
+    """Extract System Ability IDs and process metadata from both `sa_profile/*.json` and `sa_profile/*.xml`."""
     profiles: list[dict[str, Any]] = []
     for json_file in repo_root.rglob("sa_profile/*.json"):
         if not json_file.is_file():
@@ -86,6 +88,27 @@ def parse_sa_profiles(repo_root: Path) -> list[dict[str, Any]]:
                         "libpath": str(sa.get("libpath", "")),
                         "distributed": bool(sa.get("distributed", False)),
                         "source_file": json_file.relative_to(repo_root).as_posix(),
+                    }
+                )
+
+    for xml_file in repo_root.rglob("sa_profile/*.xml"):
+        if not xml_file.is_file():
+            continue
+        try:
+            root = ET.fromstring(xml_file.read_text(encoding="utf-8", errors="replace"))
+        except ET.ParseError:
+            continue
+        process = (root.findtext("process") or "").strip()
+        for sa_elem in root.findall("systemability"):
+            sa_id = (sa_elem.findtext("name") or "").strip()
+            if sa_id:
+                profiles.append(
+                    {
+                        "sa_id": sa_id,
+                        "process": process,
+                        "libpath": (sa_elem.findtext("libpath") or "").strip(),
+                        "distributed": (sa_elem.findtext("distributed") or "").strip().lower() == "true",
+                        "source_file": xml_file.relative_to(repo_root).as_posix(),
                     }
                 )
     return profiles

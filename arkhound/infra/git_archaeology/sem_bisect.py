@@ -19,8 +19,11 @@ from pathlib import Path
 PredicateEvaluator = Callable[[str, str, str], Awaitable[tuple[bool, str]]]
 
 SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+CPP_CONTROL_KEYWORDS: frozenset[str] = frozenset(
+    {"if", "else", "for", "while", "switch", "catch", "do", "return", "sizeof", "decltype", "namespace", "try"}
+)
 FUNC_HEADER_RE = re.compile(
-    r"^\s*(?:static\s+|inline\s+|virtual\s+)?(?:[\w:<>&*\s]+?)\s+((?:[A-Za-z_]\w*::)?[A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?\{",
+    r"^\s*(?:static\s+|inline\s+|virtual\s+)?(?:[\w:<>&*\s]+?)\s+((?:[A-Za-z_]\w*::)?[A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:\{|$)",
 )
 
 
@@ -85,16 +88,37 @@ class SemBisectEngine:
         return first_token if SHA40_RE.match(first_token) else None
 
     def detect_enclosing_symbol(self, ref: str, file_path: str, line_no: int) -> str | None:
-        """Find enclosing C/C++ function name at `ref:file_path` around `line_no` for drift-proof slicing."""
+        """Find enclosing C/C++ function name (supports both K&R and OpenHarmony Allman `{` on next line)."""
         proc = self._run_git(["show", f"{ref}:{file_path}"], check=False)
         if proc.returncode != 0:
             return None
         lines = proc.stdout.splitlines()
         upper = min(len(lines), max(1, line_no))
         for idx in range(upper - 1, max(-1, upper - 180), -1):
-            m = FUNC_HEADER_RE.match(lines[idx])
-            if m:
-                return m.group(1)
+            cur = lines[idx]
+            nxt = lines[idx + 1].strip() if idx + 1 < len(lines) else ""
+            # Handle multi-line parameter lists where '{' appears on the next line or 2 lines down
+            nxt2 = lines[idx + 2].strip() if idx + 2 < len(lines) else ""
+            has_open_brace = cur.rstrip().endswith("{") or nxt.startswith("{") or nxt2.startswith("{")
+            if not has_open_brace:
+                continue
+            m = FUNC_HEADER_RE.match(cur)
+            if not m:
+                # Also handle multi-line signature where `Class::Method(` is on line `idx` and `) {` is below
+                m_multi = re.match(
+                    r"^\s*(?:static\s+|inline\s+|virtual\s+)?(?:[\w:<>&*\s]+?)\s+([A-Za-z_]\w*::[A-Za-z_]\w*)\s*\(",
+                    cur,
+                )
+                if m_multi:
+                    sym = m_multi.group(1)
+                    if sym.split("::")[-1] not in CPP_CONTROL_KEYWORDS:
+                        return sym
+                continue
+            sym = m.group(1)
+            short = sym.split("::")[-1]
+            if short in CPP_CONTROL_KEYWORDS or len(short) < 3:
+                continue
+            return sym
         return None
 
     def _extract_rename_aware_file_history(
@@ -160,6 +184,8 @@ class SemBisectEngine:
     ) -> list[CommitRecord]:
         """Recover cross-file ancestry when a function was moved/extracted or heavily rewritten during rename."""
         short_sym = symbol.split("::")[-1]
+        if short_sym in CPP_CONTROL_KEYWORDS or len(short_sym) < 3:
+            return []
         proc = self._run_git(
             [
                 "log",
@@ -179,8 +205,12 @@ class SemBisectEngine:
                 continue
             cols = raw.split("\t")
             for col in cols[1:]:
-                if Path(col).suffix.lower() in {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"}:
+                if Path(col).suffix.lower() in {".c", ".cc", ".cpp", ".cxx"}:
                     origin_files.add(col)
+                    if len(origin_files) >= 6:
+                        break
+            if len(origin_files) >= 6:
+                break
 
         if not origin_files:
             return []
@@ -279,17 +309,28 @@ class SemBisectEngine:
                     continue
                 records.append(rec)
 
-        # If `-L` stopped early (e.g. heavy rewrite during git mv or cross-file function extraction),
-        # supplement with cross-file symbol ancestry so bisect reaches the true pre-move origin.
+        # Precompute topological commit order for strict oldest-to-newest monotonicity
+        topo_proc = self._run_git(["rev-list", "--reverse", "--topo-order", ref], check=False)
+        order_idx = (
+            {sha: idx for idx, sha in enumerate(topo_proc.stdout.splitlines())}
+            if (topo_proc.returncode == 0 and topo_proc.stdout.strip())
+            else {}
+        )
+
+        # Only supplement with cross-file symbol ancestry for commits STRICTLY OLDER than the earliest
+        # commit of `file_path` itself (recovers pre-move / heavy-rewrite renames without polluting with callers).
         if symbol_hint and len(records) <= 2:
+            earliest_idx = min((order_idx.get(r.sha, 10**9) for r in records), default=10**9)
             sym_records = self._extract_cross_file_symbol_history(ref, symbol_hint, max_commits=max_commits)
             for rec in sym_records:
-                if rec.sha not in seen:
+                if rec.sha not in seen and order_idx.get(rec.sha, 10**9) < earliest_idx:
                     seen.add(rec.sha)
                     records.append(rec)
 
-        # Reverse so index 0 is oldest and index k-1 is newest (at `ref`)
-        records.reverse()
+        if order_idx:
+            records.sort(key=lambda r: order_idx.get(r.sha, 10**9))
+        else:
+            records.sort(key=lambda r: r.author_date)
         return records
 
     def _is_formatting_only_commit(self, sha: str, file_path: str) -> bool:
@@ -355,6 +396,8 @@ class SemBisectEngine:
         if not symbol:
             return None
         short_sym = symbol.split("::")[-1]
+        if short_sym in CPP_CONTROL_KEYWORDS or len(short_sym) < 3:
+            return None
         proc = self._run_git(
             ["log", "--no-merges", "--reverse", "-S", short_sym, "--format=%H", ref, "--", ":!" + current_file],
             check=False,
