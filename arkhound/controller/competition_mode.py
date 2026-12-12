@@ -218,31 +218,50 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
     if not oh_root.exists():
         return None
 
-    # Locate matching directory inside ohos_source_root
+    # Locate matching directory inside ohos_source_root (exact subsystem_component match before loose suffix)
     repo_lower = repo_raw.lower()
     cand_rel: str | None = None
     direct = oh_root / repo_raw
     if direct.is_dir():
         cand_rel = repo_raw
     else:
-        # Search up to depth 3 inside ohos_source_root for matching component folder
+        top_roots = ("arkcompiler", "foundation", "base", "drivers", "commonlibrary", "third_party")
         suffix = repo_lower.split("_", 1)[1] if "_" in repo_lower else repo_lower
-        for top in ("arkcompiler", "foundation", "base", "drivers", "commonlibrary", "third_party"):
+        # Pass 1: exact `{top}_{dir}` or `{parent}_{dir}` match (prevents drivers_peripheral -> base/iothardware/peripheral)
+        for top in top_roots:
             tdir = oh_root / top
             if not tdir.is_dir():
                 continue
-            for p in tdir.glob("*/*"):
-                if p.is_dir() and (p.name.lower() == suffix or f"{p.parent.name}_{p.name}".lower() == repo_lower):
-                    cand_rel = p.relative_to(oh_root).as_posix()
-                    break
-            if cand_rel:
-                break
             for p in tdir.glob("*"):
-                if p.is_dir() and (p.name.lower() == suffix or f"{top}_{p.name}".lower() == repo_lower):
+                if p.is_dir() and f"{top}_{p.name}".lower() == repo_lower:
                     cand_rel = p.relative_to(oh_root).as_posix()
                     break
             if cand_rel:
                 break
+            for p in tdir.glob("*/*"):
+                if p.is_dir() and f"{p.parent.name}_{p.name}".lower() == repo_lower:
+                    cand_rel = p.relative_to(oh_root).as_posix()
+                    break
+            if cand_rel:
+                break
+        # Pass 2: fallback leaf-name suffix match
+        if not cand_rel:
+            for top in top_roots:
+                tdir = oh_root / top
+                if not tdir.is_dir():
+                    continue
+                for p in tdir.glob("*/*"):
+                    if p.is_dir() and p.name.lower() == suffix:
+                        cand_rel = p.relative_to(oh_root).as_posix()
+                        break
+                if cand_rel:
+                    break
+                for p in tdir.glob("*"):
+                    if p.is_dir() and p.name.lower() == suffix:
+                        cand_rel = p.relative_to(oh_root).as_posix()
+                        break
+                if cand_rel:
+                    break
 
     if not cand_rel:
         return None
@@ -266,12 +285,24 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
         if len(head_txt) == 40 and all(c in "0123456789abcdefABCDEF" for c in head_txt):
             baseline_ref = head_txt
 
-    # Look for sibling full-history `*_repo` git clone if configured repos didn't specify one
+    # Look for configured or sibling full-history `*_repo` git clone (critical for accurate L2 SemBisect-Blame)
     git_repo_path: str | None = None
     for r in cfg.repos:
         if r.name.lower() == repo_lower and r.git_repo_path:
             git_repo_path = r.git_repo_path
             break
+    if not git_repo_path:
+        suffix = repo_lower.split("_", 1)[1] if "_" in repo_lower else repo_lower
+        leaf = Path(cand_rel).name.lower()
+        cand_names = {f"{suffix}_repo", f"{leaf}_repo", f"{repo_lower}_repo"}
+        for anc in list(oh_root.parents)[:4]:
+            for cname in cand_names:
+                cdir = anc / cname
+                if (cdir / ".git").exists():
+                    git_repo_path = str(cdir)
+                    break
+            if git_repo_path:
+                break
 
     return RepoTarget(
         name=repo_raw,
@@ -554,9 +585,13 @@ class CompetitionOrchestrator:
         """Zero-human full-contest onsite runner: pulls all challenges, sorts fastest-first, skips cooldowns."""
         t0 = time.perf_counter()
         details = await self.platform.get_game_details(game_id)
-        challenges = list(details.get("challenges") or [])
+        raw_challenges = details.get("challenges") or []
+        if isinstance(raw_challenges, dict):
+            challenges = [c for lst in raw_challenges.values() if isinstance(lst, list) for c in lst if isinstance(c, dict)]
+        else:
+            challenges = [c for c in raw_challenges if isinstance(c, dict)]
 
-        queue: list[tuple[int, int, dict[str, Any], RepoTarget]] = []
+        queue: list[tuple[float, int, int, dict[str, Any], RepoTarget]] = []
         skipped: list[dict[str, Any]] = []
 
         for ch in challenges:
@@ -568,13 +603,15 @@ class CompetitionOrchestrator:
                 skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": "Local source repo not found"})
                 continue
 
+            unsolved_tracks = max(1, int(ch.get("score") or 10) // 10)
             if not include_solved:
                 try:
                     st = await self.platform.get_challenge_status(game_id, cid)
                 except Exception as exc:  # noqa: BLE001
                     skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": f"Status fetch failed: {exc}"})
                     continue
-                if _count_unsolved_tracks(st) == 0 and len(st.get("tracks") or []) > 0:
+                unsolved_tracks = _count_unsolved_tracks(st)
+                if unsolved_tracks == 0 and len(st.get("tracks") or []) > 0:
                     skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": "All tracks already solved"})
                     continue
                 ok, reason = self.platform.check_challenge_state_guards(st, level=1)
@@ -583,21 +620,23 @@ class CompetitionOrchestrator:
                     continue
 
             size_est = _estimate_target_size(self.cfg, target)
-            queue.append((size_est, cid, ch, target))
+            # Highest Unsolved-Tracks-Per-File ROI first -> maximizes points per minute & minimizes tie-breaker elapsed time!
+            roi = unsolved_tracks / max(8.0, float(size_est))
+            queue.append((-roi, size_est, cid, ch, target))
 
-        # Smallest / fastest repos first -> score quickly & minimize tie-breaker wall time!
-        queue.sort(key=lambda item: (item[0], item[1]))
+        queue.sort(key=lambda item: (item[0], item[1], item[2]))
         if max_challenges is not None and max_challenges > 0:
             queue = queue[:max_challenges]
 
         results: list[dict[str, Any]] = []
-        for size_est, cid, ch, target in queue:
+        for neg_roi, size_est, cid, ch, target in queue:
             logger.info(
-                "[compete-all] Starting challenge #%d %s (%s, files=%d)",
+                "[compete-all] Starting challenge #%d %s (%s, files=%d, roi=%.3f)",
                 cid,
                 ch.get("title"),
                 target.archetype,
                 size_est,
+                -neg_roi,
             )
             try:
                 res = await self.solve_challenge(
