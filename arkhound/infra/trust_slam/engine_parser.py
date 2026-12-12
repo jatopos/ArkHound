@@ -185,8 +185,8 @@ def analyze_engine_subdir(
     repo_root: Path,
     *,
     subdir: str | None = None,
-    target_window_lines: int = 175,
-    max_window_lines: int = 235,
+    target_window_lines: int = 300,
+    max_window_lines: int = 400,
 ) -> list[GenericEntryInfo]:
     """Partition VM/Engine implementation files into 100%-coverage function-aligned cohesive windows."""
     scan_root = (repo_root / subdir) if subdir else repo_root
@@ -237,7 +237,7 @@ def analyze_engine_subdir(
             for sl, el, sym in funcs[1:]:
                 proposed_end = max(w_end, el)
                 if (proposed_end - w_start + 1) <= target_window_lines or (
-                    (w_end - w_start + 1) < 70 and (proposed_end - w_start + 1) <= max_window_lines
+                    (w_end - w_start + 1) < 110 and (proposed_end - w_start + 1) <= max_window_lines
                 ):
                     w_end = proposed_end
                     w_syms.append(sym)
