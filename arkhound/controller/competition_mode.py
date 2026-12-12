@@ -137,7 +137,7 @@ def rank_onsite_candidates(
         scored.append((p_score, conf, s_rank, f))
     scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
 
-    selected: list[dict[str, Any]] = []
+    pool: list[dict[str, Any]] = []
     seen_locs: list[tuple[str, int]] = []
     cluster_cnt: dict[tuple[str, str], int] = {}
 
@@ -153,9 +153,42 @@ def rank_onsite_candidates(
         cluster_cnt[ck] = cluster_cnt.get(ck, 0) + 1
         item = dict(f)
         item["_onsite_score"] = p_score
-        selected.append(item)
+        pool.append(item)
+
+    # File-Diversity Round-Robin: spread first-wave shots across distinct files (for solid candidates >= 0.55)
+    # so one noisy file (e.g. buffer.cpp) never burns 5/12 attempts while sibling files go untested.
+    selected: list[dict[str, Any]] = []
+    by_file: dict[str, list[dict[str, Any]]] = {}
+    file_order: list[str] = []
+    low_tail: list[dict[str, Any]] = []
+    for item in pool:
+        if float(item["_onsite_score"]) < 0.55:
+            low_tail.append(item)
+            continue
+        fp = str(item["file_path"])
+        if fp not in by_file:
+            by_file[fp] = []
+            file_order.append(fp)
+        by_file[fp].append(item)
+
+    round_idx = 0
+    while len(selected) < max_total:
+        added = False
+        for fp in file_order:
+            items = by_file[fp]
+            if round_idx < len(items):
+                selected.append(items[round_idx])
+                added = True
+                if len(selected) >= max_total:
+                    break
+        if not added:
+            break
+        round_idx += 1
+
+    for item in low_tail:
         if len(selected) >= max_total:
             break
+        selected.append(item)
 
     return selected
 
