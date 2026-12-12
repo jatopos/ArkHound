@@ -17,6 +17,7 @@ from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.state_db import StateDB, SurfaceNode
 
 from .ipc_stub_parser import analyze_stub_file, parse_sa_profiles, recompute_privilege_deltas
+from .native_sink_parser import analyze_native_sinks
 from .net_media_parser import analyze_dsoftbus_repo, analyze_media_repo
 from .selinux_parser import SelinuxPolicyIndex
 from .service_resolver import ServiceImplIndex
@@ -165,6 +166,32 @@ class TrustSlamCartographer:
                         priority_score=round(entry.score_bonus, 2),
                     )
                 )
+
+        # Layer 4: Zero-token Native API / Utility / Engine static sink coverage (eliminates non-stub blind spots)
+        existing_pairs = {(n.file_path, n.symbol) for n in nodes}
+        sink_archetype = "ENGINE_SUBDIR" if target.archetype == "ENGINE_SUBDIR" else "NATIVE_SINK"
+        for entry in analyze_native_sinks(
+            repo_root,
+            subdir=target.subdir,
+            archetype=sink_archetype,
+            exclude_symbols=existing_pairs,
+        ):
+            node_id = f"{target.name}::{sink_archetype}::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+            nodes.append(
+                SurfaceNode(
+                    node_id=node_id,
+                    repo=target.name,
+                    module_group=_module_group_for_path(entry.file_path),
+                    archetype=sink_archetype,
+                    file_path=entry.file_path,
+                    start_line=entry.start_line,
+                    end_line=entry.end_line,
+                    symbol=entry.symbol,
+                    selinux_callers=sorted_callers,
+                    auth_summary={"risk_signals": entry.risk_signals},
+                    priority_score=round(entry.score_bonus, 2),
+                )
+            )
 
         if nodes:
             self.db.upsert_surface_nodes(nodes)

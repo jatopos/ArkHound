@@ -366,14 +366,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_map = sub.add_parser("map", help="Run zero-token OH-TrustSLAM static cartography")
     p_map.add_argument("--repo", default=None, help="Filter to a single repository name")
-    p_map.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER"])
+    p_map.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR"])
     p_map.set_defaults(func=_cmd_map)
 
     p_pr = sub.add_parser("pr-delta", help="Run incremental PR-Delta trust-boundary diff mapping")
     p_pr.add_argument("--repo", required=True, help="Target repository name")
     p_pr.add_argument("--base", required=True, help="Base git ref (e.g. OpenHarmony-7.0-Release)")
     p_pr.add_argument("--head", default="HEAD", help="Head git ref")
-    p_pr.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER"])
+    p_pr.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR"])
     p_pr.set_defaults(func=_cmd_pr_delta)
 
     p_audit = sub.add_parser("audit", help="Run cybernetic VOI-Router + Independent Falsifier audit loop")
@@ -390,7 +390,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--game-id", type=int, default=None, help="Platform game ID (defaults to config.platform.game_id)")
     p_comp.add_argument("--challenge-id", type=int, required=True, help="Platform challenge ID (integer)")
     p_comp.add_argument("--repo", required=True, help="Target repository name")
-    p_comp.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER"])
+    p_comp.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR"])
     p_comp.add_argument("--max-nodes", type=int, default=30, help="Max entry nodes to audit")
     p_comp.add_argument("--min-priority", type=float, default=20.0, help="Minimum static priority threshold")
     p_comp.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")

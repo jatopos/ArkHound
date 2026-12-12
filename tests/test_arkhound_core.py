@@ -35,7 +35,7 @@ from arkhound.harness.runner import WorkerRunner
 from arkhound.harness.tools import RepoReadOnlyTools
 from arkhound.controller.watchdog import ZeroStrategyWatchdog
 from arkhound.infra.git_archaeology import SemBisectEngine
-from arkhound.infra.trust_slam import TrustSlamCartographer
+from arkhound.infra.trust_slam import TrustSlamCartographer, analyze_native_sinks
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -179,6 +179,46 @@ int32_t AccountService::DeleteAccount(int32_t id) {
                 impacted = carto.map_pr_delta(cfg.repos[0], base_ref=base_sha, head_ref="HEAD")
                 impacted_syms = {n.symbol for n in impacted}
                 self.assertIn("AccountStub::HandleDeleteAccount", impacted_syms)
+
+                # Native sink cartographer detects unguarded nothrow deref and smart-ptr manual delete,
+                # while ignoring properly null-checked allocations.
+                (repo_dir / "interfaces" / "native").mkdir(parents=True)
+                (repo_dir / "interfaces" / "native" / "client_api.cpp").write_text(
+                    """
+static OHOS::sptr<Channel> g_ch;
+
+static int32_t CreateChannelBad()
+{
+    if (g_ch == nullptr) {
+        g_ch = new (std::nothrow) Channel();
+    }
+    return g_ch->Open();
+}
+
+static int32_t CreateChannelGood()
+{
+    auto p = new (std::nothrow) Channel();
+    if (p == nullptr) {
+        return -1;
+    }
+    return p->Open();
+}
+
+static void DestroyBad()
+{
+    delete g_ch;
+    g_ch = nullptr;
+}
+""".strip()
+                    + "\n",
+                    encoding="utf-8",
+                )
+                sinks = {s.symbol: s for s in analyze_native_sinks(repo_dir, subdir="interfaces/native")}
+                self.assertIn("CreateChannelBad", sinks)
+                self.assertTrue(any("unchecked_alloc_deref:g_ch" in sig for sig in sinks["CreateChannelBad"].risk_signals))
+                self.assertNotIn("CreateChannelGood", sinks)
+                self.assertIn("DestroyBad", sinks)
+                self.assertTrue(any("smart_ptr_manual_delete:g_ch" in sig for sig in sinks["DestroyBad"].risk_signals))
             finally:
                 db.close()
 

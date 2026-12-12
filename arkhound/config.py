@@ -13,8 +13,11 @@ from typing import Any
 class RepoTarget:
     name: str
     rel_path: str
-    archetype: str  # SA_IPC | DSOFTBUS_NET | MEDIA_PARSER
+    archetype: str  # SA_IPC | DSOFTBUS_NET | MEDIA_PARSER | ENGINE_SUBDIR
     git_repo_path: str | None = None
+    subdir: str | None = None
+    l1_path_prefix: str = ""
+    baseline_ref: str | None = None
 
 
 @dataclass(slots=True)
@@ -137,6 +140,12 @@ class AppConfig:
                 return Path(repo.git_repo_path)
         return self.resolve_repo_path(repo_name)
 
+    def resolve_baseline_ref(self, repo_name: str) -> str:
+        for repo in self.repos:
+            if repo.name == repo_name and repo.baseline_ref:
+                return repo.baseline_ref
+        return self.release_tag
+
 
 def _parse_tier(raw: dict[str, Any] | None, fallback: ModelTierConfig) -> ModelTierConfig:
     if not raw:
@@ -207,6 +216,9 @@ def load_config(path: str | Path | None = None) -> AppConfig:
                 rel_path=str(r.get("rel_path", r["name"])),
                 archetype=str(r.get("archetype", "SA_IPC")),
                 git_repo_path=str(r["git_repo_path"]) if r.get("git_repo_path") else None,
+                subdir=str(r["subdir"]) if r.get("subdir") else None,
+                l1_path_prefix=str(r.get("l1_path_prefix", "")),
+                baseline_ref=str(r["baseline_ref"]) if r.get("baseline_ref") else None,
             )
             for r in data["repos"]
         ]

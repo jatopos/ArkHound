@@ -12,7 +12,12 @@ SKILLS_DIR = Path(__file__).resolve().parent.parent.parent / "infra" / "skills"
 
 
 def _load_skill_text(archetype: str) -> str:
-    card_name = "sa_ipc_audit.md" if archetype == "SA_IPC" else "dsoftbus_media_audit.md"
+    if archetype == "SA_IPC":
+        card_name = "sa_ipc_audit.md"
+    elif archetype in {"NATIVE_SINK", "ENGINE_SUBDIR"}:
+        card_name = "native_memory_audit.md"
+    else:
+        card_name = "dsoftbus_media_audit.md"
     path = SKILLS_DIR / card_name
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
@@ -44,14 +49,35 @@ def build_module_prefix(repo: str, module_group: str, archetype: str, sibling_no
 
 def build_triage_task(node: SurfaceNode, source_slice: str) -> str:
     """Tier-1 fast triage prompt: rapid reachability & risk screening with explicit uncertainty score."""
+    if node.archetype in {"NATIVE_SINK", "ENGINE_SUBDIR"}:
+        focus_instr = (
+            "1. Inspect this C/C++ native SDK / library / engine function for concrete code-level defects:\n"
+            "   unchecked `new (std::nothrow)` or `malloc`/`calloc`/`realloc` null pointer dereference (CWE-476),\n"
+            "   manual `delete` on `sptr`/`shared_ptr`/`unique_ptr` (CWE-415), dangling temporary `.c_str()` or UAF (CWE-416),\n"
+            "   unchecked `map[k]->` dereference, buffer/OOB read or write (CWE-787/CWE-125), integer overflow (CWE-190),\n"
+            "   or resource/FD leaks (CWE-775/CWE-401).\n"
+            "2. Do NOT dismiss a concrete unguarded memory/null-deref/lifecycle bug solely because this is a native library\n"
+            "   function rather than an IPC Stub; verify whether the defect is genuinely unguarded in the source.\n"
+            "3. Call `read_lines` or `search_code` sparingly (at most 2-3 hops) only if needed to check immediate callees/declarations.\n"
+            "4. If all flagged sinks are properly guarded (null check, bounds check, safe ownership), return `CLEAN`."
+        )
+    else:
+        focus_instr = (
+            "1. Inspect whether untrusted external inputs reach a missing/asymmetric permission check,\n"
+            "   unsafe deserialization, integer overflow, memory corruption, or path/FD weakness.\n"
+            "2. Call `read_lines` or `search_code` sparingly (at most 2-3 hops) only if needed to check immediate callees.\n"
+            "3. If the handler is clearly safe or strictly internal/self-triggering, return `CLEAN` immediately.\n"
+            "4. If suspicious or cross-function invariants cannot be confirmed in 1-2 hops, set `needs_escalation: true`."
+        )
     return f"""## Task: Tier-1 Fast Security Triage
 Target Entry Point:
 - node_id: `{node.node_id}`
+- archetype: `{node.archetype}`
 - file: `{node.file_path}` (lines {node.start_line}-{node.end_line})
 - symbol: `{node.symbol}` (ipc_code={node.ipc_code})
 - SELinux callers: `{json.dumps(node.selinux_callers)}`
 - Static signals: pre_auth_reads={node.pre_auth_reads}, privilege_delta={node.privilege_delta}
-- Static auth summary: `{json.dumps(node.auth_summary, ensure_ascii=False)}`
+- Static auth/risk summary: `{json.dumps(node.auth_summary, ensure_ascii=False)}`
 
 ### Entry Function Source
 ```cpp
@@ -59,11 +85,7 @@ Target Entry Point:
 ```
 
 ### Instructions
-1. Inspect whether untrusted external inputs reach a missing/asymmetric permission check,
-   unsafe deserialization, integer overflow, memory corruption, or path/FD weakness.
-2. Call `read_lines` or `search_code` sparingly (at most 2-3 hops) only if needed to check immediate callees.
-3. If the handler is clearly safe or strictly internal/self-triggering, return `CLEAN` immediately.
-4. If suspicious or cross-function invariants cannot be confirmed in 1-2 hops, set `needs_escalation: true`.
+{focus_instr}
 
 Return ONLY one ```json``` block:
 ```json
@@ -100,9 +122,25 @@ def build_deep_audit_task(
     prior_evidence: list[dict[str, Any]],
 ) -> str:
     """Tier-2 deep interprocedural source audit prompt."""
+    if node.archetype in {"NATIVE_SINK", "ENGINE_SUBDIR"}:
+        deep_instr = (
+            "1. Trace pointer allocations, null checks, object ownership (`sptr`/raw `new`/`delete`), buffer sizes, and container accesses across callees and headers.\n"
+            "2. Confirm whether the defect (e.g. dereferencing a `new (std::nothrow)` / `malloc` pointer without a null check, double-free on smart pointer, dangling `.c_str()`, OOB access) truly lacks a guard.\n"
+            "3. For each real defect, pinpoint the **exact single trigger line** (e.g. the exact dereference / delete / copy line) on the baseline source tree and write a precise boolean `root_predicate` for git bisect.\n"
+            "4. Exclude only defects that are genuinely prevented by an existing guard or unreachable dead code."
+        )
+    else:
+        deep_instr = (
+            "1. Trace the complete dataflow and control flow across callees, helper classes, and header definitions.\n"
+            "2. Verify exact permission checks (`VerifyCallingPermission`, `CheckSystemApp`, `GetCallingUid/TokenID`),\n"
+            "   bounds validation, integer arithmetic, lifetime/locking, and caller reachability.\n"
+            "3. For each real vulnerability found, pinpoint the **exact single trigger line** on the baseline source tree\n"
+            "   and write a precise `root_predicate` suitable for historical git bisecting, plus a minimal defensive fix.\n"
+            "4. Exclude self-triggering or dead-code issues with no external untrusted attack path."
+        )
     return f"""## Task: Tier-2 Deep Interprocedural Source Audit
 Target Entry Point: `{node.node_id}` (`{node.file_path}:{node.start_line}-{node.end_line}`)
-Symbol: `{node.symbol}` | SELinux callers: `{json.dumps(node.selinux_callers)}`
+Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{json.dumps(node.selinux_callers)}`
 
 ### Entry Source
 ```cpp
@@ -115,12 +153,7 @@ Symbol: `{node.symbol}` | SELinux callers: `{json.dumps(node.selinux_callers)}`
 ```
 
 ### Instructions
-1. Trace the complete dataflow and control flow across callees, helper classes, and header definitions.
-2. Verify exact permission checks (`VerifyCallingPermission`, `CheckSystemApp`, `GetCallingUid/TokenID`),
-   bounds validation, integer arithmetic, lifetime/locking, and caller reachability.
-3. For each real vulnerability found, pinpoint the **exact single trigger line** on the baseline source tree
-   and write a precise `root_predicate` suitable for historical git bisecting, plus a minimal defensive fix.
-4. Exclude self-triggering or dead-code issues with no external untrusted attack path.
+{deep_instr}
 
 Return ONLY one ```json``` block with the exact schema:
 ```json
@@ -154,13 +187,25 @@ Return ONLY one ```json``` block with the exact schema:
 def build_falsifier_task(finding: FindingRecord, node: SurfaceNode | None) -> str:
     """Tier-3 cold-start adversarial falsification prompt (zero upstream dialogue bias)."""
     selinux_info = json.dumps(node.selinux_callers) if node else "[]"
+    archetype = node.archetype if node else "SA_IPC"
+    if archetype in {"NATIVE_SINK", "ENGINE_SUBDIR"}:
+        step2 = (
+            "2. Check callers and surrounding code to confirm the function is reachable live code (not dead code/tests)\n"
+            "   and that the exact memory/null-deref/lifecycle defect is NOT prevented by a guard (note: native SDK/library\n"
+            "   and engine functions are valid audit targets even when not an SA IPC stub)."
+        )
+    else:
+        step2 = (
+            "2. Search callers and upstream entry points to check whether an untrusted external caller can\n"
+            "   actually reach this line with attacker-controlled input (reject self-triggering / internal-only paths)."
+        )
     return f"""## Task: Cold-Start Independent Adversarial Falsification (Disprove First)
 You have NO prior conversation context. Your primary job is to **disprove** the candidate finding
-below and eliminate false positives, self-triggering issues, or Trap answers.
+below and eliminate false positives, nonexistent flaws, or Trap answers.
 
 ### Candidate Under Review
 - finding_id: `{finding.finding_id}`
-- repo: `{finding.repo}`
+- repo: `{finding.repo}` (archetype: `{archetype}`)
 - target location: `{finding.file_path}:{finding.trigger_line}`
 - title: `{finding.title}`
 - claimed root cause: `{finding.root_cause}`
@@ -168,14 +213,13 @@ below and eliminate false positives, self-triggering issues, or Trap answers.
 - SELinux callers on entry SA: `{selinux_info}`
 
 ### Mandatory Verification Steps (use tools to inspect raw files directly)
-1. Confirm `{finding.file_path}:{finding.trigger_line}` exists and matches the claimed code.
-2. Search callers and upstream entry points to check whether an untrusted external caller can
-   actually reach this line with attacker-controlled input (reject self-triggering / internal-only paths).
-3. Check for hidden guards: caller-side permission checks, wrapper validation, safe integer bounds,
+1. Confirm `{finding.file_path}:{finding.trigger_line}` exists and matches the claimed code (refine `verified_trigger_line` if the exact faulty statement is on an adjacent line).
+{step2}
+3. Check for hidden guards: null checks, caller-side permission checks, wrapper validation, safe integer bounds,
    sanitizers, locks, or early returns that invalidate the claim.
 4. Decide strictly among three verdicts:
-   - `KILLED_FP`: Found a concrete guard, unreachable path, or mistaken assumption.
-   - `SURVIVED`: Attempted disproof failed; external reachability and root cause are verified in source.
+   - `KILLED_FP`: Found a concrete guard, unreachable dead code, or mistaken assumption.
+   - `SURVIVED`: Attempted disproof failed; the defect and root cause are verified in baseline source.
    - `NEEDS_CONTEXT`: External component/header outside this repo is required to decide.
 
 Return ONLY one ```json``` block:

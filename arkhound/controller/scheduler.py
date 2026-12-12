@@ -160,6 +160,13 @@ class CyberneticScheduler:
             verdict = str(parsed.get("verdict", "NEEDS_CONTEXT")).upper()
             finding.falsify_verdict = verdict
             finding.falsify_reason = str(parsed.get("reason", ""))
+            if parsed.get("verified_trigger_line") is not None:
+                try:
+                    v_line = int(parsed["verified_trigger_line"])
+                    if v_line > 0 and observer.verify_code_ref(finding.file_path, v_line)[0]:
+                        finding.trigger_line = v_line
+                except (TypeError, ValueError):
+                    pass
             if parsed.get("refined_root_predicate"):
                 finding.root_predicate = str(parsed["refined_root_predicate"])
             if parsed.get("verified_cwe_id"):
@@ -172,10 +179,11 @@ class CyberneticScheduler:
                 finding.confidence = float(parsed["confidence"])
 
             if verdict == "SURVIVED":
+                baseline_ref = self.cfg.resolve_baseline_ref(node.repo)
                 # Optional Stage 4a: Forward upstream dedup (avoid submitting already-fixed Ndays as 0day)
                 if check_upstream and (git_root / ".git").exists():
                     up_res = await git_engine.check_upstream_patched(
-                        release_tag=self.cfg.release_tag,
+                        release_tag=baseline_ref,
                         upstream_ref=self.cfg.upstream_ref,
                         file_path=finding.file_path,
                         trigger_line=finding.trigger_line,
@@ -190,7 +198,7 @@ class CyberneticScheduler:
                 # Optional Stage 4b: Backward O(log k) SemBisect-Blame for L2 introducing commit
                 if run_bisect and (git_root / ".git").exists():
                     bisect_res = await git_engine.semantic_bisect(
-                        ref=self.cfg.release_tag,
+                        ref=baseline_ref,
                         file_path=finding.file_path,
                         trigger_line=finding.trigger_line,
                         predicate=finding.root_predicate or finding.root_cause,

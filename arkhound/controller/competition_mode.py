@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 def _format_l1_path(target: RepoTarget, rel_file: str, line_no: int) -> str:
     cleaned_file = rel_file.replace("\\", "/").lstrip("/")
-    prefix = target.rel_path.replace("\\", "/").strip("/")
+    prefix = target.l1_path_prefix.replace("\\", "/").strip("/")
     if prefix and not cleaned_file.startswith(prefix + "/") and cleaned_file != prefix:
         full_rel = f"{prefix}/{cleaned_file}"
     else:
