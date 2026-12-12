@@ -260,6 +260,33 @@ static void DestroyBad()
                 self.assertTrue(idl_rpcs["UpdatePolicy"].privilege_delta)
                 self.assertFalse(idl_rpcs["SetMode"].privilege_delta)
                 self.assertGreater(idl_rpcs["UpdatePolicy"].priority_score, idl_rpcs["SetMode"].priority_score)
+
+                # Lock-Delta detects unlocked member mutation when sibling method locks the same member,
+                # while ignoring `std::atomic` members.
+                (repo_dir / "services" / "stream_mgr.h").write_text(
+                    "class StreamMgr {\n    int32_t streamCnt_ = 0;\n    std::atomic<int32_t> atomicCnt_{0};\n};\n",
+                    encoding="utf-8",
+                )
+                (repo_dir / "services" / "stream_mgr.cpp").write_text(
+                    "void StreamMgr::SetDecStreamCnt()\n{\n"
+                    "    std::lock_guard<std::mutex> lock(lifeMutex_);\n"
+                    "    streamCnt_--;\n"
+                    "    atomicCnt_--;\n"
+                    "}\n"
+                    "void StreamMgr::SetIncStreamCnt()\n{\n"
+                    "    streamCnt_++;\n"
+                    "}\n"
+                    "void StreamMgr::SetIncAtomicCnt()\n{\n"
+                    "    atomicCnt_++;\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                lock_sinks = {s.symbol: s for s in analyze_native_sinks(repo_dir, subdir="services")}
+                self.assertIn("StreamMgr::SetIncStreamCnt", lock_sinks)
+                self.assertTrue(
+                    any("asymmetric_lock_mutation:streamCnt_@lifeMutex_" in sig for sig in lock_sinks["StreamMgr::SetIncStreamCnt"].risk_signals)
+                )
+                self.assertNotIn("StreamMgr::SetIncAtomicCnt", lock_sinks)
             finally:
                 db.close()
 

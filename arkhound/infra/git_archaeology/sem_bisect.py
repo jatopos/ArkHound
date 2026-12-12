@@ -343,30 +343,28 @@ class SemBisectEngine:
                     continue
                 seen.add(sha)
                 hist_path = rename_map[sha].file_path if sha in rename_map else file_path
-                if self._is_formatting_only_commit(sha, hist_path):
+                if len(records) < 16 and self._is_formatting_only_commit(sha, hist_path):
                     continue
                 records.append(CommitRecord(sha=sha, subject=subject, author_date=date_str, file_path=hist_path))
 
         if not records and rename_map:
-            for rec in rename_map.values():
+            for rec in list(rename_map.values())[:25]:
                 if rec.sha in seen:
                     continue
                 seen.add(rec.sha)
-                if self._is_formatting_only_commit(rec.sha, rec.file_path):
+                if len(records) < 12 and self._is_formatting_only_commit(rec.sha, rec.file_path):
                     continue
                 records.append(rec)
 
-        # Precompute topological commit order for strict oldest-to-newest monotonicity
-        topo_proc = self._run_git(["rev-list", "--reverse", "--topo-order", ref], check=False)
-        order_idx = (
-            {sha: idx for idx, sha in enumerate(topo_proc.stdout.splitlines())}
-            if (topo_proc.returncode == 0 and topo_proc.stdout.strip())
-            else {}
-        )
-
-        # Only supplement with cross-file symbol ancestry when file history is tiny (<= 1 commit),
-        # scoped to the local module directory with a hard timeout so large repos stay fast.
+        # `git log -L` / `git log --follow` already emit newest-to-oldest order.
+        # Only pay for full `rev-list --topo-order` when merging cross-file symbol ancestry.
         if symbol_hint and len(records) <= 1:
+            topo_proc = self._run_git(["rev-list", "--reverse", "--topo-order", ref], check=False, timeout_s=15.0)
+            order_idx = (
+                {sha: idx for idx, sha in enumerate(topo_proc.stdout.splitlines())}
+                if (topo_proc.returncode == 0 and topo_proc.stdout.strip())
+                else {}
+            )
             earliest_idx = min((order_idx.get(r.sha, 10**9) for r in records), default=10**9)
             sym_records = self._extract_cross_file_symbol_history(
                 ref, symbol_hint, file_path=file_path, max_commits=min(max_commits, 20)
@@ -375,24 +373,23 @@ class SemBisectEngine:
                 if rec.sha not in seen and order_idx.get(rec.sha, 10**9) < earliest_idx:
                     seen.add(rec.sha)
                     records.append(rec)
+            if order_idx:
+                records.sort(key=lambda r: order_idx.get(r.sha, 10**9))
+            else:
+                records.sort(key=lambda r: r.author_date)
+            return records
 
-        if order_idx:
-            records.sort(key=lambda r: order_idx.get(r.sha, 10**9))
-        else:
-            records.sort(key=lambda r: r.author_date)
+        records.reverse()
         return records
 
     def _is_formatting_only_commit(self, sha: str, file_path: str) -> bool:
-        """Filter commits whose diff disappears under `-w` (whitespace/comment reformat only)."""
+        """Filter commits whose diff disappears under `-w` (single-subprocess root-safe check)."""
         proc = self._run_git(
-            ["diff-tree", "-p", "-M", "-w", "--ignore-blank-lines", sha, "--", file_path],
+            ["diff-tree", "--root", "-p", "-M", "-w", "--ignore-blank-lines", sha, "--", file_path],
             check=False,
+            timeout_s=8.0,
         )
         if proc.returncode != 0:
-            return False
-        # Do not drop root/initial commits (diff-tree without --root prints empty for root commit)
-        parent_check = self._run_git(["rev-list", "--parents", "-n", "1", sha], check=False)
-        if parent_check.returncode == 0 and len(parent_check.stdout.strip().split()) == 1:
             return False
 
         changed_code_lines = [

@@ -51,15 +51,16 @@ def build_triage_task(node: SurfaceNode, source_slice: str) -> str:
     """Tier-1 fast triage prompt: rapid reachability & risk screening with explicit uncertainty score."""
     if node.archetype in {"NATIVE_SINK", "ENGINE_SUBDIR"}:
         focus_instr = (
-            "1. Inspect this C/C++ native SDK / library / engine function for concrete code-level defects:\n"
+            "1. Inspect this C/C++ native SDK / service / engine function for concrete code-level defects:\n"
+            "   asymmetric locking / concurrent data race on shared non-atomic members (CWE-362 / CWE-667),\n"
             "   unchecked `new (std::nothrow)` or `malloc`/`calloc`/`realloc` null pointer dereference (CWE-476),\n"
             "   manual `delete` on `sptr`/`shared_ptr`/`unique_ptr` (CWE-415), dangling temporary `.c_str()` or UAF (CWE-416),\n"
             "   unchecked `map[k]->` dereference, buffer/OOB read or write (CWE-787/CWE-125), integer overflow (CWE-190),\n"
             "   or resource/FD leaks (CWE-775/CWE-401).\n"
-            "2. Do NOT dismiss a concrete unguarded memory/null-deref/lifecycle bug solely because this is a native library\n"
-            "   function rather than an IPC Stub; verify whether the defect is genuinely unguarded in the source.\n"
-            "3. Call `read_lines` or `search_code` sparingly (at most 2-3 hops) only if needed to check immediate callees/declarations.\n"
-            "4. If all flagged sinks are properly guarded (null check, bounds check, safe ownership), return `CLEAN`."
+            "2. For `asymmetric_lock_mutation` signals, check the member declaration in the header (is it `std::atomic`?)\n"
+            "   and check sibling methods + callers (do callers hold the mutex externally, or is this a real lock omission?).\n"
+            "3. Call `read_lines`, `find_callers`, or `search_code` sparingly (at most 2-3 hops) to verify invariants.\n"
+            "4. If all flagged sinks are properly guarded (mutex held by all callers, `std::atomic`, null/bounds check), return `CLEAN`."
         )
     else:
         focus_instr = (

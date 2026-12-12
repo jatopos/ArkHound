@@ -20,3 +20,7 @@ layers (`frameworks/`), utilities (`utils/`), and runtime/VM engines (`ecmascrip
    - Unchecked `sizeof(T) * count` or `width * height` before `malloc`/`new[]`, or division by an unvalidated variable.
 6. **Resource / File Descriptor Leak (`CWE-775` / `CWE-401`)**:
    - Early error returns after `malloc`/`new`/`open`/`socketpair` without freeing or closing the acquired resource.
+7. **Asymmetric Locking / Data Race / TOCTOU (`CWE-362` / `CWE-667`)**:
+   - A shared non-atomic member variable (`foo_`, counter, container, or pointer) is mutated under a `std::mutex` (`std::lock_guard`/`std::unique_lock`) in sibling methods (e.g., `SetDec*`/`Remove*`/`Release*`), while another concurrent method (e.g., `SetInc*`/`Add*`/`Get*`) mutates or reads it **without holding the mutex** (verify callers do not always hold the same mutex and the member is not `std::atomic`).
+   - Pinpoint the exact unlocked mutation line as `trigger_line`.
+

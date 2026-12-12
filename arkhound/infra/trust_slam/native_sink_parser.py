@@ -66,6 +66,51 @@ MAP_BRACKET_DEREF_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\[[^\]\n]+\]\s*->")
 FD_OPEN_RE = re.compile(r"\b(socketpair|socket|open|openat|dup|dup2|CreateFd)\s*\(")
 DIV_VAR_RE = re.compile(r"(?<!/)/\s*([A-Za-z_]\w*)\b(?!/)")
 
+# Lock-Delta concurrency symmetry patterns
+LOCK_ACQUIRE_RE = re.compile(
+    r"(?:\b(?:std::)?(?:lock_guard|unique_lock|shared_lock|scoped_lock)\s*<[^>]+>\s+\w+\s*\(\s*([A-Za-z_]\w*)"
+    r"|\b([A-Za-z_]\w*)\.(?:lock|lock_shared)\s*\(\s*\)"
+    r"|\bpthread_mutex_lock\s*\(\s*&?([A-Za-z_]\w*))"
+)
+MEMBER_MUTATE_RE = re.compile(
+    r"(?:\b([A-Za-z_]\w*_)\s*(?:\+\+|--|\+=|-=|\*=|/=|=(?!=))"
+    r"|(?:\+\+|--)\s*([A-Za-z_]\w*_)\b"
+    r"|\b([A-Za-z_]\w*_)\s*(?:\.|->)\s*(?:push_back|emplace_back|emplace|insert|erase|clear|pop_back|resize|reset|swap)\s*\("
+    r"|\b([A-Za-z_]\w*_)\s*\[[^\]\n]+\]\s*=(?!=))"
+)
+ATOMIC_DECL_RE = re.compile(r"\b(?:std::)?atomic(?:<[^>]+>|_\w+)\s+([A-Za-z_]\w*_)\b")
+ATOMIC_OP_RE = re.compile(r"\b([A-Za-z_]\w*_)\.(?:fetch_add|fetch_sub|store|exchange|compare_exchange)\s*\(")
+CTOR_DTOR_NAME_RE = re.compile(r"(?:^~|::\s*~)")
+
+
+def _collect_atomic_vars(repo_root: Path, src_file: Path) -> set[str]:
+    """Check matching header (if present) and source file for `std::atomic` member declarations."""
+    atomics = set(ATOMIC_DECL_RE.findall(src_file.read_text(encoding="utf-8", errors="replace")))
+    stem = src_file.stem
+    for cand_dir in (src_file.parent.parent / "include", src_file.parent):
+        hdr = cand_dir / f"{stem}.h"
+        if hdr.is_file():
+            atomics.update(ATOMIC_DECL_RE.findall(hdr.read_text(encoding="utf-8", errors="replace")))
+    return atomics
+
+
+def _extract_mutated_members(body: str) -> set[str]:
+    mutated: set[str] = set()
+    for m in MEMBER_MUTATE_RE.finditer(body):
+        var = next((g for g in m.groups() if g), None)
+        if var and not var.endswith("Mutex_") and "mutex" not in var.lower() and "lock" not in var.lower():
+            mutated.add(var)
+    return mutated
+
+
+def _extract_held_locks(body: str) -> list[str]:
+    locks: list[str] = []
+    for m in LOCK_ACQUIRE_RE.finditer(body):
+        lk = next((g for g in m.groups() if g), None)
+        if lk and lk not in locks:
+            locks.append(lk)
+    return locks
+
 
 def _has_null_guard_between(segment: str, var: str) -> bool:
     esc = re.escape(var)
@@ -113,15 +158,20 @@ def analyze_native_sinks(
         text = src_file.read_text(encoding="utf-8", errors="replace")
         rel_path = src_file.relative_to(repo_root).as_posix()
         smart_ptr_vars = set(SMART_PTR_VAR_RE.findall(text))
+        atomic_vars = _collect_atomic_vars(repo_root, src_file)
+        atomic_vars.update(ATOMIC_OP_RE.findall(text))
+
+        # Pass 1: Extract all functions in this file & learn Lock-Protected Member Invariants (Lock-Delta)
+        parsed_funcs: list[tuple[str, int, int, str, list[str], set[str]]] = []
+        var_to_locks: dict[str, set[str]] = {}
+        var_locked_count: dict[str, int] = {}
+        var_unlocked_count: dict[str, int] = {}
 
         for m in FUNC_DEF_RE.finditer(text):
             symbol = m.group(1)
             short_name = symbol.split("::")[-1]
             if short_name in CPP_KEYWORDS:
                 continue
-            if (rel_path, symbol) in excluded:
-                continue
-
             open_brace = m.end() - 1
             close_brace = _find_matching_brace(text, open_brace)
             start_line = _offset_to_line(text, m.start())
@@ -129,9 +179,45 @@ def analyze_native_sinks(
             if end_line - start_line < 3:
                 continue
             body = text[open_brace : close_brace + 1]
+            held_locks = _extract_held_locks(body)
+            mutated = _extract_mutated_members(body) - atomic_vars
+            parsed_funcs.append((symbol, start_line, end_line, body, held_locks, mutated))
+
+            # Skip constructors/destructors when building lock symmetry statistics
+            cls_name = symbol.split("::")[-2] if "::" in symbol else ""
+            is_ctor_dtor = bool(CTOR_DTOR_NAME_RE.search(symbol)) or (cls_name and short_name == cls_name)
+            if not is_ctor_dtor:
+                for var in mutated:
+                    if held_locks:
+                        var_to_locks.setdefault(var, set()).update(held_locks)
+                        var_locked_count[var] = var_locked_count.get(var, 0) + 1
+                    else:
+                        var_unlocked_count[var] = var_unlocked_count.get(var, 0) + 1
+
+        # Pass 2: Score concrete static memory/pointer/lifecycle AND Lock-Delta concurrency signals
+        for symbol, start_line, end_line, body, held_locks, mutated in parsed_funcs:
+            if (rel_path, symbol) in excluded:
+                continue
+            short_name = symbol.split("::")[-1]
+            cls_name = symbol.split("::")[-2] if "::" in symbol else ""
+            is_ctor_dtor = bool(CTOR_DTOR_NAME_RE.search(symbol)) or (cls_name and short_name == cls_name)
 
             signals: list[str] = []
             bonus = 20.0
+
+            # Lock-Delta: non-atomic member mutated WITHOUT lock when sibling method(s) hold a mutex to mutate it
+            if not is_ctor_dtor and not held_locks and mutated:
+                asymmetric_hits: list[str] = []
+                for var in sorted(mutated):
+                    if var in var_to_locks and var_locked_count.get(var, 0) >= 1 and var_unlocked_count.get(var, 0) <= 2:
+                        expected_lk = sorted(var_to_locks[var])[0]
+                        asymmetric_hits.append(f"{var}@{expected_lk}")
+                if asymmetric_hits:
+                    signals.append(f"asymmetric_lock_mutation:{','.join(asymmetric_hits[:3])}")
+                    # Strong concurrency bug signal; extra boost for container/pointer/counter race pairs
+                    bonus += 55.0 if any(
+                        tok in short_name.lower() for tok in ("inc", "dec", "add", "remove", "erase", "update", "set", "release", "destroy", "clear")
+                    ) else 45.0
 
             unchecked_vars = _find_unchecked_alloc_deref(body)
             if unchecked_vars:
@@ -177,8 +263,8 @@ def analyze_native_sinks(
                 else:
                     continue
 
-            # Slightly boost public native SDK / interfaces / frameworks entry files
-            if rel_path.startswith(("interfaces/", "frameworks/")):
+            # Slightly boost public native SDK / interfaces / frameworks / server entry files
+            if rel_path.startswith(("interfaces/", "frameworks/", "services/")):
                 bonus += 5.0
 
             entries.append(
