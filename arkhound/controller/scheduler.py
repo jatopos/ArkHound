@@ -142,7 +142,8 @@ class CyberneticScheduler:
         # Stage 3: Tier-3 Cold-Start Independent Falsifier (zero upstream dialogue history!)
         self.db.update_node_status(node.node_id, "CANDIDATE", assigned_tier=3)
         survived: list[FindingRecord] = []
-        git_engine = SemBisectEngine(repo_root)
+        git_root = self.cfg.resolve_git_repo_path(node.repo)
+        git_engine = SemBisectEngine(git_root)
 
         for finding in candidates:
             falsify_res = await self.runner.run(
@@ -172,7 +173,7 @@ class CyberneticScheduler:
 
             if verdict == "SURVIVED":
                 # Optional Stage 4a: Forward upstream dedup (avoid submitting already-fixed Ndays as 0day)
-                if check_upstream and (repo_root / ".git").exists():
+                if check_upstream and (git_root / ".git").exists():
                     up_res = await git_engine.check_upstream_patched(
                         release_tag=self.cfg.release_tag,
                         upstream_ref=self.cfg.upstream_ref,
@@ -187,7 +188,7 @@ class CyberneticScheduler:
                     finding.upstream_status = up_res.status
 
                 # Optional Stage 4b: Backward O(log k) SemBisect-Blame for L2 introducing commit
-                if run_bisect and (repo_root / ".git").exists():
+                if run_bisect and (git_root / ".git").exists():
                     bisect_res = await git_engine.semantic_bisect(
                         ref=self.cfg.release_tag,
                         file_path=finding.file_path,

@@ -1,81 +1,447 @@
-"""Competition platform API client with trackId state machine and anti-Trap / 10-attempt guardrails.
+"""Official OpenHarmony CTF platform API adapter for ArkHound.
 
-Enforces OpenHarmony CTF platform rules deterministically outside the LLM:
-- Level 1 format: strict `relative/path.cpp:positive_int` (no trackId).
-- Level 2 format: strict 40-char lowercase/uppercase hex git commit SHA (requires L1 trackId).
-- Level 3 format: strict `CWE-<integer>` (requires same trackId).
-- Hard attempt cap (`safe_attempt_cap` <= 10) and cooldown/ban checks before every request.
-- Mandatory independent falsifier survival gate to prevent blind guessing or Trap bans.
+Aligned directly with `openharmonyctf-platformskill`:
+- Cookie-jar player session auth (`~/.cache/harmony_ctf_platform/agent.cookies`, MozillaCookieJar)
+- Automatic `GET /api/config` X25519 + SHA-256 + AES-GCM encryption for `password` & `flag` fields
+- Never solves or bypasses CAPTCHA / PoW challenges (halts and asks user to authenticate via browser)
+- Deterministic preflight checks before every submission:
+  * Falsifier `SURVIVED` survival gate + safe attempt cap (<= 10)
+  * Strict format validation: L1 (`rel/path:line`), L2 (`40-hex SHA`), L3 (`CWE-<int>`)
+  * Live challenge state check: `cooldown.cooldownUntil`, `challengeLock.isLocked`,
+    `bannedTrackId`/`bannedLevel`, and per-track `Solved`/`Banned`/`Locked` status
+  * Strict `trackId` binding (omitted on L1, mandatory on L2/L3) + `/status/{submitId}` polling
+  * Zero-day ticket gate (`canSubmitZeroDay`) and sensitive-field redaction in all logs/outputs
 """
 
 from __future__ import annotations
 
+import base64
+import datetime as dt
+import json
 import re
+import secrets
+import stat
+import time
+from http.cookiejar import MozillaCookieJar
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 from arkhound.config import AppConfig
 from arkhound.controller.state_db import StateDB
 
-L1_RE = re.compile(r"^[^:\s]+:\d+$")
+L1_RE = re.compile(r"^[^:\s]+:(\d+)(?:-(\d+))?$")
 SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 CWE_RE = re.compile(r"^CWE-[1-9]\d*$")
 
+SENSITIVE_EXACT_KEYS: frozenset[str] = frozenset(
+    {
+        "answer",
+        "banonanswers",
+        "bantriggeranswer",
+        "flag",
+        "flags",
+        "flagvalue",
+        "lockonanswers",
+        "rawanswer",
+        "triggeranswer",
+    }
+)
+SENSITIVE_KEY_PARTS: tuple[str, ...] = (
+    "cookie",
+    "invitecode",
+    "password",
+    "privatekey",
+    "secret",
+    "teamtoken",
+    "token",
+)
+
 
 class SubmissionGuardError(RuntimeError):
-    """Raised when a submission fails format validation, attempt cap, or falsifier gates."""
+    """Raised when a submission fails validation, cooldown/ban/lock, attempt cap, or falsifier gates."""
+
+
+class CaptchaRequiredError(SubmissionGuardError):
+    """Raised when the platform requires interactive CAPTCHA / PoW authentication by the user."""
+
+
+def redact_sensitive(data: Any) -> Any:
+    """Recursively redact sensitive answer, trap, cookie, password, and token fields."""
+    if isinstance(data, dict):
+        redacted: dict[str, Any] = {}
+        for key, value in data.items():
+            normalized = key.replace("_", "").replace("-", "").lower()
+            if normalized in SENSITIVE_EXACT_KEYS or any(part in normalized for part in SENSITIVE_KEY_PARTS):
+                redacted[key] = "<redacted>"
+            else:
+                redacted[key] = redact_sensitive(value)
+        return redacted
+    if isinstance(data, list):
+        return [redact_sensitive(item) for item in data]
+    return data
+
+
+def encrypt_api_data(plain_text: str, public_key: str | None) -> str:
+    """Encrypt `password` / `flag` payloads using platform X25519 + SHA-256 + AES-GCM when `apiPublicKey` is set."""
+    if not public_key:
+        return plain_text
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import x25519
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError as exc:
+        raise SubmissionGuardError(
+            "Server enables apiPublicKey encryption, but package 'cryptography' is missing (`pip install cryptography`)."
+        ) from exc
+
+    recipient = x25519.X25519PublicKey.from_public_bytes(base64.b64decode(public_key))
+    ephemeral = x25519.X25519PrivateKey.generate()
+    shared = ephemeral.exchange(recipient)
+    digest = hashes.Hash(hashes.SHA256())
+    digest.update(shared)
+    key = digest.finalize()
+    nonce = secrets.token_bytes(12)
+    ciphertext = AESGCM(key).encrypt(nonce, plain_text.encode("utf-8"), None)
+    ephemeral_public = ephemeral.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    return base64.b64encode(ephemeral_public + nonce + ciphertext).decode("ascii")
+
+
+def _parse_timestamp_is_future(raw: Any) -> bool:
+    """Return True if an ISO-8601 string or Unix epoch timestamp lies in the future."""
+    if raw is None or raw == "":
+        return False
+    now = time.time()
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        # Handle millisecond epochs gracefully
+        if val > 1e12:
+            val /= 1000.0
+        return val > now
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return False
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = dt.datetime.fromisoformat(text)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            return parsed.timestamp() > now
+        except ValueError:
+            return False
+    return False
+
+
+def compact_games(payload: Any) -> dict[str, Any]:
+    games = payload.get("data", payload) if isinstance(payload, dict) else payload
+    if not isinstance(games, list):
+        return {"raw": redact_sensitive(payload)}
+    rows = []
+    now = time.time()
+    for game in games:
+        start = game.get("start")
+        end = game.get("end")
+        state = "unknown"
+        if isinstance(start, str) or isinstance(end, str):
+            state = "listed"
+        elif isinstance(start, (int, float)) and isinstance(end, (int, float)):
+            s_val = start / 1000.0 if start > 1e12 else start
+            e_val = end / 1000.0 if end > 1e12 else end
+            state = "pending" if now < s_val else ("ended" if now > e_val else "running")
+        rows.append(
+            {
+                "id": game.get("id"),
+                "title": game.get("title"),
+                "summary": game.get("summary"),
+                "state": state,
+                "start": start,
+                "end": end,
+                "limit": game.get("limit"),
+            }
+        )
+    return {"games": rows, "total": payload.get("total") if isinstance(payload, dict) else len(rows)}
+
+
+def compact_details(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"raw": redact_sensitive(payload)}
+    challenges = []
+    raw_ch = payload.get("challenges")
+    if isinstance(raw_ch, dict):
+        for category, items in raw_ch.items():
+            for item in items or []:
+                challenges.append(
+                    {
+                        "id": item.get("id"),
+                        "title": item.get("title"),
+                        "category": category,
+                        "score": item.get("score"),
+                        "solved": item.get("solved"),
+                        "repository": item.get("repository"),
+                    }
+                )
+    elif isinstance(raw_ch, list):
+        for item in raw_ch:
+            challenges.append(
+                {
+                    "id": item.get("id"),
+                    "title": item.get("title"),
+                    "category": item.get("category"),
+                    "score": item.get("score"),
+                    "solved": item.get("solved"),
+                    "repository": item.get("repository"),
+                }
+            )
+    return {
+        "rank": payload.get("rank"),
+        "challengeCount": payload.get("challengeCount"),
+        "zeroDayNdayScoreRequirement": payload.get("zeroDayNdayScoreRequirement"),
+        "ndayScore": payload.get("ndayScore"),
+        "canSubmitZeroDay": payload.get("canSubmitZeroDay"),
+        "cooldownMinutes": payload.get("cooldownMinutes"),
+        "challenges": challenges,
+    }
+
+
+def compact_challenge(payload: Any) -> dict[str, Any]:
+    """Return safe challenge-state summary stripping raw answer/trap fields."""
+    if not isinstance(payload, dict):
+        return {"raw": redact_sensitive(payload)}
+
+    def _compact_level(lv: Any) -> dict[str, Any]:
+        if not isinstance(lv, dict):
+            return {"rawType": type(lv).__name__}
+        return {
+            "level": lv.get("level"),
+            "title": lv.get("title"),
+            "status": lv.get("status"),
+            "attemptsUsed": lv.get("attemptsUsed"),
+            "solvedAt": lv.get("solvedAt"),
+            "unlocksAt": lv.get("unlocksAt"),
+        }
+
+    tracks = [
+        {
+            "trackId": t.get("trackId"),
+            "title": t.get("title"),
+            "levels": [_compact_level(lv) for lv in (t.get("levels") or [])],
+        }
+        for t in (payload.get("tracks") or [])
+        if isinstance(t, dict)
+    ]
+
+    visible_flags = [
+        {
+            "level": fl.get("level"),
+            "trackId": fl.get("trackId"),
+            "answerType": fl.get("answerType"),
+            "isSolved": fl.get("isSolved"),
+        }
+        for fl in (payload.get("flags") or [])
+        if isinstance(fl, dict)
+    ]
+
+    lock = payload.get("challengeLock")
+    if isinstance(lock, dict):
+        lock = {
+            "isLocked": lock.get("isLocked"),
+            "unlocksAt": lock.get("unlocksAt"),
+            "reason": lock.get("reason"),
+            "bannedTrackId": lock.get("bannedTrackId"),
+            "bannedLevel": lock.get("bannedLevel"),
+        }
+
+    return {
+        "id": payload.get("id"),
+        "title": payload.get("title"),
+        "repository": payload.get("repository"),
+        "score": payload.get("score"),
+        "attempts": payload.get("attempts"),
+        "currentLevel": payload.get("currentLevel"),
+        "activeTrackId": payload.get("activeTrackId"),
+        "cooldown": payload.get("cooldown"),
+        "challengeLock": lock,
+        "tracks": tracks,
+        "visibleFlags": visible_flags,
+    }
 
 
 class CompetitionPlatformClient:
-    """Deterministic submission gateway protecting teams from Trap bans and attempt exhaustion."""
+    """Cookie-authenticated OpenHarmony CTF backend client with deterministic anti-Trap guardrails."""
 
     def __init__(self, cfg: AppConfig, db: StateDB) -> None:
         self.cfg = cfg
         self.db = db
+        self.base_url = cfg.platform.resolve_base_url()
+        self.cookie_jar_path = cfg.platform.resolve_cookie_jar()
+        self.jar = MozillaCookieJar(str(self.cookie_jar_path))
         self._client: Any = None
+        self._config_cache: dict[str, Any] | None = None
+        self._captcha_cache: dict[str, Any] | None = None
 
     def _get_client(self) -> Any:
         if self._client is None:
             try:
                 import httpx
             except ModuleNotFoundError as exc:
-                raise SubmissionGuardError("Live platform submission requires httpx (`pip install httpx`).") from exc
+                raise SubmissionGuardError("Live platform calls require httpx (`pip install httpx`).") from exc
+
+            cookies = httpx.Cookies()
+            if self.cookie_jar_path.is_file():
+                try:
+                    self.jar.load(ignore_discard=True, ignore_expires=True)
+                    # Re-inject host-only cookies explicitly (mirrors official contest_api.py fix)
+                    for c in self.jar:
+                        cookies.set(c.name, c.value, domain=c.domain, path=c.path)
+                except OSError:
+                    pass
+
             self._client = httpx.AsyncClient(
-                base_url=self.cfg.platform.base_url.rstrip("/"),
-                timeout=30.0,
+                headers={"Accept": "application/json"},
+                cookies=cookies,
+                timeout=self.cfg.platform.timeout_s,
+                follow_redirects=True,
             )
         return self._client
+
+    def _save_cookies(self) -> None:
+        if self._client is None:
+            return
+        self.cookie_jar_path.parent.mkdir(parents=True, exist_ok=True)
+        for cookie in self._client.cookies.jar:
+            self.jar.set_cookie(cookie)
+        try:
+            self.jar.save(ignore_discard=True, ignore_expires=True)
+            self.cookie_jar_path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
 
     async def aclose(self) -> None:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
 
-    def _headers(self) -> dict[str, str]:
-        token = self.cfg.platform.resolve_token()
-        if not token:
-            raise SubmissionGuardError(
-                f"Platform token missing. Export environment variable {self.cfg.platform.token_env}."
-            )
-        return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async def _request_json(self, method: str, path: str, **kwargs: Any) -> Any:
+        url = urljoin(self.base_url, path.lstrip("/"))
+        resp = await self._get_client().request(method, url, **kwargs)
+        if resp.headers.get_list("set-cookie"):
+            self._save_cookies()
+        if resp.status_code >= 400:
+            try:
+                body = redact_sensitive(resp.json())
+            except ValueError:
+                body = resp.text[:400]
+            raise SubmissionGuardError(f"HTTP {resp.status_code} on {method} {path}: {json.dumps(body, ensure_ascii=False)}")
+        if not resp.content:
+            return None
+        try:
+            return resp.json()
+        except ValueError:
+            return resp.text
 
+    # ------------------------------------------------------------------
+    # Platform Discovery & Account Endpoints
+    # ------------------------------------------------------------------
+    async def get_config(self) -> dict[str, Any]:
+        if self._config_cache is None:
+            data = await self._request_json("GET", "/api/config")
+            self._config_cache = data if isinstance(data, dict) else {}
+        return self._config_cache
+
+    async def get_captcha(self) -> dict[str, Any]:
+        if self._captcha_cache is None:
+            data = await self._request_json("GET", "/api/captcha")
+            self._captcha_cache = data if isinstance(data, dict) else {}
+        return self._captcha_cache
+
+    async def whoami(self) -> dict[str, Any]:
+        data = await self._request_json("GET", "/api/account/profile")
+        return redact_sensitive(data) if isinstance(data, dict) else {"raw": data}
+
+    async def login(self, username: str, password: str, *, captcha_token: str | None = None) -> dict[str, Any]:
+        """Log in via `/api/account/login`. Refuses to auto-solve CAPTCHA/PoW gates."""
+        cap = await self.get_captcha()
+        cap_type = str(cap.get("type") or "None")
+        if cap_type != "None" and not captcha_token:
+            raise CaptchaRequiredError(
+                f"Platform requires '{cap_type}' human/PoW verification. "
+                "Please sign in via the browser UI or supply an authenticated cookie jar at "
+                f"{self.cookie_jar_path} (or pass a user-obtained --captcha-token)."
+            )
+        pub_key = (await self.get_config()).get("apiPublicKey")
+        payload: dict[str, Any] = {
+            "userName": username,
+            "password": encrypt_api_data(password, pub_key if isinstance(pub_key, str) else None),
+        }
+        if captcha_token:
+            payload["challenge"] = captcha_token
+        await self._request_json("POST", "/api/account/login", json=payload)
+        return {"ok": True, "cookieJar": str(self.cookie_jar_path)}
+
+    async def list_games(self, *, count: int = 50, skip: int = 0) -> dict[str, Any]:
+        data = await self._request_json("GET", "/api/game", params={"count": count, "skip": skip})
+        return compact_games(data)
+
+    async def get_game(self, game_id: int) -> dict[str, Any]:
+        data = await self._request_json("GET", f"/api/game/{game_id}")
+        return redact_sensitive(data) if isinstance(data, dict) else {"raw": data}
+
+    async def list_teams(self) -> Any:
+        data = await self._request_json("GET", "/api/team")
+        return redact_sensitive(data)
+
+    async def check_game(self, game_id: int) -> Any:
+        data = await self._request_json("GET", f"/api/game/{game_id}/check")
+        return redact_sensitive(data)
+
+    async def get_game_details(self, game_id: int) -> dict[str, Any]:
+        data = await self._request_json("GET", f"/api/game/{game_id}/details")
+        return compact_details(data)
+
+    async def get_challenge_status(self, game_id: int, challenge_id: int) -> dict[str, Any]:
+        data = await self._request_json("GET", f"/api/game/{game_id}/challenges/{challenge_id}")
+        return compact_challenge(data)
+
+    async def poll_submission_status(self, game_id: int, challenge_id: int, submit_id: int) -> Any:
+        data = await self._request_json("GET", f"/api/game/{game_id}/challenges/{challenge_id}/status/{submit_id}")
+        return redact_sensitive(data)
+
+    # ------------------------------------------------------------------
+    # Deterministic Validation & Anti-Trap Preflight Guards
+    # ------------------------------------------------------------------
     @staticmethod
-    def validate_level1(answer: str, repo_root: Path | None = None) -> tuple[str, int]:
+    def validate_level1(answer: str, repo_root: Path | None = None) -> tuple[str, str]:
         cleaned = answer.strip().replace("\\", "/").lstrip("/")
-        if not L1_RE.match(cleaned):
-            raise SubmissionGuardError(f"Invalid Level 1 format (expected rel/path:line): {answer!r}")
-        rel_path, line_str = cleaned.rsplit(":", 1)
-        line_no = int(line_str)
-        if line_no <= 0:
-            raise SubmissionGuardError(f"Level 1 line number must be positive: {line_no}")
+        m = L1_RE.match(cleaned)
+        if not m:
+            raise SubmissionGuardError(f"Invalid Level 1 format (expected rel/path:line or rel/path:start-end): {answer!r}")
+        rel_path, line_spec = cleaned.rsplit(":", 1)
+        start_line = int(m.group(1))
+        end_line = int(m.group(2)) if m.group(2) else start_line
+        if start_line <= 0 or end_line < start_line:
+            raise SubmissionGuardError(f"Invalid Level 1 line range: {line_spec}")
         if repo_root is not None:
+            # Handle both full OHOS prefix (`base/sensors/...`) and repo-relative paths
             target = repo_root / rel_path
+            if not target.is_file() and rel_path.count("/") >= 1:
+                parts = Path(rel_path).parts
+                for trim in (3, 2, 1):
+                    if len(parts) > trim:
+                        cand = repo_root.joinpath(*parts[trim:])
+                        if cand.is_file():
+                            target = cand
+                            break
             if not target.is_file():
                 raise SubmissionGuardError(f"Level 1 file missing on baseline: {rel_path}")
             total_lines = len(target.read_text(encoding="utf-8", errors="replace").splitlines())
-            if line_no > total_lines:
-                raise SubmissionGuardError(f"Level 1 line {line_no} exceeds baseline file length ({total_lines})")
-        return rel_path, line_no
+            if end_line > total_lines:
+                raise SubmissionGuardError(f"Level 1 line {end_line} exceeds baseline file length ({total_lines})")
+        return rel_path, line_spec
 
     @staticmethod
     def validate_level2(commit_sha: str) -> str:
@@ -90,6 +456,40 @@ class CompetitionPlatformClient:
         if not CWE_RE.match(cleaned):
             raise SubmissionGuardError(f"Invalid Level 3 CWE format (expected CWE-<int>): {cwe_id!r}")
         return cleaned
+
+    @staticmethod
+    def check_challenge_state_guards(
+        challenge_state: dict[str, Any],
+        *,
+        level: int,
+        track_id: str | None = None,
+    ) -> tuple[bool, str]:
+        """Inspect live compact challenge state for cooldowns, challenge locks, trap bans, or already-solved levels."""
+        cooldown = challenge_state.get("cooldown")
+        if isinstance(cooldown, dict) and _parse_timestamp_is_future(cooldown.get("cooldownUntil")):
+            return False, f"Challenge is in cooldown until {cooldown.get('cooldownUntil')}"
+
+        if challenge_state.get("challengeLocked"):
+            return False, f"Challenge is locked (unlocksAt={challenge_state.get('unlocksAt')})"
+
+        lock = challenge_state.get("challengeLock")
+        if isinstance(lock, dict):
+            if lock.get("isLocked"):
+                return False, f"Challenge is locked (reason={lock.get('reason')}, unlocksAt={lock.get('unlocksAt')})"
+            if lock.get("bannedTrackId") and (track_id is None or lock.get("bannedTrackId") == track_id):
+                if lock.get("bannedLevel") in (None, level):
+                    return False, f"Trap/ban active on track={lock.get('bannedTrackId')} level={lock.get('bannedLevel')}"
+
+        if track_id:
+            for tr in challenge_state.get("tracks") or []:
+                if tr.get("trackId") != track_id:
+                    continue
+                for lv in tr.get("levels") or []:
+                    if lv.get("level") == level:
+                        status = str(lv.get("status") or "")
+                        if status in {"Solved", "Banned", "Locked"}:
+                            return False, f"Track {track_id} Level {level} already has status={status}"
+        return True, "OK"
 
     def _check_finding_guards(self, finding_id: str) -> dict[str, Any]:
         matches = [f for f in self.db.list_findings() if f["finding_id"] == finding_id]
@@ -107,42 +507,41 @@ class CompetitionPlatformClient:
             )
         return finding
 
-    async def get_challenge_status(self, challenge_id: str) -> dict[str, Any]:
-        resp = await self._get_client().get(
-            f"/api/contests/{self.cfg.platform.contest_id}/challenges/{challenge_id}",
-            headers=self._headers(),
-        )
-        resp.raise_for_status()
-        return dict(resp.json())
-
     async def submit_level(
         self,
         *,
-        challenge_id: str,
+        game_id: int | None = None,
+        challenge_id: int,
         finding_id: str,
         level: int,
         answer: str,
+        track_id_override: str | None = None,
         dry_run: bool | None = None,
+        poll: bool = True,
     ) -> dict[str, Any]:
-        """Submit Level 1/2/3 with full format, falsifier, attempt-cap, and trackId enforcement."""
+        """Submit Level 1/2/3 via `POST /api/game/{gameId}/challenges/{challengeId}` with full guardrails."""
+        gid = game_id if game_id is not None else self.cfg.platform.game_id
+        if gid is None:
+            raise SubmissionGuardError("Missing game_id (set platform.game_id in config or pass --game-id).")
+
         finding = self._check_finding_guards(finding_id)
         repo_root = self.cfg.resolve_repo_path(finding["repo"])
 
-        payload: dict[str, Any] = {"level": level}
+        track_id: str | None = None
         if level == 1:
-            rel_path, line_no = self.validate_level1(answer, repo_root if repo_root.exists() else None)
-            payload["answer"] = f"{rel_path}:{line_no}"
-            # Rule: Level 1 MUST NOT carry an old trackId
+            rel_path, line_spec = self.validate_level1(answer, repo_root if repo_root.exists() else None)
+            clean_answer = f"{rel_path}:{line_spec}"
+            # Official rule: Level 1 starts/selects a chain and MUST omit trackId
         elif level == 2:
-            if not finding.get("platform_track"):
-                raise SubmissionGuardError(f"Level 2 requires an active trackId from Level 1 ({finding_id}).")
-            payload["answer"] = self.validate_level2(answer)
-            payload["trackId"] = finding["platform_track"]
+            track_id = track_id_override or finding.get("platform_track")
+            if not track_id:
+                raise SubmissionGuardError(f"Level 2 requires an active trackId returned by Level 1 ({finding_id}).")
+            clean_answer = self.validate_level2(answer)
         elif level == 3:
-            if not finding.get("platform_track"):
-                raise SubmissionGuardError(f"Level 3 requires an active trackId from Level 1 ({finding_id}).")
-            payload["answer"] = self.validate_level3(answer)
-            payload["trackId"] = finding["platform_track"]
+            track_id = track_id_override or finding.get("platform_track")
+            if not track_id:
+                raise SubmissionGuardError(f"Level 3 requires an active trackId returned by Level 1 ({finding_id}).")
+            clean_answer = self.validate_level3(answer)
         else:
             raise SubmissionGuardError(f"Unsupported level: {level} (expected 1, 2, or 3)")
 
@@ -150,22 +549,105 @@ class CompetitionPlatformClient:
         if effective_dry_run:
             return {
                 "dry_run": True,
+                "game_id": gid,
                 "challenge_id": challenge_id,
                 "finding_id": finding_id,
-                "payload": payload,
+                "endpoint": f"/api/game/{gid}/challenges/{challenge_id}",
+                "payload": {"level": level, "trackId": track_id, "flag": "<redacted_in_dry_run>"},
             }
 
-        status = await self.get_challenge_status(challenge_id)
-        if status.get("cooldownRemaining", 0) > 0 or status.get("locked") or status.get("banned"):
-            raise SubmissionGuardError(f"Challenge {challenge_id} is in cooldown/locked/banned state: {status}")
+        # Mandatory live preflight check before burning an attempt
+        ch_state = await self.get_challenge_status(gid, challenge_id)
+        allowed, reason = self.check_challenge_state_guards(ch_state, level=level, track_id=track_id)
+        if not allowed:
+            raise SubmissionGuardError(f"Preflight guard blocked submission: {reason}")
 
-        resp = await self._get_client().post(
-            f"/api/contests/{self.cfg.platform.contest_id}/challenges/{challenge_id}/submit",
-            headers=self._headers(),
-            json=payload,
+        pub_key = (await self.get_config()).get("apiPublicKey")
+        body: dict[str, Any] = {
+            "flag": encrypt_api_data(clean_answer, pub_key if isinstance(pub_key, str) else None),
+            "level": level,
+        }
+        if track_id:
+            body["trackId"] = track_id
+
+        result = await self._request_json("POST", f"/api/game/{gid}/challenges/{challenge_id}", json=body)
+        if not isinstance(result, dict):
+            result = {"raw": result}
+
+        if poll and result.get("id") is not None:
+            result["polledStatus"] = await self.poll_submission_status(gid, challenge_id, int(result["id"]))
+
+        polled_dict = result.get("polledStatus") if isinstance(result.get("polledStatus"), dict) else {}
+        returned_track = (
+            result.get("trackId")
+            or result.get("activeTrackId")
+            or polled_dict.get("trackId")
+            or polled_dict.get("activeTrackId")
+            if level == 1
+            else track_id
         )
-        resp.raise_for_status()
-        result = dict(resp.json())
-        returned_track = result.get("trackId") if level == 1 else finding.get("platform_track")
         self.db.increment_submit_attempts(finding_id, track_id=returned_track)
-        return result
+
+        # Detect ban indicators immediately across both immediate and polled payloads
+        msg_lower = str(result.get("message") or polled_dict.get("message") or "").lower()
+        if (
+            result.get("bannedTrackId")
+            or result.get("bannedLevel") is not None
+            or polled_dict.get("bannedTrackId")
+            or polled_dict.get("bannedLevel") is not None
+            or "banned" in msg_lower
+            or "封禁" in msg_lower
+        ):
+            result["banDetected"] = True
+        return redact_sensitive(result)
+
+    # ------------------------------------------------------------------
+    # 0day Ticket Endpoints (Gated by `canSubmitZeroDay`)
+    # ------------------------------------------------------------------
+    async def list_zeroday_tickets(self, *, game_id: int | None = None, count: int = 100, skip: int = 0) -> Any:
+        gid = game_id if game_id is not None else self.cfg.platform.game_id
+        params: dict[str, Any] = {"count": count, "skip": skip}
+        if gid is not None:
+            params["gameId"] = gid
+        data = await self._request_json("GET", "/api/ext/zeroday-tickets/mine", params=params)
+        return redact_sensitive(data)
+
+    async def create_zeroday_ticket(
+        self,
+        *,
+        game_id: int,
+        finding_id: str,
+        challenge_id: int | None = None,
+        description: str,
+        poc_notes: str = "",
+        dry_run: bool | None = None,
+    ) -> dict[str, Any]:
+        """Create a 0day ticket after verifying `canSubmitZeroDay` gate from `/api/game/{gameId}/details`."""
+        finding = self._check_finding_guards(finding_id)
+        sev_map = {"CRITICAL": "Critical", "HIGH": "High", "MEDIUM": "Medium", "LOW": "Low", "NONE": "None"}
+        payload = {
+            "title": finding["title"],
+            "description": description,
+            "gameId": game_id,
+            "challengeId": challenge_id,
+            "severity": sev_map.get(str(finding.get("severity_est", "MEDIUM")).upper(), "Medium"),
+            "module": finding["repo"],
+            "filePath": finding["file_path"],
+            "lineNumber": str(finding["trigger_line"]),
+            "commitHash": finding.get("intro_commit") or "",
+            "cwe": finding.get("cwe_id") or "",
+            "poC": poc_notes,
+        }
+
+        effective_dry_run = (not self.cfg.platform.auto_submit) if dry_run is None else dry_run
+        if effective_dry_run:
+            return {"dry_run": True, "endpoint": "/api/ext/zeroday-tickets", "payload": redact_sensitive(payload)}
+
+        details = await self.get_game_details(game_id)
+        if not details.get("canSubmitZeroDay"):
+            raise SubmissionGuardError(
+                f"0day ticket gate blocked: canSubmitZeroDay=False "
+                f"(ndayScore={details.get('ndayScore')}, required={details.get('zeroDayNdayScoreRequirement')})."
+            )
+        res = await self._request_json("POST", "/api/ext/zeroday-tickets", json=payload)
+        return redact_sensitive(res) if isinstance(res, dict) else {"raw": res}

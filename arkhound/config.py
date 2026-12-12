@@ -14,6 +14,7 @@ class RepoTarget:
     name: str
     rel_path: str
     archetype: str  # SA_IPC | DSOFTBUS_NET | MEDIA_PARSER
+    git_repo_path: str | None = None
 
 
 @dataclass(slots=True)
@@ -48,17 +49,26 @@ class BudgetConfig:
     escalate_confidence_max: float = 0.85
 
 
+DEFAULT_COOKIE_JAR = Path.home() / ".cache" / "harmony_ctf_platform" / "agent.cookies"
+
+
 @dataclass(slots=True)
 class PlatformConfig:
-    base_url: str = "https://thuctf.tsinghua.edu.cn/harmonyctf"
-    token_env: str = "OH_CTF_TOKEN"
-    contest_id: str = ""
+    base_url: str = "https://thuctf.tsinghua.edu.cn/harmonyctf/"
+    cookie_jar: Path = field(default_factory=lambda: DEFAULT_COOKIE_JAR)
+    game_id: int | None = None
     max_attempts_per_vuln: int = 10
     safe_attempt_cap: int = 8
     auto_submit: bool = False
+    timeout_s: float = 20.0
 
-    def resolve_token(self) -> str:
-        return os.environ.get(self.token_env, "").strip()
+    def resolve_base_url(self) -> str:
+        env_url = os.environ.get("HARMONY_CTF_BASE_URL", "").strip()
+        return (env_url or self.base_url).rstrip("/") + "/"
+
+    def resolve_cookie_jar(self) -> Path:
+        env_jar = os.environ.get("HARMONY_CTF_COOKIE_JAR", "").strip()
+        return Path(env_jar).expanduser() if env_jar else self.cookie_jar.expanduser()
 
 
 @dataclass(slots=True)
@@ -121,6 +131,12 @@ class AppConfig:
                 return self.ohos_source_root / repo.rel_path
         return self.ohos_source_root / repo_name
 
+    def resolve_git_repo_path(self, repo_name: str) -> Path:
+        for repo in self.repos:
+            if repo.name == repo_name and repo.git_repo_path:
+                return Path(repo.git_repo_path)
+        return self.resolve_repo_path(repo_name)
+
 
 def _parse_tier(raw: dict[str, Any] | None, fallback: ModelTierConfig) -> ModelTierConfig:
     if not raw:
@@ -139,7 +155,29 @@ def _parse_tier(raw: dict[str, Any] | None, fallback: ModelTierConfig) -> ModelT
     )
 
 
+def _load_dotenv(search_dirs: list[Path]) -> None:
+    """Load KEY=VALUE pairs from local `.env` files without overriding existing env vars."""
+    for base in search_dirs:
+        env_file = base / ".env"
+        if not env_file.is_file():
+            continue
+        for raw_line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            key = k.strip()
+            val = v.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+
+
 def load_config(path: str | Path | None = None) -> AppConfig:
+    search_dirs = [Path.cwd()]
+    if path is not None:
+        search_dirs.insert(0, Path(path).resolve().parent)
+    _load_dotenv(search_dirs)
+
     cfg = AppConfig()
     if path is None:
         return cfg
@@ -168,6 +206,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
                 name=str(r["name"]),
                 rel_path=str(r.get("rel_path", r["name"])),
                 archetype=str(r.get("archetype", "SA_IPC")),
+                git_repo_path=str(r["git_repo_path"]) if r.get("git_repo_path") else None,
             )
             for r in data["repos"]
         ]
@@ -188,13 +227,16 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         )
 
     if p := data.get("platform"):
+        raw_game_id = p.get("game_id")
+        raw_jar = p.get("cookie_jar")
         cfg.platform = PlatformConfig(
             base_url=str(p.get("base_url", cfg.platform.base_url)),
-            token_env=str(p.get("token_env", cfg.platform.token_env)),
-            contest_id=str(p.get("contest_id", cfg.platform.contest_id)),
+            cookie_jar=Path(raw_jar).expanduser() if raw_jar else cfg.platform.cookie_jar,
+            game_id=int(raw_game_id) if raw_game_id not in (None, "") else None,
             max_attempts_per_vuln=int(p.get("max_attempts_per_vuln", cfg.platform.max_attempts_per_vuln)),
             safe_attempt_cap=int(p.get("safe_attempt_cap", cfg.platform.safe_attempt_cap)),
             auto_submit=bool(p.get("auto_submit", cfg.platform.auto_submit)),
+            timeout_s=float(p.get("timeout_s", cfg.platform.timeout_s)),
         )
 
     if s := data.get("sanitizer"):

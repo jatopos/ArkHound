@@ -11,11 +11,14 @@ import zipfile
 from pathlib import Path
 
 from arkhound.adapters import (
+    CaptchaRequiredError,
     CompetitionPlatformClient,
     ComplianceViolationError,
     PIISanitizer,
     ReportPackager,
     SubmissionGuardError,
+    encrypt_api_data,
+    redact_sensitive,
 )
 from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller import (
@@ -429,11 +432,12 @@ class TestImpactGraphSanitizerPlatformAndEval(unittest.TestCase):
                     self.assertNotIn("AliceZhang", log_text)
                     self.assertNotIn("sk-1234567890abcdef12345", log_text)
 
-                # Platform Client guards
+                # Platform Client guards (aligned with official OpenHarmony CTF API)
                 client = CompetitionPlatformClient(cfg, db)
                 dry_res = asyncio.run(
                     client.submit_level(
-                        challenge_id="C1",
+                        game_id=1,
+                        challenge_id=133,
                         finding_id="FND-0001",
                         level=1,
                         answer="token_stub.cpp:2",
@@ -441,16 +445,71 @@ class TestImpactGraphSanitizerPlatformAndEval(unittest.TestCase):
                     )
                 )
                 self.assertTrue(dry_res["dry_run"])
+                self.assertEqual(dry_res["endpoint"], "/api/game/1/challenges/133")
                 with self.assertRaises(SubmissionGuardError):
                     asyncio.run(
                         client.submit_level(
-                            challenge_id="C1",
+                            game_id=1,
+                            challenge_id=133,
                             finding_id="FND-0004",  # KILLED_FP must be blocked
                             level=1,
                             answer="token_stub.cpp:3",
                             dry_run=True,
                         )
                     )
+                # Cooldown, lock, ban, already-solved, line-range, encryption, and captcha guards
+                ok_cd, _ = client.check_challenge_state_guards(
+                    {"cooldown": {"cooldownUntil": "2099-01-01T00:00:00Z"}}, level=1
+                )
+                self.assertFalse(ok_cd)
+                ok_lk, _ = client.check_challenge_state_guards({"challengeLocked": True}, level=1)
+                self.assertFalse(ok_lk)
+                ok_ban, _ = client.check_challenge_state_guards(
+                    {"challengeLock": {"isLocked": False, "bannedTrackId": "t-1", "bannedLevel": 2}},
+                    level=2,
+                    track_id="t-1",
+                )
+                self.assertFalse(ok_ban)
+                ok_solved, _ = client.check_challenge_state_guards(
+                    {"tracks": [{"trackId": "t-1", "levels": [{"level": 1, "status": "Solved"}]}]},
+                    level=1,
+                    track_id="t-1",
+                )
+                self.assertFalse(ok_solved)
+                rel_p, line_spec = client.validate_level1("token_stub.cpp:1-3", repo_dir)
+                self.assertEqual((rel_p, line_spec), ("token_stub.cpp", "1-3"))
+
+                # Verify X25519 + SHA-256 + AES-GCM encryption matches official GZCTF wire format
+                import base64
+                from cryptography.hazmat.primitives import hashes, serialization
+                from cryptography.hazmat.primitives.asymmetric import x25519
+                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+                srv_priv = x25519.X25519PrivateKey.generate()
+                srv_pub_b64 = base64.b64encode(
+                    srv_priv.public_key().public_bytes(
+                        encoding=serialization.Encoding.Raw,
+                        format=serialization.PublicFormat.Raw,
+                    )
+                ).decode("ascii")
+                enc_b64 = encrypt_api_data("token_stub.cpp:2", srv_pub_b64)
+                raw_blob = base64.b64decode(enc_b64)
+                eph_pub = x25519.X25519PublicKey.from_public_bytes(raw_blob[:32])
+                nonce, ct = raw_blob[32:44], raw_blob[44:]
+                digest = hashes.Hash(hashes.SHA256())
+                digest.update(srv_priv.exchange(eph_pub))
+                plain = AESGCM(digest.finalize()).decrypt(nonce, ct, None).decode("utf-8")
+                self.assertEqual(plain, "token_stub.cpp:2")
+
+                # Verify login refuses to auto-solve CAPTCHA/PoW challenges
+                client._captcha_cache = {"type": "HashPow"}
+                with self.assertRaises(CaptchaRequiredError):
+                    asyncio.run(client.login("demo_user", "demo_pass"))
+
+                red = redact_sensitive({"flag": "secret", "banOnAnswers": ["x"], "id": 7})
+                self.assertEqual(red["flag"], "<redacted>")
+                self.assertEqual(red["banOnAnswers"], "<redacted>")
+                self.assertEqual(red["id"], 7)
                 asyncio.run(client.aclose())
 
                 # Nday benchmark & HTML / Markdown stats exporters

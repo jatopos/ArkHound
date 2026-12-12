@@ -82,9 +82,9 @@ budget:
   escalate_confidence_max: 0.85
 
 platform:
-  base_url: "https://thuctf.tsinghua.edu.cn/harmonyctf"
-  token_env: "OH_CTF_TOKEN"
-  contest_id: ""
+  base_url: "https://thuctf.tsinghua.edu.cn/harmonyctf/"
+  cookie_jar: "~/.cache/harmony_ctf_platform/agent.cookies"
+  game_id: null                        # Set after inspecting `arkhound platform games`
   max_attempts_per_vuln: 10
   safe_attempt_cap: 8
   auto_submit: false                   # Require explicit opt-in before submitting

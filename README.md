@@ -75,10 +75,11 @@ pip install -e .
 
 ```bash
 cp config.example.yaml config.yaml
-# 按需导出环境变量：
+# 按需在 .env 或环境中配置模型密钥与平台 Cookie Jar：
 # export DEEPSEEK_API_KEY="sk-..."
 # export ANTHROPIC_API_KEY="sk-ant-..."
-# export OH_CTF_TOKEN="..."
+# export HARMONY_CTF_BASE_URL="https://thuctf.tsinghua.edu.cn/harmonyctf/"
+# export HARMONY_CTF_COOKIE_JAR="$HOME/.cache/harmony_ctf_platform/agent.cookies"
 ```
 
 ### 3. 常用命令
@@ -93,23 +94,31 @@ arkhound -c config.yaml pr-delta --repo account_os_account --base OpenHarmony-7.
 # 3) 运行控制论审计主循环（VOI-Router + 独立证伪 + 语义二分 + 社区防撞洞 + 修复建议）
 arkhound -c config.yaml audit --repo account_os_account --max-nodes 30 --bisect --check-upstream --remediation
 
-# 4) 现场限时多 Track 编排（默认 dry-run 安全演练；确认就绪后加 --live 正式提交）
-arkhound -c config.yaml compete --challenge-id CHAL-01 --repo account_os_account --max-nodes 25
+# 4) 平台鉴权与赛题查询（官方 Cookie Jar 协议，默认 ~/.cache/harmony_ctf_platform/agent.cookies）
+arkhound -c config.yaml platform config
+arkhound -c config.yaml platform login --username <user>   # 从 HARMONY_CTF_PASSWORD 或交互输入读取密码
+arkhound -c config.yaml platform whoami
+arkhound -c config.yaml platform games
+arkhound -c config.yaml platform details 2
+arkhound -c config.yaml platform challenge 2 133
 
-# 5) 单独运行 O(log k) SemBisect-Blame 追溯漏洞引入 Commit
+# 5) 现场限时多 Track 编排（默认 dry-run 安全演练；确认就绪后加 --live 正式提交）
+arkhound -c config.yaml compete --game-id 2 --challenge-id 133 --repo account_os_account --max-nodes 25
+
+# 6) 单独运行 O(log k) SemBisect-Blame 追溯漏洞引入 Commit
 arkhound -c config.yaml bisect \
   --repo account_os_account \
   --file-path services/accountmgr/src/osaccount/os_account_stub.cpp \
   --line 128 \
   --predicate "Parcel length read before VerifyCallingPermission without upper bound check"
 
-# 6) 分析跨仓能力链与每仓 Top-3 最优提交组合
+# 7) 分析跨仓能力链与每仓 Top-3 最优提交组合
 arkhound -c config.yaml portfolio --max-per-repo 3
 
-# 7) 导出经 PII 脱敏校验的 report.md 与 ai_audit.log
+# 8) 导出经 PII 脱敏校验的 report.md 与 ai_audit.log
 arkhound -c config.yaml sanitize -o ./exports
 
-# 8) 生成覆盖率、四级模型成本、Nday 消融报告与单文件 HTML 路演面板
+# 9) 生成覆盖率、四级模型成本、Nday 消融报告与单文件 HTML 路演面板
 arkhound -c config.yaml stats --benchmark ./nday_ground_truth.json -o ./stats_report.md --html ./dashboard.html
 ```
 

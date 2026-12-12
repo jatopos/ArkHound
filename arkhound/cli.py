@@ -9,7 +9,7 @@ import logging
 import sys
 from pathlib import Path
 
-from arkhound.adapters import ReportPackager
+from arkhound.adapters import CompetitionPlatformClient, ReportPackager, SubmissionGuardError
 from arkhound.config import RepoTarget, load_config
 from arkhound.controller import (
     CompetitionOrchestrator,
@@ -105,6 +105,9 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     try:
         asyncio.run(_run())
         return 0
+    except SubmissionGuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     finally:
         db.close()
 
@@ -112,6 +115,11 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 def _cmd_compete(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     db = StateDB(cfg.db_path)
+    game_id = args.game_id if args.game_id is not None else cfg.platform.game_id
+    if game_id is None:
+        print("Error: --game-id is required (or set platform.game_id in config.yaml).", file=sys.stderr)
+        db.close()
+        return 2
     target = next(
         (r for r in cfg.repos if r.name == args.repo),
         RepoTarget(name=args.repo, rel_path=args.repo, archetype=args.archetype),
@@ -122,6 +130,7 @@ def _cmd_compete(args: argparse.Namespace) -> int:
         orch = CompetitionOrchestrator(cfg, db, router)
         try:
             res = await orch.solve_challenge(
+                game_id=game_id,
                 challenge_id=args.challenge_id,
                 target=target,
                 max_nodes=args.max_nodes,
@@ -136,6 +145,66 @@ def _cmd_compete(args: argparse.Namespace) -> int:
     try:
         asyncio.run(_run())
         return 0
+    except SubmissionGuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+
+
+def _cmd_platform(args: argparse.Namespace) -> int:
+    import getpass
+    import os
+
+    cfg = load_config(args.config)
+    db = StateDB(cfg.db_path)
+
+    async def _run() -> None:
+        client = CompetitionPlatformClient(cfg, db)
+        try:
+            action = args.platform_action
+            if action == "config":
+                out = {"config": await client.get_config(), "captcha": await client.get_captcha()}
+            elif action == "login":
+                password = os.environ.get(args.password_env, "")
+                if not password:
+                    if sys.stdin.isatty():
+                        password = getpass.getpass("Platform Password: ")
+                    else:
+                        raise RuntimeError(
+                            f"Missing environment variable {args.password_env} (avoid passing passwords on CLI)."
+                        )
+                out = await client.login(args.username, password, captcha_token=args.captcha_token)
+            elif action == "whoami":
+                out = await client.whoami()
+            elif action == "games":
+                out = await client.list_games(count=args.count, skip=args.skip)
+            elif action == "game":
+                out = await client.get_game(args.game_id)
+            elif action == "check-game":
+                out = await client.check_game(args.game_id)
+            elif action == "teams":
+                out = await client.list_teams()
+            elif action == "details":
+                out = await client.get_game_details(args.game_id)
+            elif action == "challenge":
+                out = await client.get_challenge_status(args.game_id, args.challenge_id)
+            elif action == "status":
+                out = await client.poll_submission_status(args.game_id, args.challenge_id, args.submission_id)
+            elif action == "zeroday-mine":
+                out = await client.list_zeroday_tickets(game_id=args.game_id)
+            else:
+                raise ValueError(f"Unsupported platform action: {action}")
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+        finally:
+            await client.aclose()
+
+    try:
+        asyncio.run(_run())
+        return 0
+    except SubmissionGuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     finally:
         db.close()
 
@@ -191,6 +260,9 @@ def _cmd_bisect(args: argparse.Namespace) -> int:
     try:
         asyncio.run(_run())
         return 0
+    except SubmissionGuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     finally:
         db.close()
 
@@ -315,13 +387,59 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.set_defaults(func=_cmd_audit)
 
     p_comp = sub.add_parser("compete", help="Run timed multi-track Nday/onsite orchestrator (dry-run by default)")
-    p_comp.add_argument("--challenge-id", required=True, help="Platform challenge ID")
+    p_comp.add_argument("--game-id", type=int, default=None, help="Platform game ID (defaults to config.platform.game_id)")
+    p_comp.add_argument("--challenge-id", type=int, required=True, help="Platform challenge ID (integer)")
     p_comp.add_argument("--repo", required=True, help="Target repository name")
     p_comp.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER"])
     p_comp.add_argument("--max-nodes", type=int, default=30, help="Max entry nodes to audit")
     p_comp.add_argument("--min-priority", type=float, default=20.0, help="Minimum static priority threshold")
     p_comp.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
     p_comp.set_defaults(func=_cmd_compete)
+
+    p_plat = sub.add_parser("platform", help="Interact with the official OpenHarmony CTF backend (cookie auth)")
+    plat_sub = p_plat.add_subparsers(dest="platform_action", required=True)
+    plat_sub.add_parser("config", help="Fetch /api/config and /api/captcha").set_defaults(func=_cmd_platform)
+
+    p_plogin = plat_sub.add_parser("login", help="Log in to cookie jar (halting on CAPTCHA/PoW for user action)")
+    p_plogin.add_argument("--username", required=True)
+    p_plogin.add_argument("--password-env", default="HARMONY_CTF_PASSWORD")
+    p_plogin.add_argument("--captcha-token", default=None)
+    p_plogin.set_defaults(func=_cmd_platform)
+
+    plat_sub.add_parser("whoami", help="Verify cookie session via /api/account/profile").set_defaults(func=_cmd_platform)
+    plat_sub.add_parser("teams", help="List user teams via /api/team").set_defaults(func=_cmd_platform)
+
+    p_pgames = plat_sub.add_parser("games", help="List visible contests via /api/game")
+    p_pgames.add_argument("--count", type=int, default=50)
+    p_pgames.add_argument("--skip", type=int, default=0)
+    p_pgames.set_defaults(func=_cmd_platform)
+
+    p_pgame = plat_sub.add_parser("game", help="Fetch single contest metadata via /api/game/{gameId}")
+    p_pgame.add_argument("game_id", type=int)
+    p_pgame.set_defaults(func=_cmd_platform)
+
+    p_pchk = plat_sub.add_parser("check-game", help="Check contest join status via /api/game/{gameId}/check")
+    p_pchk.add_argument("game_id", type=int)
+    p_pchk.set_defaults(func=_cmd_platform)
+
+    p_pdet = plat_sub.add_parser("details", help="Inspect game challenges and canSubmitZeroDay gate")
+    p_pdet.add_argument("game_id", type=int)
+    p_pdet.set_defaults(func=_cmd_platform)
+
+    p_pch = plat_sub.add_parser("challenge", help="Inspect safe compact challenge tracks, cooldown, lock & ban state")
+    p_pch.add_argument("game_id", type=int)
+    p_pch.add_argument("challenge_id", type=int)
+    p_pch.set_defaults(func=_cmd_platform)
+
+    p_pst = plat_sub.add_parser("status", help="Poll submission status via /status/{submissionId}")
+    p_pst.add_argument("game_id", type=int)
+    p_pst.add_argument("challenge_id", type=int)
+    p_pst.add_argument("submission_id", type=int)
+    p_pst.set_defaults(func=_cmd_platform)
+
+    p_pzd = plat_sub.add_parser("zeroday-mine", help="List current user's 0day tickets")
+    p_pzd.add_argument("--game-id", type=int, default=None)
+    p_pzd.set_defaults(func=_cmd_platform)
 
     p_bis = sub.add_parser("bisect", help="Run standalone O(log k) SemBisect-Blame git archaeology")
     p_bis.add_argument("--repo", required=True, help="Repository name")

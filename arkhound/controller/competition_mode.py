@@ -1,10 +1,14 @@
-"""Timed Onsite / Nday Multi-Track Competition Orchestrator.
+"""Timed Onsite / Nday Multi-Track Competition Orchestrator (aligned with OpenHarmony CTF API).
 
 Coordinates:
-1. OH-TrustSLAM static mapping on the challenge repo.
-2. Cybernetic VOI-Router audit + Independent Cold-Start Falsifier + SemBisect-Blame (L2) + CWE (L3).
-3. Strict trackId-bound sequential submission (L1 -> L2 -> L3) through `CompetitionPlatformClient`.
-   Defaults to safe `dry_run=True` unless explicitly enabled.
+1. Live challenge preflight state check (cooldown / lock / ban guard).
+2. OH-TrustSLAM static mapping on the challenge repo.
+3. Cybernetic VOI-Router audit + Cold-Start Falsifier + SemBisect-Blame (L2) + CWE (L3).
+4. Strict trackId-bound sequential submission (L1 -> L2 -> L3) via `CompetitionPlatformClient`:
+   - Auto-prefixes L1 relative path with `target.rel_path` (e.g. `base/sensors/medical_sensor/...`)
+   - Advances to L2/L3 ONLY when L1 is Accepted / FlagSubmitted with a valid `trackId`
+   - Halts track immediately on `banDetected` or `WrongAnswer`
+   - Defaults safely to `dry_run=True` unless explicitly invoked with `--live`.
 """
 
 from __future__ import annotations
@@ -20,6 +24,27 @@ from arkhound.harness.model_router import VOIModelRouter
 from arkhound.infra.trust_slam import TrustSlamCartographer
 
 logger = logging.getLogger(__name__)
+
+
+def _format_l1_path(target: RepoTarget, rel_file: str, line_no: int) -> str:
+    cleaned_file = rel_file.replace("\\", "/").lstrip("/")
+    prefix = target.rel_path.replace("\\", "/").strip("/")
+    if prefix and not cleaned_file.startswith(prefix + "/") and cleaned_file != prefix:
+        full_rel = f"{prefix}/{cleaned_file}"
+    else:
+        full_rel = cleaned_file
+    return f"{full_rel}:{line_no}"
+
+
+def _extract_status_label(resp: dict[str, Any]) -> str:
+    polled = resp.get("polledStatus")
+    if isinstance(polled, str):
+        return polled
+    if isinstance(polled, dict):
+        for k in ("status", "message"):
+            if polled.get(k):
+                return str(polled[k])
+    return str(resp.get("message") or "")
 
 
 class CompetitionOrchestrator:
@@ -39,13 +64,21 @@ class CompetitionOrchestrator:
     async def solve_challenge(
         self,
         *,
-        challenge_id: str,
+        game_id: int,
+        challenge_id: int,
         target: RepoTarget,
         max_nodes: int = 30,
         min_priority: float = 20.0,
         dry_run: bool = True,
     ) -> dict[str, Any]:
-        """Run end-to-end Map -> Audit/Falsify/Bisect -> Multi-Track L1/L2/L3 submission."""
+        """Run end-to-end Preflight -> Map -> Audit/Falsify/Bisect -> Multi-Track L1/L2/L3 submission."""
+        challenge_state: dict[str, Any] | None = None
+        if not dry_run:
+            challenge_state = await self.platform.get_challenge_status(game_id, challenge_id)
+            ok, reason = self.platform.check_challenge_state_guards(challenge_state, level=1)
+            if not ok:
+                raise SubmissionGuardError(f"Aborted before audit: {reason}")
+
         mapped_nodes = self.cartographer.map_repository(target)
         audit_summary = await self.scheduler.run_audit_loop(
             repo_filter=target.name,
@@ -61,44 +94,65 @@ class CompetitionOrchestrator:
 
         for finding in survived:
             fid = finding["finding_id"]
+            l1_answer = _format_l1_path(target, str(finding["file_path"]), int(finding["trigger_line"]))
             track_report: dict[str, Any] = {
                 "finding_id": fid,
-                "l1": f"{finding['file_path']}:{finding['trigger_line']}",
+                "l1": l1_answer,
                 "l2": finding.get("intro_commit"),
                 "l3": finding.get("cwe_id"),
                 "results": [],
             }
             try:
                 r1 = await self.platform.submit_level(
+                    game_id=game_id,
                     challenge_id=challenge_id,
                     finding_id=fid,
                     level=1,
-                    answer=f"{finding['file_path']}:{finding['trigger_line']}",
+                    answer=l1_answer,
                     dry_run=dry_run,
                 )
                 track_report["results"].append({"level": 1, "response": r1})
 
-                # In live mode, proceed to L2/L3 only after L1 yields a valid trackId
-                if not dry_run and finding.get("intro_commit"):
-                    r2 = await self.platform.submit_level(
-                        challenge_id=challenge_id,
-                        finding_id=fid,
-                        level=2,
-                        answer=str(finding["intro_commit"]),
-                        dry_run=False,
-                    )
-                    track_report["results"].append({"level": 2, "response": r2})
+                if not dry_run:
+                    if r1.get("banDetected"):
+                        track_report["blocked_reason"] = "Ban indicator detected on Level 1; halting track."
+                        submissions.append(track_report)
+                        continue
+                    st1 = _extract_status_label(r1)
+                    active_track = r1.get("trackId") or r1.get("activeTrackId")
+                    if st1 not in {"Accepted", "FlagSubmitted"} or not active_track:
+                        track_report["halted_after_l1"] = f"L1 status={st1!r}, trackId={active_track!r}"
+                        submissions.append(track_report)
+                        continue
 
-                    if finding.get("cwe_id"):
-                        r3 = await self.platform.submit_level(
+                    if finding.get("intro_commit"):
+                        r2 = await self.platform.submit_level(
+                            game_id=game_id,
                             challenge_id=challenge_id,
                             finding_id=fid,
-                            level=3,
-                            answer=str(finding["cwe_id"]),
+                            level=2,
+                            answer=str(finding["intro_commit"]),
+                            track_id_override=str(active_track),
                             dry_run=False,
                         )
-                        track_report["results"].append({"level": 3, "response": r3})
-                elif dry_run:
+                        track_report["results"].append({"level": 2, "response": r2})
+                        if r2.get("banDetected"):
+                            track_report["blocked_reason"] = "Ban indicator detected on Level 2; halting track."
+                            submissions.append(track_report)
+                            continue
+                        st2 = _extract_status_label(r2)
+                        if st2 in {"Accepted", "FlagSubmitted"} and finding.get("cwe_id"):
+                            r3 = await self.platform.submit_level(
+                                game_id=game_id,
+                                challenge_id=challenge_id,
+                                finding_id=fid,
+                                level=3,
+                                answer=str(finding["cwe_id"]),
+                                track_id_override=str(active_track),
+                                dry_run=False,
+                            )
+                            track_report["results"].append({"level": 3, "response": r3})
+                else:
                     if finding.get("intro_commit"):
                         track_report["results"].append(
                             {
@@ -126,9 +180,11 @@ class CompetitionOrchestrator:
             submissions.append(track_report)
 
         return {
+            "game_id": game_id,
             "challenge_id": challenge_id,
             "repo": target.name,
             "mapped_nodes": len(mapped_nodes),
+            "challenge_preflight": challenge_state,
             "audit_summary": audit_summary,
             "dry_run": dry_run,
             "submissions": submissions,
