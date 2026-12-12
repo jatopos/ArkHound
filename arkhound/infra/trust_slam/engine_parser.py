@@ -1,9 +1,12 @@
 """Zero-token VM / Runtime / Web Engine static cartographer (`ENGINE_SUBDIR` mode).
 
 Designed for C/C++ language runtimes, JS/ArkTS engines (`arkcompiler_ets_runtime/ecmascript/*`),
-and browser engines (`web_webview`) where vulnerabilities live in both `.cpp` and `.h`/`-inl.h`
-files across TypedArray/ArrayBuffer operations, JSON/Number/UTF/RegExp parsers, GC handle
-lifetimes, exception propagation, integer casts, and recursive descent stacks.
+and browser engines (`web_webview`) where multiple vulnerabilities concentrate inside compact
+parser/helper classes across `.cpp` and implementation `.h`/`-inl.h` files.
+
+Uses **100%-Coverage Function-Aligned Cohesive Windows** so no function (e.g. `SerializeJSONProperty`,
+`ParseNumber`, `CheckBackslash`, `ErrorCommonConstructor`) is ever silently dropped by narrow regexes
+and intra-class invariants (`current_`/`range_`/`stack_`/`gap_`) remain visible together.
 """
 
 from __future__ import annotations
@@ -34,16 +37,16 @@ TYPED_ARRAY_BUF_RE = re.compile(
 JS_REENTRANT_CALL_RE = re.compile(
     r"\b(?:ToNumber|ToBigInt|ToIndex|ToInteger|ToInt32|ToUint32|ToString|ToObject|ToPrimitive|"
     r"GetProperty|SetProperty|FastGetProperty|FastSetProperty|DeleteProperty|Call|Construct|"
-    r"CreateArray|GetLengthFromArrayLike|SpeciesConstructor|Invoke)\s*\("
+    r"CreateArray|GetLengthFromArrayLike|SpeciesConstructor|Invoke|GetPrototype|HasProperty)\s*\("
 )
 DETACHED_CHECK_RE = re.compile(r"\b(?:IsDetachedBuffer|ValidateTypedArray|CheckDetached)\b")
 ABRUPT_CHECK_RE = re.compile(
     r"\b(?:RETURN_EXCEPTION_IF_ABRUPT_COMPLETION|RETURN_VALUE_IF_ABRUPT_COMPLETION|"
-    r"RETURN_IF_ABRUPT_COMPLETION|HasPendingException|HAS_PENDING_EXCEPTION)\b"
+    r"RETURN_IF_ABRUPT_COMPLETION|RETURN_HANDLE_IF_ABRUPT_COMPLETION|HasPendingException|HAS_PENDING_EXCEPTION)\b"
 )
 GC_ALLOC_RE = re.compile(
     r"(?:factory->New|GetFactory\(\)->New|NewFromUtf8|NewFromUtf16|NewTaggedArray|"
-    r"NewJSArray|NewJSObject|CreateFromString|ToString\s*\(|Allocate)"
+    r"NewJSArray|NewJSObject|CreateFromString|ToString\s*\(|Allocate|Flatten)"
 )
 RAW_PTR_ACCESS_RE = re.compile(
     r"\b(?:GetDataUtf8|GetDataUtf16|GetDataLatin1|GetDataPoint|TaggedObject\s*\*|JSTaggedValue\s*\*|"
@@ -51,7 +54,8 @@ RAW_PTR_ACCESS_RE = re.compile(
 )
 PARSER_BUFFER_RE = re.compile(
     r"\b(?:memcpy|memcpy_s|memmove|memmove_s|memset_s|Span<|ParseValue|ParseObject|ParseArray|"
-    r"ParseString|ParseNumber|SerializeJSON|Append|current_|end_|range_|begin_|ReadUint|WriteUint)\b"
+    r"ParseString|ParseNumber|SerializeJSON|Serialize|Stringify|Backslash|Append|current_|end_|range_|begin_|"
+    r"ReadUint|WriteUint|Grisu|Dtoa|Utf8|Utf16|FromUtf|BigInt|ErrorCommonConstructor)\b"
 )
 ARITH_CAST_RE = re.compile(
     r"(?:static_cast<(?:u?int(?:8|16|32|64)_t|size_t|int|uint32_t|double)>|reinterpret_cast<|<<|>>|\*\s*sizeof|/\s*[A-Za-z_])"
@@ -59,8 +63,8 @@ ARITH_CAST_RE = re.compile(
 TYPE_CAST_DEREF_RE = re.compile(
     r"(?:\b[A-Za-z_]\w*::Cast\s*\(|->GetData|->GetElement|->SetElement|->GetLength|\[[^\]]+\])"
 )
-NULL_OR_TYPE_GUARD_RE = re.compile(
-    r"\b(?:nullptr|NULL|IsUndefined|IsNull|IsHole|IsHeapObject|IsException|IsECMAObject|IsJSArray)\b"
+FATAL_OR_ASSERT_RE = re.compile(
+    r"\b(?:LOG_ECMA\s*\(\s*FATAL|UNREACHABLE\s*\(|CHECK_NO_GC|FATAL_IF|ASSERT_PRINT|ASSERT\s*\()"
 )
 
 
@@ -75,108 +79,196 @@ def _iter_engine_files(scan_root: Path) -> list[Path]:
     return sorted(out)
 
 
+def _score_code_block(body: str, func_names: list[str]) -> tuple[float, list[str]]:
+    """Compute zero-token VM/Engine vulnerability risk score & signals for a code window."""
+    signals: list[str] = []
+    score = 40.0
+
+    has_ta = bool(TYPED_ARRAY_BUF_RE.search(body))
+    reentrant_hits = len(JS_REENTRANT_CALL_RE.findall(body))
+    if has_ta and reentrant_hits >= 1:
+        if not DETACHED_CHECK_RE.search(body):
+            signals.append("vm_detached_buffer_or_reentrancy_risk")
+            score += 40.0
+        else:
+            signals.append("vm_typedarray_reentrant_ops")
+            score += 24.0
+    elif has_ta:
+        signals.append("vm_typedarray_memory_ops")
+        score += 18.0
+
+    abrupt_hits = len(ABRUPT_CHECK_RE.findall(body))
+    if reentrant_hits >= 2 and abrupt_hits < reentrant_hits:
+        signals.append(f"vm_missing_abrupt_check:{reentrant_hits}_calls/{abrupt_hits}_checks")
+        score += 28.0
+
+    raw_m = RAW_PTR_ACCESS_RE.search(body)
+    gc_m = GC_ALLOC_RE.search(body)
+    if raw_m and gc_m and raw_m.start() < gc_m.start():
+        signals.append("vm_raw_ptr_across_gc_alloc")
+        score += 32.0
+
+    has_loop = bool(re.search(r"\b(?:for|while)\s*\(", body))
+    is_recursive = any(
+        bool(re.search(rf"\b{re.escape(fn.split('::')[-1])}\s*\(", body))
+        for fn in func_names
+        if len(fn.split("::")[-1]) >= 4
+    )
+    if PARSER_BUFFER_RE.search(body) and (has_loop or is_recursive):
+        signals.append("vm_parser_buffer_or_recursion_ops")
+        score += 28.0
+
+    if ARITH_CAST_RE.search(body) and (has_loop or has_ta or PARSER_BUFFER_RE.search(body)):
+        signals.append("vm_integer_cast_or_shift_arith")
+        score += 18.0
+
+    if TYPE_CAST_DEREF_RE.search(body):
+        signals.append("vm_cast_or_indexed_access")
+        score += 14.0
+
+    if FATAL_OR_ASSERT_RE.search(body):
+        signals.append("vm_fatal_or_unreachable_guard")
+        score += 12.0
+
+    return round(score, 2), signals
+
+
+def _extract_functions(text: str, *, is_header: bool) -> list[tuple[int, int, str]]:
+    """Return sorted, non-overlapping (start_line, end_line, symbol) tuples for all real functions."""
+    matches = list(FUNC_DEF_RE.finditer(text))
+    if is_header:
+        matches.extend(INLINE_METHOD_RE.finditer(text))
+
+    funcs: list[tuple[int, int, str]] = []
+    seen_starts: set[int] = set()
+    for m in matches:
+        symbol = m.group(1)
+        short_name = symbol.split("::")[-1]
+        if short_name in CPP_KEYWORDS or len(short_name) < 3:
+            continue
+        start_line = _offset_to_line(text, m.start())
+        if start_line in seen_starts:
+            continue
+        open_brace = m.end() - 1
+        close_brace = _find_matching_brace(text, open_brace)
+        end_line = _offset_to_line(text, close_brace)
+        if end_line - start_line < 3:
+            continue
+        seen_starts.add(start_line)
+        funcs.append((start_line, end_line, symbol))
+
+    funcs.sort(key=lambda x: (x[0], -(x[1] - x[0])))
+    # Drop nested definitions inside an outer function range
+    deduped: list[tuple[int, int, str]] = []
+    last_end = -1
+    for sl, el, sym in funcs:
+        if sl <= last_end:
+            continue
+        deduped.append((sl, el, sym))
+        last_end = el
+    return deduped
+
+
 def analyze_engine_subdir(
     repo_root: Path,
     *,
     subdir: str | None = None,
+    target_window_lines: int = 320,
+    max_window_lines: int = 420,
 ) -> list[GenericEntryInfo]:
-    """Extract and prioritize VM/Runtime/Parser functions across `.cpp` and `.h`/`-inl.h` files."""
+    """Partition VM/Engine implementation files into 100%-coverage function-aligned cohesive windows."""
     scan_root = (repo_root / subdir) if subdir else repo_root
     if not scan_root.exists():
         return []
 
     entries: list[GenericEntryInfo] = []
-    seen: set[tuple[str, int]] = set()
 
     for src_file in _iter_engine_files(scan_root):
         text = src_file.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+        total_lines = len(lines)
+        if total_lines < 20:
+            continue
+
         rel_path = src_file.relative_to(repo_root).as_posix()
         is_header = src_file.suffix.lower() in {".h", ".hpp"}
+        funcs = _extract_functions(text, is_header=is_header)
 
-        matches = list(FUNC_DEF_RE.finditer(text))
-        if is_header:
-            matches.extend(INLINE_METHOD_RE.finditer(text))
-
-        for m in matches:
-            symbol = m.group(1)
-            short_name = symbol.split("::")[-1]
-            if short_name in CPP_KEYWORDS or len(short_name) < 3:
+        # Skip pure declaration-only headers that contain almost no executable function bodies
+        func_body_lines = sum(el - sl + 1 for sl, el, _ in funcs)
+        if is_header and func_body_lines < 25:
+            # Keep headers that define substantial inline/macro logic (e.g. >120 lines with pointers/casts/loops)
+            if total_lines < 120 or not (PARSER_BUFFER_RE.search(text) or RAW_PTR_ACCESS_RE.search(text) or ARITH_CAST_RE.search(text)):
                 continue
-            open_brace = m.end() - 1
-            start_line = _offset_to_line(text, m.start())
-            if (rel_path, start_line) in seen:
-                continue
-            close_brace = _find_matching_brace(text, open_brace)
-            end_line = _offset_to_line(text, close_brace)
-            body_lines = end_line - start_line
-            if body_lines < 6:
-                continue
-            seen.add((rel_path, start_line))
-            body = text[open_brace : close_brace + 1]
 
-            signals: list[str] = []
-            score = 25.0
-
-            # 1. TypedArray / ArrayBuffer detached-buffer & re-entrancy hazard
-            has_ta = bool(TYPED_ARRAY_BUF_RE.search(body))
-            reentrant_hits = len(JS_REENTRANT_CALL_RE.findall(body))
-            if has_ta and reentrant_hits >= 1:
-                if not DETACHED_CHECK_RE.search(body):
-                    signals.append("vm_detached_buffer_or_reentrancy_risk")
-                    score += 45.0
+        # Build function-aligned cohesive windows covering 100% of executable regions in the file
+        windows: list[tuple[int, int, list[str]]] = []
+        if not funcs:
+            # Fallback line-chunked window for macro-heavy or template-heavy implementation headers
+            cur = 1
+            while cur <= total_lines:
+                end = min(total_lines, cur + target_window_lines - 1)
+                windows.append((cur, end, [src_file.stem]))
+                if end >= total_lines:
+                    break
+                cur = end - 25
+        else:
+            # Group consecutive functions into windows of ~target_window_lines (never exceeding max_window_lines unless 1 huge func)
+            w_start = max(1, funcs[0][0] - 5)
+            w_end = funcs[0][1]
+            w_syms = [funcs[0][2]]
+            for sl, el, sym in funcs[1:]:
+                proposed_end = max(w_end, el)
+                if (proposed_end - w_start + 1) <= target_window_lines or (
+                    (w_end - w_start + 1) < 120 and (proposed_end - w_start + 1) <= max_window_lines
+                ):
+                    w_end = proposed_end
+                    w_syms.append(sym)
                 else:
-                    signals.append("vm_typedarray_reentrant_ops")
-                    score += 25.0
-            elif has_ta:
-                signals.append("vm_typedarray_memory_ops")
-                score += 20.0
+                    windows.append((w_start, w_end, w_syms))
+                    w_start = max(1, sl - 3)
+                    w_end = el
+                    w_syms = [sym]
+            windows.append((w_start, w_end, w_syms))
 
-            # 2. Missing abrupt-completion (JS exception) propagation check
-            abrupt_hits = len(ABRUPT_CHECK_RE.findall(body))
-            if reentrant_hits >= 2 and abrupt_hits < reentrant_hits:
-                signals.append(f"vm_missing_abrupt_check:{reentrant_hits}_calls/{abrupt_hits}_checks")
-                score += 30.0
+            # Split any single ultra-long window (> max_window_lines + 40) with 30-line overlap so nothing truncates
+            final_windows: list[tuple[int, int, list[str]]] = []
+            for ws, we, wsyms in windows:
+                if (we - ws + 1) <= max_window_lines + 40:
+                    final_windows.append((ws, we, wsyms))
+                else:
+                    cur = ws
+                    while cur <= we:
+                        chunk_end = min(we, cur + target_window_lines - 1)
+                        final_windows.append((cur, chunk_end, wsyms))
+                        if chunk_end >= we:
+                            break
+                        cur = chunk_end - 30
+            windows = final_windows
 
-            # 3. Raw pointer held across GC allocation
-            raw_m = RAW_PTR_ACCESS_RE.search(body)
-            gc_m = GC_ALLOC_RE.search(body)
-            if raw_m and gc_m and raw_m.start() < gc_m.start():
-                signals.append("vm_raw_ptr_across_gc_alloc")
-                score += 35.0
-
-            # 4. Parser / buffer / recursion loop hazards (OOB / stack overflow)
-            has_loop = bool(re.search(r"\b(?:for|while)\s*\(", body))
-            is_recursive = bool(re.search(rf"\b{re.escape(short_name)}\s*\(", body[1:]))
-            if PARSER_BUFFER_RE.search(body) and (has_loop or is_recursive):
-                signals.append("vm_parser_recursion_or_buffer_loop" if is_recursive else "vm_parser_buffer_loop")
-                score += 30.0 if is_recursive else 22.0
-            elif is_recursive:
-                signals.append("vm_unbounded_recursion_risk")
-                score += 25.0
-
-            # 5. Narrowing cast / integer / shift arithmetic
-            if ARITH_CAST_RE.search(body) and (has_loop or has_ta or PARSER_BUFFER_RE.search(body)):
-                signals.append("vm_integer_cast_or_shift_arith")
-                score += 20.0
-
-            # 6. Unsafe Cast / pointer indexing with sparse guards
-            if TYPE_CAST_DEREF_RE.search(body) and not NULL_OR_TYPE_GUARD_RE.search(body):
-                signals.append("vm_unchecked_cast_or_index")
-                score += 20.0
-
+        for idx, (ws, we, wsyms) in enumerate(windows, start=1):
+            snippet = "\n".join(lines[ws - 1 : we])
+            score, signals = _score_code_block(snippet, wsyms)
+            if not is_header:
+                score += 10.0  # Implementation .cpp files slightly ahead of .h files on ties
             if not signals:
-                continue
+                signals = ["engine_window_full_coverage"]
 
-            # Reward meatier functions where real VM/parser bugs concentrate
-            if body_lines >= 25:
-                score += 10.0
+            # Concise, readable symbol summarizing the window's key functions
+            short_syms = [s.split("::")[-1] for s in wsyms]
+            if len(short_syms) <= 3:
+                win_label = "+".join(short_syms)
+            else:
+                win_label = f"{short_syms[0]}..{short_syms[-1]}({len(short_syms)}funcs)"
+            if len(windows) > 1:
+                win_label = f"{src_file.stem}#W{idx}:{win_label}"
 
             entries.append(
                 GenericEntryInfo(
                     file_path=rel_path,
-                    symbol=symbol,
-                    start_line=start_line,
-                    end_line=end_line,
+                    symbol=win_label[:96],
+                    start_line=ws,
+                    end_line=we,
                     archetype="ENGINE_SUBDIR",
                     risk_signals=signals,
                     score_bonus=round(score, 2),

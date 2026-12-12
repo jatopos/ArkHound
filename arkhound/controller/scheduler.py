@@ -180,19 +180,24 @@ class CyberneticScheduler:
         repo_root = self.cfg.resolve_repo_path(node.repo)
         observer = Observer(self.db, repo_root)
         # Pre-load ±25/±30 lines so sibling methods (e.g. Lock-Delta twins) and file globals are visible on Turn 1!
+        is_engine_window = node.archetype == "ENGINE_SUBDIR"
         src_slice = self._read_source_slice(
             repo_root,
             node.file_path,
             node.start_line,
             node.end_line,
-            pad_before=25,
-            pad_after=30,
-            max_lines=190,
+            pad_before=15 if is_engine_window else 25,
+            pad_after=15 if is_engine_window else 30,
+            max_lines=480 if is_engine_window else 240,
         )
         onsite = mode == "onsite"
         candidates: list[FindingRecord] = []
         triage_conf = 0.0
         triage_escalate = True
+
+        # Cohesive ENGINE_SUBDIR windows go directly to focused multi-bug DeepAudit -> independent Falsifier
+        if is_engine_window and (node.end_line - node.start_line) >= 60:
+            skip_triage = True
 
         if not skip_triage:
             # Stage 1: Tier-1 fast triage (capped turns; pre-loaded context cuts round-trips sharply)
@@ -265,7 +270,7 @@ class CyberneticScheduler:
                 continue
             seen_loc.add(loc)
             deduped.append(c)
-        candidates = deduped[:4] if onsite else deduped
+        candidates = deduped[:6] if onsite else deduped
 
         # Stage 3: Tier-3 Cold-Start Independent Falsifier
         self.db.update_node_status(node.node_id, "CANDIDATE", assigned_tier=3)
@@ -447,7 +452,7 @@ class CyberneticScheduler:
             for key, grp in cluster_nodes.items():
                 small: list[SurfaceNode] = []
                 for n in grp:
-                    if (n.end_line - n.start_line) <= 65:
+                    if n.archetype != "ENGINE_SUBDIR" and (n.end_line - n.start_line) <= 65:
                         small.append(n)
                     else:
                         work_items.append((n, False))
