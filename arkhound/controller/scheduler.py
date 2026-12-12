@@ -146,12 +146,15 @@ class CyberneticScheduler:
         git_engine = SemBisectEngine(git_root)
 
         for finding in candidates:
+            falsify_slice = self._read_source_slice(
+                repo_root, finding.file_path, finding.trigger_line - 40, finding.trigger_line + 35
+            )
             falsify_res = await self.runner.run(
                 repo=node.repo,
                 repo_root=repo_root,
                 pattern="falsify",
                 tier=3,
-                task_prompt=build_falsifier_task(finding, node),
+                task_prompt=build_falsifier_task(finding, node, source_context=falsify_slice),
                 cached_prefix="",  # Cold-start: intentionally no anchoring prefix from triage/deep audit
                 max_turns=min(10, self.cfg.budget.max_worker_turns),
                 meter_extra=f"falsify={finding.finding_id}",

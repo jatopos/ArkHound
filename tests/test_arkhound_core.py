@@ -31,7 +31,7 @@ from arkhound.controller import (
 )
 from arkhound.eval import evaluate_nday_benchmark, render_stats_html, render_stats_markdown
 from arkhound.harness.model_router import LLMResponse
-from arkhound.harness.runner import WorkerRunner
+from arkhound.harness.runner import WorkerRunner, extract_tool_calls
 from arkhound.harness.tools import RepoReadOnlyTools
 from arkhound.controller.watchdog import ZeroStrategyWatchdog
 from arkhound.infra.git_archaeology import SemBisectEngine
@@ -634,6 +634,23 @@ class TestWorkerRunnerAndWatchdog(unittest.TestCase):
                 self.assertEqual(res.tool_calls_count, 1)
                 self.assertIn('"verdict": "CLEAN"', res.final_text)
                 self.assertTrue(res.jsonl_log_path.is_file())
+
+                # Verify DeepSeek DSML XML invoke and DSML-terminated <tool_call> parsing
+                dsml_xml = (
+                    '<｜｜DSML｜｜ invoke name="read_lines">'
+                    '<｜｜DSML｜｜ parameter name="file_path" string="true">sample.cpp</｜｜DSML｜｜ parameter>'
+                    '<｜｜DSML｜｜ parameter name="start_line" string="false">1</｜｜DSML｜｜ parameter>'
+                    '</｜｜DSML｜｜ invoke>'
+                )
+                self.assertEqual(
+                    extract_tool_calls(dsml_xml),
+                    [("read_lines", {"file_path": "sample.cpp", "start_line": 1})],
+                )
+                dsml_broken = '<tool_call>{"name": "find_callers", "args": {"symbol": "Foo"}}</｜｜DSML｜｜ invoke>'
+                self.assertEqual(
+                    extract_tool_calls(dsml_broken),
+                    [("find_callers", {"symbol": "Foo"})],
+                )
 
                 # Watchdog recovers from a transient crash on attempt 1 and completes on attempt 2
                 attempts = {"n": 0}

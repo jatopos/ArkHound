@@ -184,7 +184,11 @@ Return ONLY one ```json``` block with the exact schema:
 ```"""
 
 
-def build_falsifier_task(finding: FindingRecord, node: SurfaceNode | None) -> str:
+def build_falsifier_task(
+    finding: FindingRecord,
+    node: SurfaceNode | None,
+    source_context: str = "",
+) -> str:
     """Tier-3 cold-start adversarial falsification prompt (zero upstream dialogue bias)."""
     selinux_info = json.dumps(node.selinux_callers) if node else "[]"
     archetype = node.archetype if node else "SA_IPC"
@@ -199,6 +203,11 @@ def build_falsifier_task(finding: FindingRecord, node: SurfaceNode | None) -> st
             "2. Search callers and upstream entry points to check whether an untrusted external caller can\n"
             "   actually reach this line with attacker-controlled input (reject self-triggering / internal-only paths)."
         )
+    src_section = (
+        f"\n### Baseline Source Context Around `{finding.file_path}:{finding.trigger_line}`\n```cpp\n{source_context}\n```\n"
+        if source_context
+        else ""
+    )
     return f"""## Task: Cold-Start Independent Adversarial Falsification (Disprove First)
 You have NO prior conversation context. Your primary job is to **disprove** the candidate finding
 below and eliminate false positives, nonexistent flaws, or Trap answers.
@@ -211,8 +220,8 @@ below and eliminate false positives, nonexistent flaws, or Trap answers.
 - claimed root cause: `{finding.root_cause}`
 - claimed CWE: `{finding.cwe_id}`
 - SELinux callers on entry SA: `{selinux_info}`
-
-### Mandatory Verification Steps (use tools to inspect raw files directly)
+{src_section}
+### Mandatory Verification Steps (use tools to inspect raw files, headers, and callers directly)
 1. Confirm `{finding.file_path}:{finding.trigger_line}` exists and matches the claimed code (refine `verified_trigger_line` if the exact faulty statement is on an adjacent line).
 {step2}
 3. Check for hidden guards: null checks, caller-side permission checks, wrapper validation, safe integer bounds,

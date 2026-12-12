@@ -24,7 +24,83 @@ from arkhound.controller.state_db import StateDB
 from .model_router import VOIModelRouter
 from .tools import RepoReadOnlyTools
 
-TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+TOOL_CALL_OPEN_RE = re.compile(r"<tool_call>\s*", re.IGNORECASE)
+DSML_INVOKE_RE = re.compile(
+    r"<[|｜]+DSML[|｜]+\s*invoke\s+name=\"([^\"]+)\"\s*>(.*?)</[|｜]+DSML[|｜]+\s*invoke\s*>",
+    re.DOTALL,
+)
+DSML_PARAM_RE = re.compile(
+    r"<[|｜]+DSML[|｜]+\s*parameter\s+name=\"([^\"]+)\"(?:\s+string=\"(true|false)\")?\s*>(.*?)</[|｜]+DSML[|｜]+\s*parameter\s*>",
+    re.DOTALL,
+)
+KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "read_lines",
+        "search_code",
+        "find_definition",
+        "find_callers",
+        "find_files",
+        "git_blame_line",
+        "read_skill_card",
+        "prune_context",
+    }
+)
+
+
+def extract_tool_calls(text: str) -> list[tuple[str, dict[str, Any]]]:
+    """Parse tool calls across standard `<tool_call>{...}`, DSML XML invokes, and unclosed tags."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+    decoder = json.JSONDecoder()
+
+    # 1. Standard / unclosed / DSML-terminated `<tool_call>{...}` via balanced raw_decode
+    for m in TOOL_CALL_OPEN_RE.finditer(text):
+        pos = m.end()
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+        if pos >= len(text) or text[pos] != "{":
+            continue
+        try:
+            obj, _ = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("name"):
+            t_name = str(obj["name"]).strip()
+            t_args = obj.get("args") if isinstance(obj.get("args"), dict) else {}
+            calls.append((t_name, t_args))
+
+    # 2. DeepSeek native DSML XML invoke syntax (`<｜DSML｜invoke name="...">`)
+    if not calls:
+        for inv_m in DSML_INVOKE_RE.finditer(text):
+            t_name = inv_m.group(1).strip()
+            body = inv_m.group(2)
+            t_args: dict[str, Any] = {}
+            for pm in DSML_PARAM_RE.finditer(body):
+                p_name = pm.group(1).strip()
+                is_str = pm.group(2)
+                raw_val = pm.group(3).strip()
+                if is_str == "false":
+                    try:
+                        t_args[p_name] = json.loads(raw_val)
+                    except json.JSONDecodeError:
+                        t_args[p_name] = raw_val
+                else:
+                    t_args[p_name] = raw_val
+            if t_name:
+                calls.append((t_name, t_args))
+
+    # 3. Bare single-tool JSON fallback (e.g. `{"name": "read_lines", "args": {...}}`)
+    if not calls:
+        parsed = extract_json_payload(text)
+        if (
+            isinstance(parsed, dict)
+            and str(parsed.get("name", "")) in KNOWN_TOOL_NAMES
+            and isinstance(parsed.get("args"), dict)
+            and "verdict" not in parsed
+            and "findings" not in parsed
+        ):
+            calls.append((str(parsed["name"]), parsed["args"]))
+
+    return calls
 
 MINIMAL_SYSTEM_PROMPT = """You are a senior systems security auditor analyzing OpenHarmony C/C++ source code.
 Verify every claim directly against source files using the read-only inspection tools below.
@@ -162,8 +238,8 @@ class WorkerRunner:
                 },
             )
 
-            raw_calls = TOOL_CALL_RE.findall(resp.text)
-            if not raw_calls:
+            parsed_calls = extract_tool_calls(resp.text)
+            if not parsed_calls:
                 if extract_json_payload(resp.text) is None and not repaired_once and turn < turn_cap:
                     repaired_once = True
                     messages.append({"role": "assistant", "content": resp.text})
@@ -183,15 +259,7 @@ class WorkerRunner:
             tool_outputs: list[str] = []
             pruned_summary: str | None = None
 
-            for raw_json in raw_calls[:6]:
-                try:
-                    call_obj = json.loads(raw_json)
-                    t_name = str(call_obj.get("name", ""))
-                    t_args = call_obj.get("args") or {}
-                except json.JSONDecodeError as exc:
-                    tool_outputs.append(f"[TOOL_PARSE_ERROR] {exc}")
-                    continue
-
+            for t_name, t_args in parsed_calls[:6]:
                 tool_calls_count += 1
                 if t_name == "prune_context":
                     pruned_summary = str(t_args.get("keep_summary", "")).strip()
