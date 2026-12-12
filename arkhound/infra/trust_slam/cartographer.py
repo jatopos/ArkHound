@@ -151,6 +151,13 @@ class TrustSlamCartographer:
                 score -= 5.0
             if h.sensitive_sinks:
                 score += 15.0
+            # Downweight client-side CallbackStub / frameworks stubs so privileged SA server stubs under services/ rank first
+            cls_low = h.class_name.lower()
+            path_low = h.file_path.lower()
+            if "callback" in cls_low or "callback_stub" in path_low or "listener_stub" in path_low:
+                score -= 35.0
+            elif path_low.startswith("frameworks/") and not path_low.startswith("services/"):
+                score -= 20.0
 
             node_id = f"{target.name}::{h.class_name}::{h.method_name}::{h.ipc_code or h.start_line}"
             nodes.append(

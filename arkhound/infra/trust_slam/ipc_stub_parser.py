@@ -30,7 +30,7 @@ SWITCH_CASE_RE = re.compile(
 )
 
 PARCEL_READ_RE = re.compile(
-    r"\b(?:data|parcel|reply)\s*(?:\.|->)\s*(Read(?:Int8|Int16|Int32|Int64|Uint8|Uint16|Uint32|Uint64|"
+    r"\b(?:data|parcel|inData|request)\s*(?:\.|->)\s*(Read(?:Int8|Int16|Int32|Int64|Uint8|Uint16|Uint32|Uint64|"
     r"Bool|Float|Double|String|String16|StringVector|Int32Vector|Uint32Vector|RawData|Buffer|"
     r"UnpadBuffer|FileDescriptor|Parcelable|StrongParcelable|RemoteObject|InterfaceToken|CString))\s*\("
 )
@@ -206,7 +206,10 @@ def recompute_privilege_deltas(handlers: list[StubHandlerInfo]) -> None:
 
 
 def analyze_stub_file(file_path: Path, repo_root: Path) -> list[StubHandlerInfo]:
-    """Extract IPC stub handlers and Pre-Auth Parcel read counts."""
+    """Extract IPC stub handlers and Pre-Auth Parcel read counts (excludes client-side *Proxy classes)."""
+    fname_lower = file_path.name.lower()
+    if fname_lower.endswith("_proxy.cpp") or fname_lower.endswith("proxy.cpp"):
+        return []
     text = file_path.read_text(encoding="utf-8", errors="replace")
     if "OnRemoteRequest" not in text and "MessageParcel" not in text:
         return []
@@ -224,6 +227,8 @@ def analyze_stub_file(file_path: Path, repo_root: Path) -> list[StubHandlerInfo]
         class_name = match.group(1)
         method_name = match.group(2)
         params = match.group(3)
+        if class_name.endswith("Proxy"):
+            continue
         if "MessageParcel" not in params and method_name != "OnRemoteRequest" and method_name not in method_to_code:
             continue
 
