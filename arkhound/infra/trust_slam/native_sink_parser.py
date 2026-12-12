@@ -63,6 +63,16 @@ ALLOC_ARITH_RE = re.compile(
     r"\b(?:malloc|calloc|realloc|memcpy|memcpy_s|new\s+[\w:]+\[)\s*\([^;\n]*[*+][^;\n]*\)"
 )
 MAP_BRACKET_DEREF_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\[[^\]\n]+\]\s*->")
+# Root-daemon / OS-service high-risk sinks (CWE-78 cmd exec, CWE-22/59 privileged fs/mount, CWE-125/787 ioctl/RawData)
+PRIV_CMD_EXEC_RE = re.compile(r"\b(?:ForkExec|ForkExecWithExit|popen|system|execvp|execv|execl|execlp)\s*\(")
+PRIV_FS_MOUNT_RE = re.compile(
+    r"\b(?:mount|umount|umount2|unlink|unlinkat|rmdir|remove|chown|lchown|chmod|fchmod|rename|symlink|symlinkat)\s*\("
+)
+PATH_TRAVERSAL_GUARD_RE = re.compile(
+    r"\b(?:realpath|canonical|IsValidPath|CheckPath|NormalizePath|PathToRealPath)\b|\"\.\.\"|\.\./"
+)
+IOCTL_OR_RAWDATA_RE = re.compile(r"\b(?:ioctl|StorageFileRawData|Unmarshalling|ReadRawData|ReadBuffer|memcpy_s|memmove_s)\s*\(")
+DYNAMIC_PATH_OR_CMD_RE = re.compile(r"(?:\+|\bStringPrintf\b|\bsnprintf\b|\bpush_back\b|\bemplace_back\b|\.c_str\s*\(\))")
 FD_OPEN_RE = re.compile(r"\b(socketpair|socket|open|openat|dup|dup2|CreateFd)\s*\(")
 DIV_VAR_RE = re.compile(r"(?<!/)/\s*([A-Za-z_]\w*)\b(?!/)")
 PARCEL_INT_READ_RE = re.compile(
@@ -296,6 +306,27 @@ def analyze_native_sinks(
             if FD_OPEN_RE.search(body) and body.count("return ") >= 2 and "close(" not in body:
                 signals.append("potential_fd_leak_on_early_return")
                 bonus += 20.0
+
+            # Root-daemon command execution with dynamic arguments (CWE-78)
+            if PRIV_CMD_EXEC_RE.search(body) and DYNAMIC_PATH_OR_CMD_RE.search(body):
+                signals.append("privileged_cmd_exec")
+                bonus += 42.0
+
+            # Privileged filesystem / mount / unlink / chown / symlink op lacking path-traversal/canonicalization guard (CWE-22/59)
+            if (
+                PRIV_FS_MOUNT_RE.search(body)
+                and DYNAMIC_PATH_OR_CMD_RE.search(body)
+                and not PATH_TRAVERSAL_GUARD_RE.search(body)
+            ):
+                signals.append("privileged_fs_or_mount_op")
+                bonus += 36.0
+
+            # Kernel ioctl / RawData / Unmarshalling / variable-length buffer copy (CWE-787/125/190)
+            if IOCTL_OR_RAWDATA_RE.search(body) and (
+                "reinterpret_cast" in body or "static_cast<" in body or "RawData" in body or "ioctl(" in body
+            ):
+                signals.append("ioctl_or_rawdata_buffer_op")
+                bonus += 30.0
 
             # Parcel integer read flowing into alloc/resize/copy/index without obvious upper-bound guard
             for pm in PARCEL_INT_READ_RE.finditer(body):
