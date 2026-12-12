@@ -21,9 +21,9 @@ TEST_DIRS = {"test", "tests", "unittest", "fuzztest", "mock", "mocks", "benchmar
 # Inline class method definitions inside `.h` / `-inl.h` files (indented, no `Class::` prefix)
 INLINE_METHOD_RE = re.compile(
     r"^[ \t]{2,8}(?:(?:static|inline|virtual|constexpr)\s+)*"
-    r"(?:[\w:<>&*]+[ \t]+)+?"
+    r"(?:[\w:<>&*,]+[ \t]+)+?"
     r"([A-Za-z_]\w*)[ \t]*"
-    r"\(([^;{}]{0,300})\)[ \t]*(?:const[ \t]*)?(?:\r?\n[ \t]*)?\{",
+    r"\(([^;{}]{0,600})\)[ \t]*(?:const[ \t]*)?(?:\r?\n[ \t]*)?\{",
     re.MULTILINE,
 )
 

@@ -35,11 +35,11 @@ CPP_KEYWORDS = frozenset(
     }
 )
 
-# Matches both K&R and OpenHarmony Allman multi-line C/C++ function definitions without multiline backtracking.
+# Matches both K&R and OpenHarmony Allman multi-line C/C++ function definitions (including template class qualifiers) without multiline backtracking.
 FUNC_DEF_RE = re.compile(
-    r"^[ \t]*(?:[\w:<>&*]+[ \t]+)+?"
-    r"((?:[A-Za-z_]\w*::)*~?[A-Za-z_]\w*)[ \t]*"
-    r"\(([^;{}]{0,300})\)[ \t]*(?:const[ \t]*)?(?:override[ \t]*)?(?:final[ \t]*)?(?:noexcept(?:\([^)]*\))?[ \t]*)?(?:\r?\n[ \t]*)?\{",
+    r"^[ \t]*(?:[\w:<>&*,]+[ \t]+)+?"
+    r"((?:[A-Za-z_]\w*(?:<[^<>;{}\r\n]{1,80}>)?::)*~?[A-Za-z_]\w*)[ \t]*"
+    r"\(([^;{}]{0,600})\)[ \t]*(?:const[ \t]*)?(?:override[ \t]*)?(?:final[ \t]*)?(?:noexcept(?:\([^)]*\))?[ \t]*)?(?:\r?\n[ \t]*)?\{",
     re.MULTILINE,
 )
 
