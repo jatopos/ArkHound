@@ -575,9 +575,9 @@ class CyberneticScheduler:
                     max_per_seed=3,
                     max_total=12,
                 )
-                for vn in vnodes:
-                    self.db.upsert_surface_node(vn)
-                    variant_nodes.append(vn)
+                if vnodes:
+                    self.db.upsert_surface_nodes(vnodes)
+                    variant_nodes.extend(vnodes)
 
             if variant_nodes:
                 vqueue: asyncio.Queue[SurfaceNode] = asyncio.Queue()
