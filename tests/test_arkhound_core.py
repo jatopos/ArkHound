@@ -1013,6 +1013,25 @@ class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
                 rtools = RepoReadOnlyTools(repo_root)
                 def_out = rtools.find_definition("JsonParser::ParseNumber")
                 self.assertIn("json_parser.cpp:2", def_out)
+
+                # 6. Onsite Nday Precision Re-Ranker demotes low-yield smells & daemon-auth noise and caps clusters
+                from arkhound.controller.competition_mode import rank_onsite_candidates
+
+                ranked = rank_onsite_candidates(
+                    [
+                        {"finding_id": "smell", "file_path": "a.cpp", "trigger_line": 10, "cwe_id": "CWE-457", "severity_est": "MEDIUM", "confidence": 0.90},
+                        {"finding_id": "daemon_auth1", "file_path": "storage_daemon_provider.cpp", "trigger_line": 20, "cwe_id": "CWE-862", "severity_est": "HIGH", "confidence": 0.85},
+                        {"finding_id": "daemon_auth2", "file_path": "storage_daemon_provider.cpp", "trigger_line": 30, "cwe_id": "CWE-862", "severity_est": "HIGH", "confidence": 0.84},
+                        {"finding_id": "daemon_auth3", "file_path": "storage_daemon_provider.cpp", "trigger_line": 40, "cwe_id": "CWE-862", "severity_est": "HIGH", "confidence": 0.83},
+                        {"finding_id": "real_oob", "file_path": "regexp_executor.cpp", "trigger_line": 120, "cwe_id": "CWE-787", "severity_est": "HIGH", "confidence": 0.80},
+                        {"finding_id": "real_null", "file_path": "medical_native_impl.cpp", "trigger_line": 73, "cwe_id": "CWE-476", "severity_est": "MEDIUM", "confidence": 0.80},
+                    ],
+                    max_per_cluster=2,
+                )
+                self.assertEqual(ranked[0]["finding_id"], "real_oob")
+                self.assertEqual(ranked[1]["finding_id"], "real_null")
+                # 3rd duplicate in same (file, cwe) cluster must be capped out
+                self.assertNotIn("daemon_auth3", [r["finding_id"] for r in ranked])
             finally:
                 db.close()
 

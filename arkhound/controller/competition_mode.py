@@ -1,19 +1,25 @@
 """Timed Onsite / Nday Multi-Track Competition Orchestrator (aligned with OpenHarmony CTF API).
 
-Coordinates:
-1. Live challenge preflight state check (cooldown / lock / ban guard).
-2. OH-TrustSLAM static mapping on the challenge repo.
-3. Cybernetic VOI-Router audit + Cold-Start Falsifier + SemBisect-Blame (L2) + CWE (L3).
-4. Strict trackId-bound sequential submission (L1 -> L2 -> L3) via `CompetitionPlatformClient`:
-   - Auto-prefixes L1 relative path with `target.rel_path` (e.g. `base/sensors/medical_sensor/...`)
-   - Advances to L2/L3 ONLY when L1 is Accepted / FlagSubmitted with a valid `trackId`
-   - Halts track immediately on `banDetected` or `WrongAnswer`
+Coordinates zero-human-intervention onsite runs:
+1. Live challenge preflight state check (cooldown / lock / ban / remaining-budget guard).
+2. OH-TrustSLAM static mapping (auto-inferring archetype & subdir for multi-challenge runs).
+3. Cybernetic VOI-Router audit + Cold-Start Falsifier.
+4. Onsite Nday Precision Re-Ranker (`rank_onsite_candidates`):
+   - Prioritizes high-signal CVE/Pwn CWE families (`CWE-125/787/119/416/415/476/362/190/843/22/78/674/835`)
+   - Demotes low-yield code smells (`CWE-457/775/772/401/248/664/668/770/789`) & internal `*_daemon` CWE-862 noise
+   - Caps each `(file_path, cwe_id)` cluster (`max_per_cluster=2`) so no repeated hypothesis burns the 10-attempt limit
+5. Strict trackId-bound sequential submission (L1 -> Lazy L2 -> L3) with bounded L2/L3 fallback:
+   - L2 tries `[introducing_commit, blame_anchor_commit, exposure_commit_hint]` (max 3 deduped attempts)
+   - L3 tries `[cwe_id, adjacent_cwe]` (max 2 deduped attempts)
+   - Automatically skips already-`Solved` levels and halts immediately on `banDetected` or pre-cooldown ceiling
    - Defaults safely to `dry_run=True` unless explicitly invoked with `--live`.
 """
 
 from __future__ import annotations
 
 import logging
+import time
+from pathlib import Path
 from typing import Any
 
 from arkhound.adapters.platform_client import CompetitionPlatformClient, SubmissionGuardError
@@ -24,6 +30,132 @@ from arkhound.harness.model_router import VOIModelRouter
 from arkhound.infra.trust_slam import TrustSlamCartographer
 
 logger = logging.getLogger(__name__)
+
+HIGH_SIGNAL_NDAY_CWES: frozenset[str] = frozenset(
+    {
+        "CWE-119",
+        "CWE-120",
+        "CWE-121",
+        "CWE-122",
+        "CWE-125",
+        "CWE-190",
+        "CWE-191",
+        "CWE-22",
+        "CWE-362",
+        "CWE-369",
+        "CWE-415",
+        "CWE-416",
+        "CWE-476",
+        "CWE-617",
+        "CWE-674",
+        "CWE-78",
+        "CWE-787",
+        "CWE-835",
+        "CWE-843",
+        "CWE-862",
+        "CWE-863",
+    }
+)
+
+LOW_SIGNAL_SMELL_CWES: frozenset[str] = frozenset(
+    {
+        "CWE-248",
+        "CWE-401",
+        "CWE-457",
+        "CWE-664",
+        "CWE-668",
+        "CWE-770",
+        "CWE-772",
+        "CWE-775",
+        "CWE-789",
+    }
+)
+
+# Bounded CWE fallback map (max 1 adjacent retry on L3 WrongAnswer -> max 2 L3 attempts per hit track)
+CWE_ADJACENT_FALLBACK: dict[str, tuple[str, ...]] = {
+    "CWE-125": ("CWE-119",),
+    "CWE-787": ("CWE-119", "CWE-122"),
+    "CWE-122": ("CWE-787",),
+    "CWE-121": ("CWE-787",),
+    "CWE-120": ("CWE-787",),
+    "CWE-119": ("CWE-125", "CWE-787"),
+    "CWE-362": ("CWE-667",),
+    "CWE-667": ("CWE-362",),
+    "CWE-416": ("CWE-415",),
+    "CWE-415": ("CWE-416",),
+    "CWE-190": ("CWE-191", "CWE-681"),
+    "CWE-681": ("CWE-190",),
+    "CWE-862": ("CWE-863",),
+    "CWE-863": ("CWE-862",),
+    "CWE-843": ("CWE-704",),
+    "CWE-704": ("CWE-843",),
+    "CWE-674": ("CWE-835",),
+}
+
+SEV_TIE_RANK = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
+
+
+def _onsite_precision_score(finding: dict[str, Any]) -> float:
+    """Compute Nday onsite precision score: high-signal Pwn CWEs up, static code smells & daemon-auth noise down."""
+    conf = float(finding.get("confidence") or 0.5)
+    cwe = str(finding.get("cwe_id") or "").strip().upper()
+    fp_lower = str(finding.get("file_path") or "").lower()
+    sev = str(finding.get("severity_est") or "MEDIUM").upper()
+
+    score = conf
+    if cwe in HIGH_SIGNAL_NDAY_CWES:
+        score += 0.14
+    elif cwe in LOW_SIGNAL_SMELL_CWES:
+        score -= 0.25
+
+    # Internal root daemons (`*_daemon*`) are typically SELinux-isolated from normal apps; demote generic auth claims
+    if cwe in {"CWE-862", "CWE-863"} and ("daemon" in fp_lower):
+        score -= 0.24
+
+    # Slight nudge so non-LOW real crashes edge out LOW nits at identical confidence
+    if sev in {"CRITICAL", "HIGH"}:
+        score += 0.04
+    elif sev == "LOW":
+        score -= 0.05
+
+    return round(score, 4)
+
+
+def rank_onsite_candidates(
+    findings: list[dict[str, Any]],
+    *,
+    max_per_cluster: int = 2,
+    max_total: int = 16,
+) -> list[dict[str, Any]]:
+    """Deduplicate, cluster-cap, and precision-rank SURVIVED findings for timed onsite submission."""
+    scored: list[tuple[float, float, int, dict[str, Any]]] = []
+    for f in findings:
+        p_score = _onsite_precision_score(f)
+        conf = float(f.get("confidence") or 0.0)
+        s_rank = SEV_TIE_RANK.get(str(f.get("severity_est") or "").upper(), 0)
+        scored.append((p_score, conf, s_rank, f))
+    scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
+
+    selected: list[dict[str, Any]] = []
+    seen_loc: set[tuple[str, int]] = set()
+    cluster_cnt: dict[tuple[str, str], int] = {}
+
+    for p_score, _, _, f in scored:
+        loc = (str(f["file_path"]), int(f["trigger_line"]))
+        if loc in seen_loc:
+            continue
+        seen_loc.add(loc)
+        ck = (str(f["file_path"]), str(f.get("cwe_id") or "").upper())
+        if cluster_cnt.get(ck, 0) >= max_per_cluster:
+            continue
+        cluster_cnt[ck] = cluster_cnt.get(ck, 0) + 1
+        item = dict(f)
+        item["_onsite_score"] = p_score
+        selected.append(item)
+        if len(selected) >= max_total:
+            break
+
+    return selected
 
 
 def _format_l1_path(target: RepoTarget, rel_file: str, line_no: int) -> str:
@@ -47,6 +179,125 @@ def _extract_status_label(resp: dict[str, Any]) -> str:
     return str(resp.get("message") or "")
 
 
+def _track_level_statuses(challenge_state: dict[str, Any], track_id: str) -> dict[int, str]:
+    for t in challenge_state.get("tracks") or []:
+        if str(t.get("trackId")) == str(track_id):
+            return {int(lv["level"]): str(lv.get("status", "")) for lv in (t.get("levels") or []) if "level" in lv}
+    return {}
+
+
+def _count_unsolved_tracks(challenge_state: dict[str, Any]) -> int:
+    unsolved = 0
+    for t in challenge_state.get("tracks") or []:
+        levels = t.get("levels") or []
+        if any(str(lv.get("status", "")) != "Solved" for lv in levels):
+            unsolved += 1
+    return unsolved
+
+
+def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | None:
+    """Resolve a live platform challenge metadata entry into a local RepoTarget (auto-detecting archetype & subdir)."""
+    title = str(ch_meta.get("title") or "").strip()
+    repo_raw = str(ch_meta.get("repository") or title).strip()
+
+    # 1. Exact match against configured cfg.repos first
+    for r in cfg.repos:
+        if r.name.lower() == repo_raw.lower() or r.name.lower() == title.lower():
+            if r.subdir and title.startswith(r.subdir):
+                return r
+            if not r.subdir and "/" not in title:
+                return r
+
+    # 2. Auto-detect subdir challenges like `ecmascript/regexp` -> repo `arkcompiler_ets_runtime`, subdir `ecmascript/regexp`
+    subdir: str | None = None
+    if "/" in title and not title.startswith("http"):
+        subdir = title.replace("\\", "/").strip("/")
+
+    oh_root = cfg.ohos_source_root
+    if not oh_root.exists():
+        return None
+
+    # Locate matching directory inside ohos_source_root
+    repo_lower = repo_raw.lower()
+    cand_rel: str | None = None
+    direct = oh_root / repo_raw
+    if direct.is_dir():
+        cand_rel = repo_raw
+    else:
+        # Search up to depth 3 inside ohos_source_root for matching component folder
+        suffix = repo_lower.split("_", 1)[1] if "_" in repo_lower else repo_lower
+        for top in ("arkcompiler", "foundation", "base", "drivers", "commonlibrary", "third_party"):
+            tdir = oh_root / top
+            if not tdir.is_dir():
+                continue
+            for p in tdir.glob("*/*"):
+                if p.is_dir() and (p.name.lower() == suffix or f"{p.parent.name}_{p.name}".lower() == repo_lower):
+                    cand_rel = p.relative_to(oh_root).as_posix()
+                    break
+            if cand_rel:
+                break
+            for p in tdir.glob("*"):
+                if p.is_dir() and (p.name.lower() == suffix or f"{top}_{p.name}".lower() == repo_lower):
+                    cand_rel = p.relative_to(oh_root).as_posix()
+                    break
+            if cand_rel:
+                break
+
+    if not cand_rel:
+        return None
+
+    # Auto-detect archetype
+    if subdir or "ets_runtime" in repo_lower or "webview" in repo_lower or "chromium" in repo_lower:
+        archetype = "ENGINE_SUBDIR"
+    elif "dsoftbus" in repo_lower or "netmanager" in repo_lower:
+        archetype = "DSOFTBUS_NET"
+    elif "player" in repo_lower or "image" in repo_lower or "media" in repo_lower or "av_codec" in repo_lower:
+        archetype = "MEDIA_PARSER"
+    else:
+        archetype = "SA_IPC"
+
+    # Read exact baseline commit from `.git/HEAD` if present in baseline source tree
+    base_dir = oh_root / cand_rel
+    baseline_ref: str | None = None
+    head_file = base_dir / ".git" / "HEAD"
+    if head_file.is_file():
+        head_txt = head_file.read_text(encoding="utf-8", errors="replace").strip()
+        if len(head_txt) == 40 and all(c in "0123456789abcdefABCDEF" for c in head_txt):
+            baseline_ref = head_txt
+
+    # Look for sibling full-history `*_repo` git clone if configured repos didn't specify one
+    git_repo_path: str | None = None
+    for r in cfg.repos:
+        if r.name.lower() == repo_lower and r.git_repo_path:
+            git_repo_path = r.git_repo_path
+            break
+
+    return RepoTarget(
+        name=repo_raw,
+        rel_path=cand_rel,
+        archetype=archetype,
+        git_repo_path=git_repo_path,
+        subdir=subdir,
+        l1_path_prefix="",
+        baseline_ref=baseline_ref,
+    )
+
+
+def _estimate_target_size(cfg: AppConfig, target: RepoTarget) -> int:
+    """Count C/C++/IDL files in target (for smallest-first fast-win challenge scheduling)."""
+    root = cfg.ohos_source_root / target.rel_path
+    scan = (root / target.subdir) if target.subdir else root
+    if not scan.exists():
+        return 10**9
+    return sum(
+        1
+        for p in scan.rglob("*")
+        if p.is_file()
+        and p.suffix.lower() in {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".idl"}
+        and not ({"test", "tests", "unittest", "fuzztest", "mock"} & {x.lower() for x in p.parts})
+    )
+
+
 class CompetitionOrchestrator:
     """Zero-manual-intervention multi-track solver for timed Nday / onsite evaluations."""
 
@@ -67,11 +318,18 @@ class CompetitionOrchestrator:
         game_id: int,
         challenge_id: int,
         target: RepoTarget,
-        max_nodes: int = 30,
+        max_nodes: int = 45,
         min_priority: float = 20.0,
         dry_run: bool = True,
+        variant_hunt: bool = False,
+        max_l1_submissions: int = 12,
     ) -> dict[str, Any]:
-        """Run end-to-end Preflight -> Map -> Audit/Falsify/Bisect -> Multi-Track L1/L2/L3 submission."""
+        """Run end-to-end Preflight -> Map -> Audit/Falsify -> Precision-Ranked L1 -> Lazy L2/L3 with fallback."""
+        t_start = time.perf_counter()
+        # Ensure target is registered in cfg.repos so scheduler resolves subdir/git_repo_path/baseline_ref
+        if not any(r.name == target.name and r.subdir == target.subdir for r in self.cfg.repos):
+            self.cfg.repos.append(target)
+
         challenge_state: dict[str, Any] | None = None
         if not dry_run:
             challenge_state = await self.platform.get_challenge_status(game_id, challenge_id)
@@ -89,40 +347,40 @@ class CompetitionOrchestrator:
             run_bisect=False,
             check_upstream=False,
             generate_remediation=False,
+            variant_hunt=variant_hunt,
         )
 
-        survived = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
-        # Nday/onsite tracks all score equal 10 pts regardless of severity -> rank by confidence primary, severity secondary!
-        sev_rank = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
-        survived.sort(
-            key=lambda f: (
-                float(f.get("confidence", 0.0)),
-                sev_rank.get(str(f.get("severity_est", "")).upper(), 0),
-            ),
-            reverse=True,
-        )
-        deduped_survived: list[dict[str, Any]] = []
-        seen_l1_locs: set[tuple[str, int]] = set()
-        for f in survived:
-            loc = (str(f["file_path"]), int(f["trigger_line"]))
-            if loc in seen_l1_locs:
-                continue
-            seen_l1_locs.add(loc)
-            deduped_survived.append(f)
-        survived = deduped_survived
+        raw_survived = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
+        if target.subdir:
+            prefix = target.subdir.replace("\\", "/").strip("/") + "/"
+            raw_survived = [f for f in raw_survived if str(f["file_path"]).startswith(prefix)]
+
+        survived = rank_onsite_candidates(raw_survived, max_per_cluster=2, max_total=max_l1_submissions)
         submissions: list[dict[str, Any]] = []
+        hit_tracks: set[str] = set()
 
         for finding in survived:
             fid = finding["finding_id"]
             l1_answer = _format_l1_path(target, str(finding["file_path"]), int(finding["trigger_line"]))
             track_report: dict[str, Any] = {
                 "finding_id": fid,
+                "onsite_score": finding.get("_onsite_score"),
                 "l1": l1_answer,
                 "l2": finding.get("intro_commit"),
                 "l3": finding.get("cwe_id"),
                 "results": [],
             }
             try:
+                if not dry_run:
+                    live_ch = await self.platform.get_challenge_status(game_id, challenge_id)
+                    cd = live_ch.get("cooldown") or {}
+                    wc = int(cd.get("wrongCount") or 0)
+                    wl = int(cd.get("wrongAnswerLimit") or 10)
+                    if wc >= max(1, wl - 1):
+                        track_report["blocked_reason"] = f"Anti-cooldown stop: wrongCount={wc}/{wl}"
+                        submissions.append(track_report)
+                        break
+
                 r1 = await self.platform.submit_level(
                     game_id=game_id,
                     challenge_id=challenge_id,
@@ -135,9 +393,9 @@ class CompetitionOrchestrator:
 
                 if not dry_run:
                     if r1.get("banDetected"):
-                        track_report["blocked_reason"] = "Ban indicator detected on Level 1; halting track."
+                        track_report["blocked_reason"] = "Ban indicator detected on Level 1; halting challenge."
                         submissions.append(track_report)
-                        continue
+                        break
                     st1 = _extract_status_label(r1)
                     active_track = r1.get("trackId") or r1.get("activeTrackId")
                     if st1 not in {"Accepted", "FlagSubmitted"} or not active_track:
@@ -145,9 +403,21 @@ class CompetitionOrchestrator:
                         submissions.append(track_report)
                         continue
 
+                    track_str = str(active_track)
+                    hit_tracks.add(track_str)
+                    track_report["track_id"] = track_str
+
+                    # Check live track levels so we never waste attempts on already-Solved L2/L3
+                    ch_after_l1 = await self.platform.get_challenge_status(game_id, challenge_id)
+                    lvls = _track_level_statuses(ch_after_l1, track_str)
+                    l2_solved = lvls.get(2) == "Solved"
+                    l3_solved = lvls.get(3) == "Solved"
+
                     # On-demand lazy L2 SemBisect-Blame ONLY after L1 hit a valid Track!
-                    intro_commit = finding.get("intro_commit")
-                    if not intro_commit:
+                    l2_candidates: list[str] = []
+                    if finding.get("intro_commit"):
+                        l2_candidates.append(str(finding["intro_commit"]))
+                    if not l2_candidates or not l2_solved:
                         f_obj = FindingRecord(
                             finding_id=fid,
                             node_id=str(finding["node_id"]),
@@ -162,36 +432,67 @@ class CompetitionOrchestrator:
                             severity_est=str(finding.get("severity_est", "MEDIUM")),
                             confidence=float(finding.get("confidence", 0.5)),
                         )
-                        intro_commit = await self.scheduler.bisect_finding(f_obj)
-                        track_report["l2"] = intro_commit
+                        bres = await self.scheduler.bisect_finding_full(f_obj)
+                        if bres is not None:
+                            for sha in (bres.introducing_commit, bres.blame_anchor_commit, bres.exposure_commit_hint):
+                                if sha and sha not in l2_candidates:
+                                    l2_candidates.append(sha)
+                    track_report["l2_candidates"] = l2_candidates[:3]
+                    if l2_candidates:
+                        track_report["l2"] = l2_candidates[0]
 
-                    if intro_commit:
-                        r2 = await self.platform.submit_level(
-                            game_id=game_id,
-                            challenge_id=challenge_id,
-                            finding_id=fid,
-                            level=2,
-                            answer=str(intro_commit),
-                            track_id_override=str(active_track),
-                            dry_run=False,
-                        )
-                        track_report["results"].append({"level": 2, "response": r2})
-                        if r2.get("banDetected"):
-                            track_report["blocked_reason"] = "Ban indicator detected on Level 2; halting track."
-                            submissions.append(track_report)
-                            continue
-                        st2 = _extract_status_label(r2)
-                        if st2 in {"Accepted", "FlagSubmitted"} and finding.get("cwe_id"):
+                    if not l2_solved and l2_candidates:
+                        for sha_cand in l2_candidates[:3]:
+                            r2 = await self.platform.submit_level(
+                                game_id=game_id,
+                                challenge_id=challenge_id,
+                                finding_id=fid,
+                                level=2,
+                                answer=sha_cand,
+                                track_id_override=track_str,
+                                dry_run=False,
+                            )
+                            track_report["results"].append({"level": 2, "answer": sha_cand, "response": r2})
+                            if r2.get("banDetected"):
+                                track_report["blocked_reason"] = "Ban indicator detected on Level 2; halting track."
+                                break
+                            st2 = _extract_status_label(r2)
+                            if st2 in {"Accepted", "FlagSubmitted"}:
+                                l2_solved = True
+                                track_report["l2"] = sha_cand
+                                break
+
+                    if l2_solved and not l3_solved and finding.get("cwe_id"):
+                        primary_cwe = str(finding["cwe_id"]).strip().upper()
+                        l3_candidates = [primary_cwe, *CWE_ADJACENT_FALLBACK.get(primary_cwe, ())]
+                        dedup_l3: list[str] = []
+                        for c in l3_candidates:
+                            if c and c not in dedup_l3:
+                                dedup_l3.append(c)
+                        for cwe_cand in dedup_l3[:2]:
                             r3 = await self.platform.submit_level(
                                 game_id=game_id,
                                 challenge_id=challenge_id,
                                 finding_id=fid,
                                 level=3,
-                                answer=str(finding["cwe_id"]),
-                                track_id_override=str(active_track),
+                                answer=cwe_cand,
+                                track_id_override=track_str,
                                 dry_run=False,
                             )
-                            track_report["results"].append({"level": 3, "response": r3})
+                            track_report["results"].append({"level": 3, "answer": cwe_cand, "response": r3})
+                            if r3.get("banDetected"):
+                                track_report["blocked_reason"] = "Ban indicator detected on Level 3; halting track."
+                                break
+                            st3 = _extract_status_label(r3)
+                            if st3 in {"Accepted", "FlagSubmitted"}:
+                                track_report["l3"] = cwe_cand
+                                break
+
+                    # Stop early if all tracks of this challenge are now solved!
+                    ch_now = await self.platform.get_challenge_status(game_id, challenge_id)
+                    if _count_unsolved_tracks(ch_now) == 0 and len(ch_now.get("tracks") or []) > 0:
+                        submissions.append(track_report)
+                        break
                 else:
                     if finding.get("intro_commit"):
                         track_report["results"].append(
@@ -223,9 +524,101 @@ class CompetitionOrchestrator:
             "game_id": game_id,
             "challenge_id": challenge_id,
             "repo": target.name,
-            "mapped_nodes": len(mapped_nodes),
-            "challenge_preflight": challenge_state,
-            "audit_summary": audit_summary,
+            "subdir": target.subdir,
+            "archetype": target.archetype,
             "dry_run": dry_run,
+            "elapsed_seconds": round(time.perf_counter() - t_start, 2),
+            "mapped_nodes": len(mapped_nodes),
+            "audit_summary": audit_summary,
+            "survived_total": len(raw_survived),
+            "submitted_candidates": len(submissions),
+            "hit_tracks": sorted(hit_tracks),
             "submissions": submissions,
+        }
+
+    async def solve_all_challenges(
+        self,
+        *,
+        game_id: int,
+        max_nodes_per_challenge: int = 45,
+        min_priority: float = 25.0,
+        dry_run: bool = True,
+        variant_hunt: bool = False,
+        include_solved: bool = False,
+        max_challenges: int | None = None,
+    ) -> dict[str, Any]:
+        """Zero-human full-contest onsite runner: pulls all challenges, sorts fastest-first, skips cooldowns."""
+        t0 = time.perf_counter()
+        details = await self.platform.get_game_details(game_id)
+        challenges = list(details.get("challenges") or [])
+
+        queue: list[tuple[int, int, dict[str, Any], RepoTarget]] = []
+        skipped: list[dict[str, Any]] = []
+
+        for ch in challenges:
+            cid = int(ch.get("id") or 0)
+            if not cid:
+                continue
+            target = _infer_repo_target(self.cfg, ch)
+            if target is None:
+                skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": "Local source repo not found"})
+                continue
+
+            if not include_solved:
+                try:
+                    st = await self.platform.get_challenge_status(game_id, cid)
+                except Exception as exc:  # noqa: BLE001
+                    skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": f"Status fetch failed: {exc}"})
+                    continue
+                if _count_unsolved_tracks(st) == 0 and len(st.get("tracks") or []) > 0:
+                    skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": "All tracks already solved"})
+                    continue
+                ok, reason = self.platform.check_challenge_state_guards(st, level=1)
+                if not ok:
+                    skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": reason})
+                    continue
+
+            size_est = _estimate_target_size(self.cfg, target)
+            queue.append((size_est, cid, ch, target))
+
+        # Smallest / fastest repos first -> score quickly & minimize tie-breaker wall time!
+        queue.sort(key=lambda item: (item[0], item[1]))
+        if max_challenges is not None and max_challenges > 0:
+            queue = queue[:max_challenges]
+
+        results: list[dict[str, Any]] = []
+        for size_est, cid, ch, target in queue:
+            logger.info(
+                "[compete-all] Starting challenge #%d %s (%s, files=%d)",
+                cid,
+                ch.get("title"),
+                target.archetype,
+                size_est,
+            )
+            try:
+                res = await self.solve_challenge(
+                    game_id=game_id,
+                    challenge_id=cid,
+                    target=target,
+                    max_nodes=max_nodes_per_challenge,
+                    min_priority=min_priority,
+                    dry_run=dry_run,
+                    variant_hunt=variant_hunt,
+                )
+                results.append(res)
+            except SubmissionGuardError as exc:
+                skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": str(exc)})
+            except Exception as exc:  # noqa: BLE001
+                logger.error("[compete-all] Error on challenge #%d: %s", cid, exc)
+                skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": f"Runtime error: {exc}"})
+
+        return {
+            "game_id": game_id,
+            "dry_run": dry_run,
+            "total_elapsed_seconds": round(time.perf_counter() - t0, 2),
+            "challenges_processed": len(results),
+            "challenges_skipped": len(skipped),
+            "total_spend_usd": round(self.db.get_total_spend_usd(), 4),
+            "results": results,
+            "skipped": skipped,
         }

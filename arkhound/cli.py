@@ -118,6 +118,8 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 
 def _cmd_compete(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
+    if args.concurrency is not None and args.concurrency > 0:
+        cfg.budget.max_concurrency = args.concurrency
     db = StateDB(cfg.db_path)
     game_id = args.game_id if args.game_id is not None else cfg.platform.game_id
     if game_id is None:
@@ -125,8 +127,13 @@ def _cmd_compete(args: argparse.Namespace) -> int:
         db.close()
         return 2
     target = next(
-        (r for r in cfg.repos if r.name == args.repo),
-        RepoTarget(name=args.repo, rel_path=args.repo, archetype=args.archetype),
+        (r for r in cfg.repos if r.name == args.repo and (not args.subdir or r.subdir == args.subdir)),
+        RepoTarget(
+            name=args.repo,
+            rel_path=args.repo,
+            archetype=args.archetype,
+            subdir=args.subdir,
+        ),
     )
 
     async def _run() -> None:
@@ -140,6 +147,46 @@ def _cmd_compete(args: argparse.Namespace) -> int:
                 max_nodes=args.max_nodes,
                 min_priority=args.min_priority,
                 dry_run=not args.live,
+                variant_hunt=args.variant_hunt,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        finally:
+            await orch.aclose()
+            await router.aclose()
+
+    try:
+        asyncio.run(_run())
+        return 0
+    except SubmissionGuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+
+
+def _cmd_compete_all(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    if args.concurrency is not None and args.concurrency > 0:
+        cfg.budget.max_concurrency = args.concurrency
+    db = StateDB(cfg.db_path)
+    game_id = args.game_id if args.game_id is not None else cfg.platform.game_id
+    if game_id is None:
+        print("Error: --game-id is required (or set platform.game_id in config.yaml).", file=sys.stderr)
+        db.close()
+        return 2
+
+    async def _run() -> None:
+        router = VOIModelRouter(cfg, db)
+        orch = CompetitionOrchestrator(cfg, db, router)
+        try:
+            res = await orch.solve_all_challenges(
+                game_id=game_id,
+                max_nodes_per_challenge=args.max_nodes,
+                min_priority=args.min_priority,
+                dry_run=not args.live,
+                variant_hunt=args.variant_hunt,
+                include_solved=args.include_solved,
+                max_challenges=args.max_challenges,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
         finally:
@@ -432,11 +479,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--game-id", type=int, default=None, help="Platform game ID (defaults to config.platform.game_id)")
     p_comp.add_argument("--challenge-id", type=int, required=True, help="Platform challenge ID (integer)")
     p_comp.add_argument("--repo", required=True, help="Target repository name")
+    p_comp.add_argument("--subdir", default=None, help="Optional repository subdirectory (e.g. ecmascript/regexp)")
     p_comp.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR"])
-    p_comp.add_argument("--max-nodes", type=int, default=30, help="Max entry nodes to audit")
+    p_comp.add_argument("--concurrency", type=int, default=None, help="Override max concurrent async workers (e.g. 12)")
+    p_comp.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes to audit")
     p_comp.add_argument("--min-priority", type=float, default=20.0, help="Minimum static priority threshold")
+    p_comp.add_argument("--variant-hunt", action="store_true", help="Enable bounded sibling/twin variant expansion")
     p_comp.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
     p_comp.set_defaults(func=_cmd_compete)
+
+    p_call = sub.add_parser("compete-all", help="Zero-human full-contest onsite runner (auto-discovers unsolved challenges, fastest-first)")
+    p_call.add_argument("--game-id", type=int, default=None, help="Platform game ID (defaults to config.platform.game_id)")
+    p_call.add_argument("--concurrency", type=int, default=12, help="Max concurrent async workers (default: 12)")
+    p_call.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes per challenge")
+    p_call.add_argument("--min-priority", type=float, default=25.0, help="Minimum static priority threshold")
+    p_call.add_argument("--max-challenges", type=int, default=None, help="Optional cap on number of challenges to process")
+    p_call.add_argument("--include-solved", action="store_true", help="Also re-run already solved challenges")
+    p_call.add_argument("--variant-hunt", action="store_true", help="Enable bounded sibling/twin variant expansion")
+    p_call.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
+    p_call.set_defaults(func=_cmd_compete_all)
 
     p_plat = sub.add_parser("platform", help="Interact with the official OpenHarmony CTF backend (cookie auth)")
     plat_sub = p_plat.add_subparsers(dest="platform_action", required=True)

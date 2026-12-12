@@ -23,7 +23,7 @@ from arkhound.harness.patterns import (
     build_triage_task,
 )
 from arkhound.harness.runner import WorkerRunner
-from arkhound.infra.git_archaeology import AdvisoryMirror, SemBisectEngine
+from arkhound.infra.git_archaeology import AdvisoryMirror, BisectResult, SemBisectEngine
 
 logger = logging.getLogger(__name__)
 
@@ -80,11 +80,11 @@ class CyberneticScheduler:
         parsed = extract_json_payload(resp.text) or {}
         return bool(parsed.get("has_flaw", False)), str(parsed.get("rationale", ""))
 
-    async def bisect_finding(self, finding: FindingRecord, *, symbol_hint: str | None = None) -> str | None:
-        """On-demand lazy O(log k) SemBisect-Blame for a single confirmed finding (used after L1 hits)."""
+    async def bisect_finding_full(self, finding: FindingRecord, *, symbol_hint: str | None = None) -> BisectResult | None:
+        """On-demand lazy O(log k) SemBisect-Blame returning full BisectResult (introducing + blame anchor + exposure hint)."""
         git_root = self.cfg.resolve_git_repo_path(finding.repo)
         if not (git_root / ".git").exists():
-            return finding.intro_commit
+            return None
         git_engine = SemBisectEngine(git_root)
         baseline_ref = self.cfg.resolve_baseline_ref(finding.repo)
         node = self.db.get_surface_node(finding.node_id)
@@ -108,7 +108,14 @@ class CyberneticScheduler:
         if bisect_res.introducing_commit:
             finding.intro_commit = bisect_res.introducing_commit
             self.db.upsert_finding(finding)
-        return bisect_res.introducing_commit
+        return bisect_res
+
+    async def bisect_finding(self, finding: FindingRecord, *, symbol_hint: str | None = None) -> str | None:
+        """On-demand lazy O(log k) SemBisect-Blame for a single confirmed finding (used after L1 hits)."""
+        res = await self.bisect_finding_full(finding, symbol_hint=symbol_hint)
+        if res is None:
+            return finding.intro_commit
+        return res.introducing_commit
 
     async def batch_triage_nodes(
         self,
