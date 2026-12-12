@@ -208,7 +208,7 @@ class CyberneticScheduler:
         if is_engine_window and (node.end_line - node.start_line) >= 60:
             skip_triage = True
         # When Tier-1 and Tier-2 use the exact same model (e.g., deepseek-flash onsite), skip redundant per-node triage
-        if self.cfg.models.tier1.model == self.cfg.models.tier2.model:
+        if self.cfg.tier1.model == self.cfg.tier2.model:
             skip_triage = True
 
         if not skip_triage:
