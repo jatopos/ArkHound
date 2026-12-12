@@ -246,19 +246,25 @@ def analyze_idl_server_rpcs(repo_root: Path, *, untrusted_selinux: bool = False)
             if authed_ratio >= 0.25 and not n.auth_checks and (n.is_mutating or n.has_complex_in_param):
                 n.privilege_delta = True
 
-    # Score each IDL RPC node deterministically
+    # Score each IDL RPC node deterministically (balance against Parcel Stubs and concrete memory sinks)
     for n in nodes:
-        score = 25.0
+        body_lines = max(1, n.end_line - n.start_line)
+        is_callback_reg = bool(re.search(r"(?:Callback|Listener|Observer)$", n.method_name, re.IGNORECASE))
+        score = 20.0
         if untrusted_selinux:
-            score += 20.0
+            score += 15.0
         if n.privilege_delta:
-            score += 35.0
+            score += 20.0 if is_callback_reg else 30.0
         if not n.auth_checks and n.is_mutating and n.in_param_count > 0:
-            score += 20.0
+            score += 10.0 if is_callback_reg else 20.0
         if n.has_complex_in_param:
-            score += 15.0
+            score += 10.0
         if n.sensitive_sinks:
-            score += 15.0
+            score += 20.0
+        if body_lines >= 15:
+            score += 10.0
+        elif body_lines <= 8 and not n.sensitive_sinks:
+            score -= 15.0
         if n.auth_checks and not n.sensitive_sinks and not n.has_complex_in_param:
             score -= 10.0
         n.priority_score = round(max(10.0, score), 2)
