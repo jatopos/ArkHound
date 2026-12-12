@@ -16,6 +16,7 @@ from pathlib import Path
 from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.state_db import StateDB, SurfaceNode
 
+from .idl_parser import analyze_idl_server_rpcs
 from .ipc_stub_parser import analyze_stub_file, parse_sa_profiles, recompute_privilege_deltas
 from .native_sink_parser import analyze_native_sinks
 from .net_media_parser import analyze_dsoftbus_repo, analyze_media_repo
@@ -129,6 +130,42 @@ class TrustSlamCartographer:
                     pre_auth_reads=h.pre_auth_reads,
                     privilege_delta=h.privilege_delta,
                     priority_score=round(max(0.0, score), 2),
+                )
+            )
+
+        # Layer 2b: OpenHarmony 6.0 / 7.0 IDL-generated SA RPC server implementations
+        seen_sa_pairs = {(n.file_path, n.symbol) for n in nodes}
+        for rpc in analyze_idl_server_rpcs(repo_root, untrusted_selinux=untrusted_reachable):
+            sym = f"{rpc.class_name}::{rpc.method_name}"
+            if (rpc.file_path, sym) in seen_sa_pairs:
+                continue
+            seen_sa_pairs.add((rpc.file_path, sym))
+            node_id = f"{target.name}::IDL::{rpc.interface_name}::{sym}:{rpc.start_line}"
+            nodes.append(
+                SurfaceNode(
+                    node_id=node_id,
+                    repo=target.name,
+                    module_group=f"{_module_group_for_path(rpc.file_path)}::{rpc.class_name}",
+                    archetype="SA_IPC",
+                    file_path=rpc.file_path,
+                    start_line=rpc.start_line,
+                    end_line=rpc.end_line,
+                    symbol=sym,
+                    ipc_code=f"{rpc.interface_name}::{rpc.method_name}",
+                    selinux_callers=sorted_callers,
+                    auth_summary={
+                        "idl_interface": rpc.interface_name,
+                        "idl_file": rpc.idl_file,
+                        "in_param_count": rpc.in_param_count,
+                        "has_complex_in_param": rpc.has_complex_in_param,
+                        "is_mutating": rpc.is_mutating,
+                        "stub_auth_checks": [{"line": ln, "fn": fn} for ln, fn in rpc.auth_checks],
+                        "sensitive_sinks": [{"line": ln, "fn": fn} for ln, fn in rpc.sensitive_sinks[:15]],
+                        "untrusted_selinux_reachable": untrusted_reachable,
+                    },
+                    pre_auth_reads=rpc.in_param_count if not rpc.auth_checks else 0,
+                    privilege_delta=rpc.privilege_delta,
+                    priority_score=rpc.priority_score,
                 )
             )
 

@@ -35,7 +35,7 @@ from arkhound.harness.runner import WorkerRunner, extract_tool_calls
 from arkhound.harness.tools import RepoReadOnlyTools
 from arkhound.controller.watchdog import ZeroStrategyWatchdog
 from arkhound.infra.git_archaeology import SemBisectEngine
-from arkhound.infra.trust_slam import TrustSlamCartographer, analyze_native_sinks
+from arkhound.infra.trust_slam import TrustSlamCartographer, analyze_idl_server_rpcs, analyze_native_sinks
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -219,6 +219,47 @@ static void DestroyBad()
                 self.assertNotIn("CreateChannelGood", sinks)
                 self.assertIn("DestroyBad", sinks)
                 self.assertTrue(any("smart_ptr_manual_delete:g_ch" in sig for sig in sinks["DestroyBad"].risk_signals))
+
+                # OpenHarmony 6.0/7.0 IDL interface -> Server RPC mapping & Privilege Delta
+                (repo_dir / "idl").mkdir(parents=True)
+                (repo_dir / "idl" / "IDemoPolicy.idl").write_text(
+                    "interface IDemoPolicy {\n"
+                    "    void SetMode([in] int mode);\n"
+                    "    void SetVolume([in] int vol);\n"
+                    "    void SetMute([in] boolean mute);\n"
+                    "    void UpdatePolicy([in] String cfg);\n"
+                    "};\n",
+                    encoding="utf-8",
+                )
+                (repo_dir / "services" / "demo_policy_server.h").write_text(
+                    "class DemoPolicyServer : public SystemAbility, public DemoPolicyStub {\n};\n",
+                    encoding="utf-8",
+                )
+                (repo_dir / "services" / "demo_policy_server.cpp").write_text(
+                    "int32_t DemoPolicyServer::SetMode(int mode) {\n"
+                    "    if (!VerifySystemPermission()) { return -1; }\n"
+                    "    return 0;\n"
+                    "}\n"
+                    "int32_t DemoPolicyServer::SetVolume(int vol) {\n"
+                    "    if (!VerifySystemPermission()) { return -1; }\n"
+                    "    return 0;\n"
+                    "}\n"
+                    "int32_t DemoPolicyServer::SetMute(bool mute) {\n"
+                    "    if (!VerifySystemPermission()) { return -1; }\n"
+                    "    return 0;\n"
+                    "}\n"
+                    "int32_t DemoPolicyServer::UpdatePolicy(const std::string &cfg) {\n"
+                    "    char buf[16];\n"
+                    "    memcpy(buf, cfg.data(), cfg.size());\n"
+                    "    return 0;\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                idl_rpcs = {r.method_name: r for r in analyze_idl_server_rpcs(repo_dir, untrusted_selinux=True)}
+                self.assertIn("UpdatePolicy", idl_rpcs)
+                self.assertTrue(idl_rpcs["UpdatePolicy"].privilege_delta)
+                self.assertFalse(idl_rpcs["SetMode"].privilege_delta)
+                self.assertGreater(idl_rpcs["UpdatePolicy"].priority_score, idl_rpcs["SetMode"].priority_score)
             finally:
                 db.close()
 

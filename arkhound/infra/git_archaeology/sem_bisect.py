@@ -10,6 +10,7 @@ Upgraded engineering guarantees:
 
 from __future__ import annotations
 
+import asyncio
 import re
 import subprocess
 from collections.abc import Awaitable, Callable
@@ -21,6 +22,26 @@ PredicateEvaluator = Callable[[str, str, str], Awaitable[tuple[bool, str]]]
 SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 CPP_CONTROL_KEYWORDS: frozenset[str] = frozenset(
     {"if", "else", "for", "while", "switch", "catch", "do", "return", "sizeof", "decltype", "namespace", "try"}
+)
+GENERIC_METHOD_NAMES: frozenset[str] = frozenset(
+    {
+        "ReadFromParcel",
+        "Marshalling",
+        "Unmarshalling",
+        "OnRemoteRequest",
+        "Init",
+        "Start",
+        "Stop",
+        "Release",
+        "Reset",
+        "Open",
+        "Close",
+        "Read",
+        "Write",
+        "Callback",
+        "OnCallback",
+        "GetInstance",
+    }
 )
 FUNC_HEADER_RE = re.compile(
     r"^\s*(?:static\s+|inline\s+|virtual\s+)?(?:[\w:<>&*\s]+?)\s+((?:[A-Za-z_]\w*::)?[A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:\{|$)",
@@ -60,15 +81,30 @@ class SemBisectEngine:
     def __init__(self, repo_path: str | Path) -> None:
         self.repo_path = Path(repo_path)
 
-    def _run_git(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", "-C", str(self.repo_path), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=check,
-        )
+    def _run_git(
+        self,
+        args: list[str],
+        *,
+        check: bool = True,
+        timeout_s: float = 20.0,
+    ) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(
+                ["git", "-C", str(self.repo_path), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=check,
+                timeout=timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(
+                args=["git", *args],
+                returncode=124,
+                stdout="",
+                stderr=f"git timed out after {timeout_s}s",
+            )
 
     def is_valid_commit(self, sha: str) -> bool:
         if not SHA40_RE.match(sha.strip()):
@@ -180,12 +216,21 @@ class SemBisectEngine:
         ref: str,
         symbol: str,
         *,
-        max_commits: int = 40,
+        file_path: str = "",
+        max_commits: int = 20,
     ) -> list[CommitRecord]:
-        """Recover cross-file ancestry when a function was moved/extracted or heavily rewritten during rename."""
+        """Recover cross-file ancestry when a function was moved/extracted (scoped & bounded for large repos)."""
         short_sym = symbol.split("::")[-1]
         if short_sym in CPP_CONTROL_KEYWORDS or len(short_sym) < 3:
             return []
+        search_token = symbol if (short_sym in GENERIC_METHOD_NAMES and "::" in symbol) else short_sym
+        if search_token in GENERIC_METHOD_NAMES:
+            return []
+        path_scope: list[str] = []
+        if file_path:
+            parts = Path(file_path).parts
+            if len(parts) >= 2:
+                path_scope = ["--", "/".join(parts[:2])]
         proc = self._run_git(
             [
                 "log",
@@ -194,10 +239,12 @@ class SemBisectEngine:
                 "--name-status",
                 "--format=__COMMIT__%x1f%H%x1f%s%x1f%ai",
                 "-S",
-                short_sym,
+                search_token,
                 ref,
+                *path_scope,
             ],
             check=False,
+            timeout_s=10.0,
         )
         origin_files: set[str] = set()
         for raw in proc.stdout.splitlines():
@@ -317,11 +364,13 @@ class SemBisectEngine:
             else {}
         )
 
-        # Only supplement with cross-file symbol ancestry for commits STRICTLY OLDER than the earliest
-        # commit of `file_path` itself (recovers pre-move / heavy-rewrite renames without polluting with callers).
-        if symbol_hint and len(records) <= 2:
+        # Only supplement with cross-file symbol ancestry when file history is tiny (<= 1 commit),
+        # scoped to the local module directory with a hard timeout so large repos stay fast.
+        if symbol_hint and len(records) <= 1:
             earliest_idx = min((order_idx.get(r.sha, 10**9) for r in records), default=10**9)
-            sym_records = self._extract_cross_file_symbol_history(ref, symbol_hint, max_commits=max_commits)
+            sym_records = self._extract_cross_file_symbol_history(
+                ref, symbol_hint, file_path=file_path, max_commits=min(max_commits, 20)
+            )
             for rec in sym_records:
                 if rec.sha not in seen and order_idx.get(rec.sha, 10**9) < earliest_idx:
                     seen.add(rec.sha)
@@ -392,15 +441,29 @@ class SemBisectEngine:
         return snapshot, diff_text
 
     def trace_exposure_commit(self, ref: str, symbol: str | None, current_file: str) -> str | None:
-        """Locate the earliest commit that wired `symbol` into another file (e.g. a Stub handler)."""
+        """Locate the earliest commit that wired `symbol` into another file (bounded & scoped for large repos)."""
         if not symbol:
             return None
         short_sym = symbol.split("::")[-1]
-        if short_sym in CPP_CONTROL_KEYWORDS or len(short_sym) < 3:
+        if short_sym in CPP_CONTROL_KEYWORDS or short_sym in GENERIC_METHOD_NAMES or len(short_sym) < 4:
             return None
+        scope = ["/".join(Path(current_file).parts[:2])] if len(Path(current_file).parts) >= 2 else []
         proc = self._run_git(
-            ["log", "--no-merges", "--reverse", "-S", short_sym, "--format=%H", ref, "--", ":!" + current_file],
+            [
+                "log",
+                "--no-merges",
+                "--reverse",
+                "--max-count=10",
+                "-S",
+                short_sym,
+                "--format=%H",
+                ref,
+                "--",
+                *scope,
+                ":!" + current_file,
+            ],
             check=False,
+            timeout_s=8.0,
         )
         if proc.returncode != 0:
             return None
@@ -423,11 +486,13 @@ class SemBisectEngine:
         symbol_hint: str | None = None,
     ) -> BisectResult:
         """Execute O(log k) binary search to locate the exact vulnerability-introducing commit."""
-        anchor = self.get_blame_anchor(ref, file_path, trigger_line)
-        resolved_sym = symbol_hint or self.detect_enclosing_symbol(ref, file_path, trigger_line)
+        anchor = await asyncio.to_thread(self.get_blame_anchor, ref, file_path, trigger_line)
+        resolved_sym = symbol_hint or await asyncio.to_thread(self.detect_enclosing_symbol, ref, file_path, trigger_line)
         start_ln = func_start or max(1, trigger_line - 25)
         end_ln = func_end or (trigger_line + 25)
-        history = self.extract_semantic_history(ref, file_path, start_ln, end_ln, symbol_hint=resolved_sym)
+        history = await asyncio.to_thread(
+            self.extract_semantic_history, ref, file_path, start_ln, end_ln, symbol_hint=resolved_sym
+        )
 
         if not history:
             return BisectResult(
@@ -441,7 +506,7 @@ class SemBisectEngine:
             )
 
         if len(history) == 1:
-            exposure = self.trace_exposure_commit(ref, resolved_sym, file_path)
+            exposure = await asyncio.to_thread(self.trace_exposure_commit, ref, resolved_sym, file_path)
             return BisectResult(
                 introducing_commit=history[0].sha,
                 blame_anchor_commit=anchor,
@@ -459,7 +524,8 @@ class SemBisectEngine:
         while lo < hi:
             mid = (lo + hi) // 2
             commit = history[mid]
-            snapshot, diff_text = self.get_snapshot_and_diff(
+            snapshot, diff_text = await asyncio.to_thread(
+                self.get_snapshot_and_diff,
                 commit.sha,
                 commit.file_path,
                 trigger_line,
@@ -483,7 +549,8 @@ class SemBisectEngine:
                 lo = mid + 1
 
         chosen = history[lo]
-        snap, diff_text = self.get_snapshot_and_diff(
+        snap, diff_text = await asyncio.to_thread(
+            self.get_snapshot_and_diff,
             chosen.sha,
             chosen.file_path,
             trigger_line,
@@ -503,7 +570,9 @@ class SemBisectEngine:
             }
         )
 
-        exposure_hint = self.trace_exposure_commit(ref, resolved_sym, file_path) if lo == 0 else None
+        exposure_hint = (
+            await asyncio.to_thread(self.trace_exposure_commit, ref, resolved_sym, file_path) if lo == 0 else None
+        )
         confidence = 0.9 if confirmed else 0.55
         if anchor and anchor == chosen.sha:
             confidence = min(0.96, confidence + 0.05)
