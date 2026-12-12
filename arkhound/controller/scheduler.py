@@ -17,6 +17,7 @@ from arkhound.harness.patterns import (
     build_cwe_prompt,
     build_deep_audit_task,
     build_falsifier_task,
+    build_l1_calibrator_prompt,
     build_module_prefix,
     build_patch_advisor_task,
     build_sem_bisect_prompt,
@@ -388,6 +389,46 @@ class CyberneticScheduler:
                     cwe_json = extract_json_payload(cwe_resp.text) or {}
                     if cwe_json.get("cwe_id"):
                         finding.cwe_id = str(cwe_json["cwe_id"]).upper()
+
+                # Lightweight zero-tool L1 Trigger-Line Calibrator on confirmed SURVIVED findings
+                try:
+                    cal_slice = self._read_source_slice(
+                        repo_root,
+                        finding.file_path,
+                        finding.trigger_line,
+                        finding.trigger_line,
+                        pad_before=20,
+                        pad_after=20,
+                        max_lines=50,
+                    )
+                    cal_resp = await self.router.complete(
+                        tier=3,
+                        system_prompt="Pinpoint the single exact executable vulnerability trigger line strictly as JSON.",
+                        cached_prefix="",
+                        messages=[{"role": "user", "content": build_l1_calibrator_prompt(finding, cal_slice)}],
+                        worker_session=falsify_res.session_id,
+                        pattern="calibrate_l1",
+                        repo=node.repo,
+                    )
+                    cal_json = extract_json_payload(cal_resp.text) or {}
+                    cand_line = int(cal_json.get("trigger_line") or 0)
+                    if cand_line > 0 and abs(cand_line - finding.trigger_line) <= 12:
+                        verified_line, _ = observer.verify_trigger_line(
+                            finding.file_path, cand_line, cwe_id=finding.cwe_id
+                        )
+                        if verified_line is not None and verified_line != finding.trigger_line:
+                            logger.info(
+                                "L1 Calibrator adjusted %s:%d -> %d (%s)",
+                                finding.file_path,
+                                finding.trigger_line,
+                                verified_line,
+                                str(cal_json.get("reason", ""))[:80],
+                            )
+                            finding.trigger_line = verified_line
+                except BudgetExceededError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("L1 Calibrator skipped on %s: %s", finding.finding_id, exc)
 
                 if generate_remediation:
                     c_slice = self._read_source_slice(

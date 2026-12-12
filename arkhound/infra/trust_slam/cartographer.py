@@ -17,6 +17,7 @@ from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.state_db import StateDB, SurfaceNode
 
 from .engine_parser import analyze_engine_subdir
+from .git_heat import compute_pre_baseline_git_heat
 from .idl_parser import analyze_idl_server_rpcs
 from .ipc_stub_parser import (
     analyze_c_dispatch_table_handlers,
@@ -49,6 +50,22 @@ class TrustSlamCartographer:
         self.cfg = cfg
         self.db = db
         self.selinux = SelinuxPolicyIndex.from_sepolicy_dir(cfg.sepolicy_root)
+
+    def _apply_git_heat(self, target: RepoTarget, nodes: list[SurfaceNode]) -> None:
+        """Fold zero-token Pre-Baseline Git Churn & Bugfix-Density Prior (<= baseline_ref ONLY) into priorities."""
+        if not nodes:
+            return
+        git_root = self.cfg.resolve_git_repo_path(target.name)
+        baseline_ref = self.cfg.resolve_baseline_ref(target.name)
+        heat_map = compute_pre_baseline_git_heat(git_root, baseline_ref)
+        if not heat_map:
+            return
+        for n in nodes:
+            h = heat_map.get(n.file_path, 0.0)
+            if h > 0.0:
+                n.priority_score = round(n.priority_score + h, 2)
+                if isinstance(n.auth_summary, dict):
+                    n.auth_summary["pre_baseline_git_heat"] = h
 
     def map_repository(self, target: RepoTarget) -> list[SurfaceNode]:
         repo_root = self.cfg.resolve_repo_path(target.name)
@@ -99,6 +116,7 @@ class TrustSlamCartographer:
                     )
                 )
             if nodes:
+                self._apply_git_heat(target, nodes)
                 self.db.upsert_surface_nodes(nodes)
             return nodes
 
@@ -296,6 +314,7 @@ class TrustSlamCartographer:
             )
 
         if nodes:
+            self._apply_git_heat(target, nodes)
             self.db.upsert_surface_nodes(nodes)
         return nodes
 

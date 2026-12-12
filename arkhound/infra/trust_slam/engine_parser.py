@@ -185,8 +185,8 @@ def analyze_engine_subdir(
     repo_root: Path,
     *,
     subdir: str | None = None,
-    target_window_lines: int = 320,
-    max_window_lines: int = 420,
+    target_window_lines: int = 175,
+    max_window_lines: int = 235,
 ) -> list[GenericEntryInfo]:
     """Partition VM/Engine implementation files into 100%-coverage function-aligned cohesive windows."""
     scan_root = (repo_root / subdir) if subdir else repo_root
@@ -208,9 +208,14 @@ def analyze_engine_subdir(
 
         # Skip pure declaration-only headers that contain almost no executable function bodies
         func_body_lines = sum(el - sl + 1 for sl, el, _ in funcs)
-        if is_header and func_body_lines < 25:
-            # Keep headers that define substantial inline/macro logic (e.g. >120 lines with pointers/casts/loops)
-            if total_lines < 120 or not (PARSER_BUFFER_RE.search(text) or RAW_PTR_ACCESS_RE.search(text) or ARITH_CAST_RE.search(text)):
+        if is_header and func_body_lines < 8:
+            # Keep headers that define substantial inline/macro logic (e.g. >50 lines with pointers/casts/loops)
+            if total_lines < 50 or not (
+                PARSER_BUFFER_RE.search(text)
+                or RAW_PTR_ACCESS_RE.search(text)
+                or ARITH_CAST_RE.search(text)
+                or TYPE_CAST_DEREF_RE.search(text)
+            ):
                 continue
 
         # Build function-aligned cohesive windows covering 100% of executable regions in the file
@@ -232,7 +237,7 @@ def analyze_engine_subdir(
             for sl, el, sym in funcs[1:]:
                 proposed_end = max(w_end, el)
                 if (proposed_end - w_start + 1) <= target_window_lines or (
-                    (w_end - w_start + 1) < 120 and (proposed_end - w_start + 1) <= max_window_lines
+                    (w_end - w_start + 1) < 70 and (proposed_end - w_start + 1) <= max_window_lines
                 ):
                     w_end = proposed_end
                     w_syms.append(sym)
