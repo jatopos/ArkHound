@@ -273,8 +273,13 @@ class RepoReadOnlyTools:
         if not sym:
             return "[ERROR] Empty symbol."
         esc = re.escape(sym)
+        if "::" in sym:
+            cls_part, meth_part = sym.rsplit("::", 1)
+            qual_pat = rf"{re.escape(cls_part)}(?:<[^<>;{{}}\r\n]{{1,80}}>)?::{re.escape(meth_part)}"
+        else:
+            qual_pat = rf"(?:(?:<[^<>;{{}}\r\n]{{1,80}}>)?::|\s){esc}"
         def_re = re.compile(
-            rf"(?:(?:::|\s){esc}\s*\([^;]*\)\s*(?:const\s*)?(?:\{{|$)|\b(?:class|struct|enum(?:\s+class)?)\s+{esc}\b)"
+            rf"(?:{qual_pat}\s*\([^;]*\)\s*(?:const\s*)?(?:\{{|$)|\b(?:class|struct|enum(?:\s+class)?)\s+{esc}\b)"
         )
         hits: list[str] = []
         for path in self._iter_code_files(self.repo_root):

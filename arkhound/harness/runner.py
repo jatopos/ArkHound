@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from arkhound.config import AppConfig
-from arkhound.controller.observer import extract_json_payload
+from arkhound.controller.observer import extract_json_payload, extract_strict_json_payload
 from arkhound.controller.state_db import StateDB
 
 from .model_router import VOIModelRouter
@@ -328,7 +328,8 @@ class WorkerRunner:
                             "role": "user",
                             "content": (
                                 f"{self._format_meter(tier=tier, turn=turn_cap, max_turns=turn_cap, session_cost=session_cost, context_chars=ctx_chars, extra=meter_extra)}\n"
-                                "[FINAL TURN] Do not call more tools; output your final grounded JSON block now."
+                                "[FINAL TURN] Do not call more tools; output ONE concise grounded JSON block now "
+                                "(keep each root_cause/remediation <= 2 sentences to avoid max_tokens truncation)."
                             ),
                         }
                     )
@@ -337,15 +338,15 @@ class WorkerRunner:
             # Path B: Text/DSML fallback tool calls (for Anthropic, Gemini, mocks, or models ignoring native tools)
             parsed_calls = extract_tool_calls(resp.text) if allow_tools else []
             if not parsed_calls:
-                if extract_json_payload(resp.text) is None and not repaired_once and turn < turn_cap:
+                if extract_strict_json_payload(resp.text) is None and not repaired_once and turn < turn_cap:
                     repaired_once = True
-                    messages.append({"role": "assistant", "content": resp.text})
+                    messages.append({"role": "assistant", "content": resp.text[:4000]})
                     messages.append(
                         {
                             "role": "user",
                             "content": (
-                                "[FORMAT_REPAIR] Your previous reply did not contain a valid ```json ... ``` block. "
-                                "Reformat your exact findings into ONE valid JSON object matching the requested schema now."
+                                "[FORMAT_REPAIR] Your previous reply was truncated or lacked a valid ```json ... ``` block. "
+                                "Output ONLY ONE compact valid JSON object matching the schema now (keep each root_cause <= 2 short sentences)."
                             ),
                         }
                     )
@@ -399,7 +400,8 @@ class WorkerRunner:
                 extra=meter_extra,
             )
             closing_nudge = (
-                "\n[FINAL TURN] Do not emit more tool calls; output your final grounded JSON now."
+                "\n[FINAL TURN] Do not emit more tool calls; output ONE concise grounded JSON block now "
+                "(keep each root_cause/remediation <= 2 sentences to avoid max_tokens truncation)."
                 if turn == turn_cap - 1
                 else ""
             )
@@ -409,6 +411,52 @@ class WorkerRunner:
                     "content": f"{next_meter}{closing_nudge}\n\n" + "\n\n".join(tool_outputs),
                 }
             )
+
+        # Post-loop recovery: rescue final-turn max_tokens truncation or empty content (no longer blocked by `turn < turn_cap`)
+        if extract_strict_json_payload(final_text) is None and not repaired_once:
+            repaired_once = True
+            turns_used += 1
+            if final_text.strip():
+                messages.append({"role": "assistant", "content": final_text[:3000]})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "[FINAL_JSON_RECOVERY] Your previous turn was truncated at max_tokens or emitted no valid JSON block. "
+                        "Do NOT call tools or write prose. Output ONLY ONE compact valid ```json``` object matching the requested schema "
+                        "(keep each root_cause and remediation concise, <= 2 sentences)."
+                    ),
+                }
+            )
+            rec_resp = await self.router.complete(
+                tier=tier,
+                system_prompt=ZERO_TOOL_SYSTEM_PROMPT,
+                cached_prefix=cached_prefix,
+                messages=messages,
+                worker_session=session_id,
+                pattern=pattern,
+                repo=repo,
+                tools=None,
+            )
+            session_cost += rec_resp.cost_usd
+            self._append_jsonl(
+                log_path,
+                {
+                    "ts": time.time(),
+                    "event": "assistant_turn_recovery",
+                    "turn": turns_used,
+                    "model": rec_resp.model_name,
+                    "input_tokens": rec_resp.input_tokens,
+                    "cached_tokens": rec_resp.cached_tokens,
+                    "output_tokens": rec_resp.output_tokens,
+                    "cost_usd": rec_resp.cost_usd,
+                    "content": rec_resp.text,
+                },
+            )
+            if extract_strict_json_payload(rec_resp.text) is not None:
+                final_text = rec_resp.text
+            elif extract_json_payload(rec_resp.text) is not None and extract_json_payload(final_text) is None:
+                final_text = rec_resp.text
 
         self._append_jsonl(
             log_path,

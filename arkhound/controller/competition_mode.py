@@ -92,6 +92,24 @@ class CompetitionOrchestrator:
         )
 
         survived = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
+        # Nday/onsite tracks all score equal 10 pts regardless of severity -> rank by confidence primary, severity secondary!
+        sev_rank = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
+        survived.sort(
+            key=lambda f: (
+                float(f.get("confidence", 0.0)),
+                sev_rank.get(str(f.get("severity_est", "")).upper(), 0),
+            ),
+            reverse=True,
+        )
+        deduped_survived: list[dict[str, Any]] = []
+        seen_l1_locs: set[tuple[str, int]] = set()
+        for f in survived:
+            loc = (str(f["file_path"]), int(f["trigger_line"]))
+            if loc in seen_l1_locs:
+                continue
+            seen_l1_locs.add(loc)
+            deduped_survived.append(f)
+        survived = deduped_survived
         submissions: list[dict[str, Any]] = []
 
         for finding in survived:

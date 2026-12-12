@@ -18,8 +18,8 @@ from .state_db import EvidenceRecord, FindingRecord, StateDB
 JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
-def extract_json_payload(text: str) -> dict[str, Any] | None:
-    """Extract the last structured JSON object from an LLM response."""
+def extract_strict_json_payload(text: str) -> dict[str, Any] | None:
+    """Extract the last strictly valid JSON object from an LLM response (no truncation salvage)."""
     matches = JSON_BLOCK_RE.findall(text)
     candidates = list(reversed(matches))
     stripped = text.strip()
@@ -34,7 +34,6 @@ def extract_json_payload(text: str) -> dict[str, Any] | None:
         except json.JSONDecodeError:
             continue
 
-    # Fallback: locate outermost braces
     start = text.find("{")
     end = text.rfind("}")
     if start != -1 and end > start:
@@ -45,6 +44,89 @@ def extract_json_payload(text: str) -> dict[str, Any] | None:
         except json.JSONDecodeError:
             return None
     return None
+
+
+def _salvage_truncated_audit_json(text: str) -> dict[str, Any] | None:
+    """Zero-token safety net: recover top-level verdict + complete findings[] objects from max_tokens-truncated JSON."""
+    start = text.find("{")
+    if start == -1:
+        return None
+    tail = text[start:]
+    if '"verdict"' not in tail and '"findings"' not in tail:
+        return None
+
+    m_verdict = re.search(r'"verdict"\s*:\s*"([A-Za-z_]+)"', tail)
+    if not m_verdict:
+        return None
+    m_conf = re.search(r'"confidence"\s*:\s*([0-9]+(?:\.[0-9]+)?)', tail)
+    m_ref = re.search(r'"entry_ref"\s*:\s*"([^"]*)"', tail)
+    m_esc = re.search(r'"needs_escalation"\s*:\s*(true|false)', tail, re.IGNORECASE)
+    m_ctx = re.search(r'"caller_context"\s*:\s*"([^"]*)"', tail)
+
+    findings: list[dict[str, Any]] = []
+    m_farr = re.search(r'"findings"\s*:\s*\[', tail)
+    if m_farr:
+        idx = m_farr.end()
+        n = len(tail)
+        while idx < n:
+            while idx < n and tail[idx] in " \t\r\n,":
+                idx += 1
+            if idx >= n or tail[idx] == "]":
+                break
+            if tail[idx] != "{":
+                break
+            obj_start = idx
+            depth = 0
+            in_str = False
+            esc = False
+            obj_end = -1
+            while idx < n:
+                ch = tail[idx]
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        in_str = False
+                else:
+                    if ch == '"':
+                        in_str = True
+                    elif ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0:
+                            obj_end = idx
+                            idx += 1
+                            break
+                idx += 1
+            if obj_end == -1:
+                break
+            try:
+                obj = json.loads(tail[obj_start : obj_end + 1])
+                if isinstance(obj, dict) and obj.get("file_path") and obj.get("trigger_line"):
+                    findings.append(obj)
+            except json.JSONDecodeError:
+                pass
+
+    return {
+        "entry_ref": m_ref.group(1) if m_ref else "",
+        "verdict": m_verdict.group(1),
+        "confidence": float(m_conf.group(1)) if m_conf else 0.5,
+        "needs_escalation": bool(m_esc and m_esc.group(1).lower() == "true"),
+        "caller_context": m_ctx.group(1) if m_ctx else "untrusted_external",
+        "findings": findings,
+        "_salvaged_truncated": True,
+    }
+
+
+def extract_json_payload(text: str) -> dict[str, Any] | None:
+    """Extract the last structured JSON object, falling back to lossless truncated-findings salvage."""
+    strict = extract_strict_json_payload(text)
+    if strict is not None:
+        return strict
+    return _salvage_truncated_audit_json(text)
 
 
 def _is_non_executable_line(line: str) -> bool:

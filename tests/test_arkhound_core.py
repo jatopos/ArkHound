@@ -986,6 +986,33 @@ class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
                 self.assertEqual(len(vnodes), 1)
                 self.assertEqual(vnodes[0].file_path, "ecmascript/base/json_stringifier.cpp")
                 self.assertTrue(vnodes[0].auth_summary["variant_seed"]["twin_file"])
+
+                # 4. Truncated JSON salvage recovers complete findings[] even if trailing finding is cut at max_tokens
+                from arkhound.controller.observer import extract_json_payload, extract_strict_json_payload
+                from arkhound.harness.tools import RepoReadOnlyTools
+
+                trunc_json = (
+                    '```json\n{\n  "entry_ref": "ecmascript/base/json_parser.cpp:922",\n'
+                    '  "verdict": "CANDIDATE",\n  "confidence": 0.78,\n  "findings": [\n'
+                    '    {"file_path": "ecmascript/base/json_parser.cpp", "trigger_line": 940, '
+                    '"title": "OOB read", "root_cause": "cursor past range_", "cwe_id": "CWE-125", "confidence": 0.78},\n'
+                    '    {"file_path": "ecmascript/base/json_parser.cpp", "trigger_line": 980, "title": "truncated mid-str'
+                )
+                self.assertIsNone(extract_strict_json_payload(trunc_json))
+                salvaged = extract_json_payload(trunc_json)
+                self.assertIsNotNone(salvaged)
+                self.assertEqual(salvaged["verdict"], "CANDIDATE")
+                self.assertEqual(len(salvaged["findings"]), 1)
+                self.assertEqual(salvaged["findings"][0]["trigger_line"], 940)
+
+                # 5. find_definition matches C++ template class qualifiers (`JsonParser<T>::ParseNumber`)
+                (repo_root / "ecmascript" / "base" / "json_parser.cpp").write_text(
+                    "template<typename T>\nJSTaggedValue JsonParser<T>::ParseNumber(bool inObj)\n{\n    return {};\n}\n",
+                    encoding="utf-8",
+                )
+                rtools = RepoReadOnlyTools(repo_root)
+                def_out = rtools.find_definition("JsonParser::ParseNumber")
+                self.assertIn("json_parser.cpp:2", def_out)
             finally:
                 db.close()
 
