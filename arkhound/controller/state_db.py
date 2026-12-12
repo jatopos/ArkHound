@@ -282,9 +282,10 @@ class StateDB:
         limit: int | None = None,
         min_priority: float = 0.0,
     ) -> list[SurfaceNode]:
-        """Fetch prioritized frontier nodes ordered by (cluster_max_priority DESC, module_group, node priority DESC).
+        """Fetch prioritized frontier nodes with multi-archetype stratification and KV-cache clustering.
 
-        Preserves KV prefix cache affinity across concurrent workers without introducing batch barriers.
+        Prevents high-count SA_IPC stub handlers from starving concrete memory/concurrency/cmd-exec
+        NATIVE_SINK / DSOFTBUS_NET / MEDIA_PARSER nodes under finite wave budgets (`limit`).
         """
         with self._lock:
             params: list[Any] = [status, min_priority]
@@ -292,20 +293,40 @@ class StateDB:
             if repo:
                 repo_clause = "AND repo = ?"
                 params.append(repo)
-            lim_clause = ""
-            if limit is not None:
-                lim_clause = "LIMIT ?"
-                params.append(limit)
             rows = self._conn.execute(
                 f"""
                 SELECT * FROM surface_nodes
                 WHERE status = ? AND priority_score >= ? {repo_clause}
                 ORDER BY priority_score DESC, repo ASC, module_group ASC, start_line ASC
-                {lim_clause}
                 """,
                 params,
             ).fetchall()
-            nodes = [self._row_to_node(r) for r in rows]
+            all_nodes = [self._row_to_node(r) for r in rows]
+
+        if limit is not None and len(all_nodes) > limit:
+            sa_nodes = [n for n in all_nodes if n.archetype == "SA_IPC"]
+            sink_nodes = [n for n in all_nodes if n.archetype != "SA_IPC"]
+            if sa_nodes and sink_nodes:
+                sink_quota = limit // 2
+                sa_quota = limit - sink_quota
+                take_sink = min(len(sink_nodes), sink_quota)
+                take_sa = min(len(sa_nodes), sa_quota)
+                # Spill unused quota from whichever pool ran short
+                rem = limit - (take_sink + take_sa)
+                if rem > 0:
+                    if take_sink < len(sink_nodes):
+                        add = min(rem, len(sink_nodes) - take_sink)
+                        take_sink += add
+                        rem -= add
+                    if rem > 0 and take_sa < len(sa_nodes):
+                        take_sa += min(rem, len(sa_nodes) - take_sa)
+                nodes = sink_nodes[:take_sink] + sa_nodes[:take_sa]
+                nodes.sort(key=lambda n: (-n.priority_score, n.repo, n.module_group, n.start_line))
+            else:
+                nodes = all_nodes[:limit]
+        else:
+            nodes = all_nodes
+
         # Cluster nodes by (repo, module_group) while keeping highest-priority clusters first
         grouped: dict[tuple[str, str], list[SurfaceNode]] = {}
         group_order: list[tuple[str, str]] = []

@@ -103,14 +103,15 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
     sev = str(finding.get("severity_est") or "MEDIUM").upper()
 
     score = conf
-    if cwe in HIGH_SIGNAL_NDAY_CWES:
-        score += 0.14
+    if cwe in {"CWE-862", "CWE-863"}:
+        # Generic missing-auth claims are noisy on internal SELinux-isolated daemons; rank below memory/race/injection Pwn CWEs
+        score += 0.04
+        if "daemon" in fp_lower or "netmanagernative" in fp_lower or "netsys_native" in fp_lower:
+            score -= 0.24
+    elif cwe in HIGH_SIGNAL_NDAY_CWES:
+        score += 0.16
     elif cwe in LOW_SIGNAL_SMELL_CWES:
         score -= 0.25
-
-    # Internal root daemons (`*_daemon*`) are typically SELinux-isolated from normal apps; demote generic auth claims
-    if cwe in {"CWE-862", "CWE-863"} and ("daemon" in fp_lower):
-        score -= 0.24
 
     # Slight nudge so non-LOW real crashes edge out LOW nits at identical confidence
     if sev in {"CRITICAL", "HIGH"}:
@@ -354,6 +355,9 @@ class CompetitionOrchestrator:
         if target.subdir:
             prefix = target.subdir.replace("\\", "/").strip("/") + "/"
             raw_survived = [f for f in raw_survived if str(f["file_path"]).startswith(prefix)]
+        # In live multi-wave runs, skip findings already submitted in earlier waves so we never burn wrong-attempt budget
+        if not dry_run:
+            raw_survived = [f for f in raw_survived if int(f.get("submit_attempts") or 0) == 0]
 
         survived = rank_onsite_candidates(raw_survived, max_per_cluster=2, max_total=max_l1_submissions)
         submissions: list[dict[str, Any]] = []
