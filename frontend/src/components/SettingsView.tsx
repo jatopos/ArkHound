@@ -1,8 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, KeyRound, Plus, RefreshCw, Save, Trash2, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  KeyRound,
+  Plus,
+  Radio,
+  RefreshCw,
+  Save,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
-import type { PlatformStatus, SettingsData, TierSetting } from '../types';
+import type { ModelPingResult, PlatformStatus, SettingsData, TierSetting } from '../types';
 
 interface Props {
   onSettingsSaved: () => void;
@@ -15,8 +24,14 @@ export function SettingsView({ onSettingsSaved }: Props) {
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+
   const [platStatus, setPlatStatus] = useState<PlatformStatus | null>(null);
   const [checkingPlat, setCheckingPlat] = useState(false);
+  const [cookieInput, setCookieInput] = useState('');
+  const [cookieSavedMsg, setCookieSavedMsg] = useState<string | null>(null);
+
+  const [pingLoading, setPingLoading] = useState<number | null>(null);
+  const [pingRes, setPingRes] = useState<Record<number, ModelPingResult>>({});
 
   useEffect(() => {
     api
@@ -69,7 +84,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
     setSavedMsg(null);
     setErrMsg(null);
     try {
-      const payload = {
+      const res = await api.saveSettings({
         workspace_root: settings.workspace_root,
         ohos_source_root: settings.ohos_source_root,
         sepolicy_root: settings.sepolicy_root,
@@ -81,8 +96,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
         sanitizer: settings.sanitizer,
         repos: settings.repos,
         env_updates: envDraft,
-      };
-      const res = await api.saveSettings(payload);
+      });
       setSettings(res.settings);
       setEnvDraft({});
       setSavedMsg(t('savedOk'));
@@ -94,11 +108,25 @@ export function SettingsView({ onSettingsSaved }: Props) {
     }
   };
 
+  const handlePingTier = async (tier: number) => {
+    setPingLoading(tier);
+    try {
+      const res = await api.testModel(tier);
+      setPingRes((prev) => ({ ...prev, [tier]: res }));
+    } catch (e) {
+      setPingRes((prev) => ({
+        ...prev,
+        [tier]: { ok: false, tier, provider: '', model: '', latency_ms: 0, error: String(e) },
+      }));
+    } finally {
+      setPingLoading(null);
+    }
+  };
+
   const handleCheckPlatform = async () => {
     setCheckingPlat(true);
     try {
-      const st = await api.platformStatus();
-      setPlatStatus(st);
+      setPlatStatus(await api.platformStatus());
     } catch (e) {
       setPlatStatus({ logged_in: false, error: String(e) });
     } finally {
@@ -106,9 +134,25 @@ export function SettingsView({ onSettingsSaved }: Props) {
     }
   };
 
+  const handleSaveCookie = async () => {
+    if (!cookieInput.trim()) return;
+    setCookieSavedMsg(null);
+    try {
+      const res = await api.updateCookie(cookieInput.trim());
+      setCookieInput('');
+      setCookieSavedMsg(`Saved cookie for ${res.host}`);
+      setSettings((s) =>
+        s ? { ...s, platform: { ...s.platform, cookie_jar_exists: res.cookie_jar_exists } } : s
+      );
+      onSettingsSaved();
+    } catch (e) {
+      setCookieSavedMsg(`Error: ${String(e)}`);
+    }
+  };
+
   return (
     <div className="max-w-5xl space-y-5">
-      {/* Top Action Bar */}
+      {/* Top Save Bar */}
       <div className="studio-card flex flex-wrap items-center justify-between gap-3 p-4">
         <div>
           <div className="text-sm font-semibold text-[#18181b]">{t('setTitle')}</div>
@@ -120,7 +164,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
           <button
             onClick={handleSave}
             disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-4 py-2 text-xs font-semibold text-[#faf8f4] hover:bg-[#2c2a27] disabled:opacity-50 transition"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-4 py-2 text-xs font-semibold text-[#faf8f4] hover:bg-[#2c2a27] disabled:opacity-50"
           >
             <Save className="h-3.5 w-3.5" />
             {saving ? t('saving') : t('saveSettings')}
@@ -128,7 +172,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
         </div>
       </div>
 
-      {/* 1. Model Routing (VOI-Router) */}
+      {/* 1. Model Routing + Live Connectivity Ping */}
       <section className="studio-card p-5 space-y-4">
         <div>
           <h3 className="text-sm font-semibold text-[#18181b]">{t('secModels')}</h3>
@@ -137,74 +181,76 @@ export function SettingsView({ onSettingsSaved }: Props) {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {(
             [
-              ['tier1', 'Tier 1 · Batch Triage'],
-              ['tier2', 'Tier 2 · Deep Audit'],
-              ['tier3', 'Tier 3 · Cold-Start Falsifier'],
+              ['tier1', 1, 'Tier 1 · Batch Triage'],
+              ['tier2', 2, 'Tier 2 · Deep Audit'],
+              ['tier3', 3, 'Tier 3 · Cold-Start Falsifier'],
             ] as const
-          ).map(([key, title]) => {
+          ).map(([key, tierNum, title]) => {
             const tc = settings.models[key];
+            const pr = pingRes[tierNum];
             return (
               <div key={key} className="rounded-lg border border-[#e2ddd3] bg-[#faf8f4] p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[11px] font-bold text-[#18181b]">{title}</span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                      tc.api_key_configured
-                        ? 'bg-[#e8f5ee] text-[#156a49]'
-                        : 'bg-[#fbece8] text-[#a6341f]'
+                  <button
+                    type="button"
+                    disabled={pingLoading === tierNum}
+                    onClick={() => handlePingTier(tierNum)}
+                    className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-[#18181b] hover:border-[#18181b] disabled:opacity-50"
+                  >
+                    <Radio className={`h-2.5 w-2.5 ${pingLoading === tierNum ? 'animate-spin text-[#b83b24]' : 'text-[#157a54]'}`} />
+                    {pingLoading === tierNum ? t('testing') : t('testPing')}
+                  </button>
+                </div>
+
+                {pr && (
+                  <div
+                    className={`rounded border px-2 py-1 font-mono text-[10px] ${
+                      pr.ok
+                        ? 'border-[#b7dfc8] bg-[#e8f5ee] text-[#156a49]'
+                        : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
                     }`}
                   >
-                    {tc.api_key_configured ? t('envConfigured') : t('envMissing')}
-                  </span>
-                </div>
+                    {pr.ok ? `OK · ${pr.latency_ms}ms · "${pr.preview}"` : `FAIL: ${pr.error}`}
+                  </div>
+                )}
 
                 <div className="space-y-2 text-xs">
                   <label className="block">
                     <span className="text-[10.5px] text-[#78716c]">Provider</span>
                     <select
                       value={tc.provider}
-                      onChange={(e) =>
-                        updateTier(key, {
-                          provider: e.target.value as TierSetting['provider'],
-                        })
-                      }
-                      className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs text-[#18181b]"
+                      onChange={(e) => updateTier(key, { provider: e.target.value as TierSetting['provider'] })}
+                      className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
                     >
                       <option value="anthropic">anthropic</option>
                       <option value="openai_compat">openai_compat</option>
                       <option value="gemini">gemini</option>
                     </select>
                   </label>
-
                   <label className="block">
                     <span className="text-[10.5px] text-[#78716c]">Model</span>
                     <input
                       value={tc.model}
                       onChange={(e) => updateTier(key, { model: e.target.value })}
-                      className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs text-[#18181b]"
+                      className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
                     />
                   </label>
-
                   <label className="block">
                     <span className="text-[10.5px] text-[#78716c]">Base URL</span>
                     <input
                       value={tc.base_url}
                       onChange={(e) => updateTier(key, { base_url: e.target.value })}
-                      className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-[11px] text-[#18181b]"
+                      className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-[11px]"
                     />
                   </label>
-
                   <div className="grid grid-cols-2 gap-2">
                     <label className="block">
                       <span className="text-[10.5px] text-[#78716c]">Thinking</span>
                       <select
                         value={tc.thinking}
-                        onChange={(e) =>
-                          updateTier(key, {
-                            thinking: e.target.value as TierSetting['thinking'],
-                          })
-                        }
-                        className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs text-[#18181b]"
+                        onChange={(e) => updateTier(key, { thinking: e.target.value as TierSetting['thinking'] })}
+                        className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
                       >
                         <option value="disabled">disabled</option>
                         <option value="hybrid">hybrid</option>
@@ -219,28 +265,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                         step="0.05"
                         value={tc.temperature}
                         onChange={(e) => updateTier(key, { temperature: Number(e.target.value) })}
-                        className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs text-[#18181b]"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="block">
-                      <span className="text-[10.5px] text-[#78716c]">Max Tokens</span>
-                      <input
-                        type="number"
-                        value={tc.max_tokens}
-                        onChange={(e) => updateTier(key, { max_tokens: Number(e.target.value) })}
-                        className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs text-[#18181b]"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="text-[10.5px] text-[#78716c]">Timeout (s)</span>
-                      <input
-                        type="number"
-                        value={tc.timeout_s}
-                        onChange={(e) => updateTier(key, { timeout_s: Number(e.target.value) })}
-                        className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs text-[#18181b]"
+                        className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
                       />
                     </label>
                   </div>
@@ -250,7 +275,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
           })}
         </div>
 
-        {/* Local .env API Keys */}
+        {/* .env API Keys */}
         <div className="border-t border-[#ece8df] pt-4">
           <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-[#18181b]">
             <KeyRound className="h-3.5 w-3.5 text-[#9a5b13]" />
@@ -270,7 +295,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   value={envDraft[envKey] || ''}
                   onChange={(e) => setEnvDraft((d) => ({ ...d, [envKey]: e.target.value }))}
                   placeholder={t('envPlaceholder')}
-                  className="w-full rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono text-[11px] text-[#18181b] placeholder:text-[#a8a29e]"
+                  className="w-full rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono text-[11px]"
                 />
               </div>
             ))}
@@ -278,139 +303,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
         </div>
       </section>
 
-      {/* 2. Budget & Concurrency + Source Baselines */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <section className="studio-card p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-[#18181b]">{t('secBudget')}</h3>
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <label className="block">
-              <span className="text-[11px] text-[#78716c]">max_total_usd ($)</span>
-              <input
-                type="number"
-                step="1"
-                value={settings.budget.max_total_usd}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    budget: { ...settings.budget, max_total_usd: Number(e.target.value) },
-                  })
-                }
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
-              />
-            </label>
-            <label className="block">
-              <span className="text-[11px] text-[#78716c]">max_concurrency</span>
-              <input
-                type="number"
-                value={settings.budget.max_concurrency}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    budget: { ...settings.budget, max_concurrency: Number(e.target.value) },
-                  })
-                }
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
-              />
-            </label>
-            <label className="block">
-              <span className="text-[11px] text-[#78716c]">max_worker_turns</span>
-              <input
-                type="number"
-                value={settings.budget.max_worker_turns}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    budget: { ...settings.budget, max_worker_turns: Number(e.target.value) },
-                  })
-                }
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
-              />
-            </label>
-            <label className="block">
-              <span className="text-[11px] text-[#78716c]">max_context_chars</span>
-              <input
-                type="number"
-                step="5000"
-                value={settings.budget.max_context_chars}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    budget: { ...settings.budget, max_context_chars: Number(e.target.value) },
-                  })
-                }
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
-              />
-            </label>
-          </div>
-        </section>
-
-        <section className="studio-card p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-[#18181b]">{t('secPaths')}</h3>
-          <div className="space-y-2.5 text-xs">
-            <label className="block">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] text-[#78716c]">ohos_source_root</span>
-                <span
-                  className={`inline-flex items-center gap-1 font-mono text-[10px] ${
-                    settings.ohos_source_exists ? 'text-[#157a54]' : 'text-[#b83b24]'
-                  }`}
-                >
-                  {settings.ohos_source_exists ? (
-                    <CheckCircle2 className="h-3 w-3" />
-                  ) : (
-                    <XCircle className="h-3 w-3" />
-                  )}
-                  {settings.ohos_source_exists ? t('pathOk') : t('pathMissing')}
-                </span>
-              </div>
-              <input
-                value={settings.ohos_source_root}
-                onChange={(e) => setSettings({ ...settings, ohos_source_root: e.target.value })}
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
-              />
-            </label>
-
-            <label className="block">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] text-[#78716c]">sepolicy_root</span>
-                <span
-                  className={`font-mono text-[10px] ${
-                    settings.sepolicy_exists ? 'text-[#157a54]' : 'text-[#b83b24]'
-                  }`}
-                >
-                  {settings.sepolicy_exists ? t('pathOk') : t('pathMissing')}
-                </span>
-              </div>
-              <input
-                value={settings.sepolicy_root}
-                onChange={(e) => setSettings({ ...settings, sepolicy_root: e.target.value })}
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
-              />
-            </label>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="block">
-                <span className="text-[11px] text-[#78716c]">release_tag</span>
-                <input
-                  value={settings.release_tag}
-                  onChange={(e) => setSettings({ ...settings, release_tag: e.target.value })}
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
-                />
-              </label>
-              <label className="block">
-                <span className="text-[11px] text-[#78716c]">workspace_root</span>
-                <input
-                  value={settings.workspace_root}
-                  onChange={(e) => setSettings({ ...settings, workspace_root: e.target.value })}
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
-                />
-              </label>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      {/* 3. Competition Platform + PII Sanitizer */}
+      {/* 2. Platform + Cookie Injection & Baselines */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <section className="studio-card p-5 space-y-3">
           <div className="flex items-center justify-between">
@@ -418,7 +311,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
             <button
               onClick={handleCheckPlatform}
               disabled={checkingPlat}
-              className="inline-flex items-center gap-1.5 rounded border border-[#d6d0c4] bg-[#faf8f4] px-2.5 py-1 font-mono text-[11px] text-[#18181b] hover:bg-white"
+              className="inline-flex items-center gap-1.5 rounded border border-[#d6d0c4] bg-[#faf8f4] px-2.5 py-1 font-mono text-[11px] hover:bg-white"
             >
               <RefreshCw className={`h-3 w-3 ${checkingPlat ? 'animate-spin' : ''}`} />
               {checkingPlat ? t('checking') : t('checkSession')}
@@ -445,36 +338,38 @@ export function SettingsView({ onSettingsSaved }: Props) {
               <input
                 value={settings.platform.base_url}
                 onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    platform: { ...settings.platform, base_url: e.target.value },
-                  })
+                  setSettings({ ...settings, platform: { ...settings.platform, base_url: e.target.value } })
                 }
                 className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
               />
             </label>
-            <label className="block">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] text-[#78716c]">cookie_jar</span>
-                <span
-                  className={`font-mono text-[10px] ${
-                    settings.platform.cookie_jar_exists ? 'text-[#157a54]' : 'text-[#8c857b]'
-                  }`}
-                >
+
+            <div className="rounded-md border border-[#e6e2d8] bg-[#faf8f4] p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="font-medium text-[#57534e]">{t('cookiePasteLabel')}</span>
+                <span className={`font-mono ${settings.platform.cookie_jar_exists ? 'text-[#157a54]' : 'text-[#8c857b]'}`}>
                   {settings.platform.cookie_jar_exists ? t('cookieFound') : t('cookieMissing')}
                 </span>
               </div>
-              <input
-                value={settings.platform.cookie_jar}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    platform: { ...settings.platform, cookie_jar: e.target.value },
-                  })
-                }
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
-              />
-            </label>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={cookieInput}
+                  onChange={(e) => setCookieInput(e.target.value)}
+                  placeholder="Paste HarmonyCTF_Token value..."
+                  className="flex-1 rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono text-[11px]"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveCookie}
+                  className="rounded bg-[#18181b] px-3 py-1 text-[11px] font-semibold text-white"
+                >
+                  {t('cookieUpdateBtn')}
+                </button>
+              </div>
+              {cookieSavedMsg && <div className="font-mono text-[10.5px] text-[#157a54]">{cookieSavedMsg}</div>}
+            </div>
+
             <div className="grid grid-cols-3 gap-2">
               <label className="block">
                 <span className="text-[11px] text-[#78716c]">game_id</span>
@@ -484,10 +379,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   onChange={(e) =>
                     setSettings({
                       ...settings,
-                      platform: {
-                        ...settings.platform,
-                        game_id: e.target.value ? Number(e.target.value) : null,
-                      },
+                      platform: { ...settings.platform, game_id: e.target.value ? Number(e.target.value) : null },
                     })
                   }
                   className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
@@ -512,74 +404,85 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   type="checkbox"
                   checked={settings.platform.auto_submit}
                   onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      platform: { ...settings.platform, auto_submit: e.target.checked },
-                    })
+                    setSettings({ ...settings, platform: { ...settings.platform, auto_submit: e.target.checked } })
                   }
                   className="accent-[#b83b24]"
                 />
-                <span className="font-mono text-[11px] text-[#18181b]">auto_submit</span>
+                <span className="font-mono text-[11px]">auto_submit</span>
               </label>
             </div>
           </div>
         </section>
 
         <section className="studio-card p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-[#18181b]">{t('secSanitizer')}</h3>
-          <label className="block text-xs">
-            <span className="text-[11px] text-[#78716c]">forbidden_terms (comma-separated)</span>
-            <input
-              value={settings.sanitizer.forbidden_terms.join(', ')}
-              onChange={(e) =>
-                setSettings({
-                  ...settings,
-                  sanitizer: {
-                    ...settings.sanitizer,
-                    forbidden_terms: e.target.value
-                      .split(',')
-                      .map((x) => x.trim())
-                      .filter(Boolean),
-                  },
-                })
-              }
-              className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
-            />
-          </label>
-          <div className="space-y-2 pt-1 font-mono text-xs">
-            <label className="flex items-center gap-2 cursor-pointer">
+          <h3 className="text-sm font-semibold text-[#18181b]">{t('secPaths')}</h3>
+          <div className="space-y-2.5 text-xs">
+            <label className="block">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-[#78716c]">ohos_source_root</span>
+                <span className={`inline-flex items-center gap-1 font-mono text-[10px] ${settings.ohos_source_exists ? 'text-[#157a54]' : 'text-[#b83b24]'}`}>
+                  {settings.ohos_source_exists ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
+                  {settings.ohos_source_exists ? t('pathOk') : t('pathMissing')}
+                </span>
+              </div>
               <input
-                type="checkbox"
-                checked={settings.sanitizer.strip_absolute_paths}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    sanitizer: { ...settings.sanitizer, strip_absolute_paths: e.target.checked },
-                  })
-                }
-                className="accent-[#18181b]"
+                value={settings.ohos_source_root}
+                onChange={(e) => setSettings({ ...settings, ohos_source_root: e.target.value })}
+                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
               />
-              <span>strip_absolute_paths</span>
             </label>
-            <label className="flex items-center gap-2 cursor-pointer">
+            <label className="block">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-[#78716c]">sepolicy_root</span>
+                <span className={`font-mono text-[10px] ${settings.sepolicy_exists ? 'text-[#157a54]' : 'text-[#b83b24]'}`}>
+                  {settings.sepolicy_exists ? t('pathOk') : t('pathMissing')}
+                </span>
+              </div>
               <input
-                type="checkbox"
-                checked={settings.sanitizer.strip_emails_and_phones}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    sanitizer: { ...settings.sanitizer, strip_emails_and_phones: e.target.checked },
-                  })
-                }
-                className="accent-[#18181b]"
+                value={settings.sepolicy_root}
+                onChange={(e) => setSettings({ ...settings, sepolicy_root: e.target.value })}
+                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
               />
-              <span>strip_emails_and_phones</span>
             </label>
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block">
+                <span className="text-[11px] text-[#78716c]">release_tag</span>
+                <input
+                  value={settings.release_tag}
+                  onChange={(e) => setSettings({ ...settings, release_tag: e.target.value })}
+                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-[#78716c]">max_total_usd / concurrency</span>
+                <div className="mt-1 grid grid-cols-2 gap-1.5">
+                  <input
+                    type="number"
+                    value={settings.budget.max_total_usd}
+                    onChange={(e) =>
+                      setSettings({ ...settings, budget: { ...settings.budget, max_total_usd: Number(e.target.value) } })
+                    }
+                    className="w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                  />
+                  <input
+                    type="number"
+                    value={settings.budget.max_concurrency}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        budget: { ...settings.budget, max_concurrency: Number(e.target.value) },
+                      })
+                    }
+                    className="w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                  />
+                </div>
+              </label>
+            </div>
           </div>
         </section>
       </div>
 
-      {/* 4. Target Repositories */}
+      {/* 3. Sanitizer & Target Repos */}
       <section className="studio-card p-5 space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-[#18181b]">
@@ -592,7 +495,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                 repos: [...settings.repos, { name: 'new_repo', rel_path: 'foundation/new_repo', archetype: 'SA_IPC' }],
               })
             }
-            className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-[#faf8f4] px-2.5 py-1 text-xs font-medium text-[#18181b] hover:bg-white"
+            className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-[#faf8f4] px-2.5 py-1 text-xs font-medium hover:bg-white"
           >
             <Plus className="h-3.5 w-3.5" /> {t('addRepo')}
           </button>
@@ -600,7 +503,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
 
         <div className="space-y-2">
           {settings.repos.map((r, idx) => (
-            <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-center font-mono text-xs">
+            <div key={idx} className="grid grid-cols-1 items-center gap-2 font-mono text-xs sm:grid-cols-12">
               <input
                 value={r.name}
                 onChange={(e) => {
@@ -608,7 +511,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   next[idx] = { ...r, name: e.target.value };
                   setSettings({ ...settings, repos: next });
                 }}
-                className="sm:col-span-4 rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5"
+                className="rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 sm:col-span-4"
               />
               <input
                 value={r.rel_path}
@@ -617,7 +520,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   next[idx] = { ...r, rel_path: e.target.value };
                   setSettings({ ...settings, repos: next });
                 }}
-                className="sm:col-span-5 rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5"
+                className="rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 sm:col-span-5"
               />
               <select
                 value={r.archetype}
@@ -626,7 +529,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   next[idx] = { ...r, archetype: e.target.value };
                   setSettings({ ...settings, repos: next });
                 }}
-                className="sm:col-span-2 rounded border border-[#d6d0c4] bg-white px-2 py-1.5"
+                className="rounded border border-[#d6d0c4] bg-white px-2 py-1.5 sm:col-span-2"
               >
                 {['SA_IPC', 'DSOFTBUS_NET', 'MEDIA_PARSER', 'ENGINE_SUBDIR'].map((a) => (
                   <option key={a} value={a}>
@@ -635,13 +538,8 @@ export function SettingsView({ onSettingsSaved }: Props) {
                 ))}
               </select>
               <button
-                onClick={() =>
-                  setSettings({
-                    ...settings,
-                    repos: settings.repos.filter((_, i) => i !== idx),
-                  })
-                }
-                className="sm:col-span-1 flex items-center justify-center rounded border border-[#e6e2d8] p-1.5 text-[#8c857b] hover:border-[#b83b24] hover:text-[#b83b24]"
+                onClick={() => setSettings({ ...settings, repos: settings.repos.filter((_, i) => i !== idx) })}
+                className="flex items-center justify-center rounded border border-[#e6e2d8] p-1.5 text-[#8c857b] hover:border-[#b83b24] hover:text-[#b83b24] sm:col-span-1"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>

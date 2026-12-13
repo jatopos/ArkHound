@@ -1,22 +1,32 @@
 import type {
-  CompareData,
+  ActivityEvent,
+  AdvisoryCheckResult,
+  ApprovalRecord,
+  CombatTask,
+  ContestChallenge,
+  ContestChallengeState,
+  ContestGame,
+  DashboardData,
   FindingDetail,
   FindingItem,
   GraphData,
   HealthInfo,
-  JobSummary,
+  ModelPingResult,
   NodeDetail,
   NodesResponse,
   OverviewData,
   PlatformStatus,
+  RepoAsset,
   SettingsData,
-  TelemetryPoint,
   TraceDetail,
   TraceSummary,
   WorkspaceSummary,
 } from './types';
 
-async function fetchJson<T>(path: string, params?: Record<string, string | number | boolean | undefined | null>): Promise<T> {
+async function fetchJson<T>(
+  path: string,
+  params?: Record<string, string | number | boolean | undefined | null>
+): Promise<T> {
   const url = new URL(path, window.location.origin);
   if (params) {
     Object.entries(params).forEach(([k, v]) => {
@@ -33,57 +43,117 @@ async function fetchJson<T>(path: string, params?: Record<string, string | numbe
   return resp.json() as Promise<T>;
 }
 
+async function postJson<T>(path: string, body?: unknown, params?: Record<string, string | undefined>): Promise<T> {
+  const url = new URL(path, window.location.origin);
+  if (params) {
+    Object.entries(params).forEach(([k, v]) => {
+      if (v) url.searchParams.set(k, v);
+    });
+  }
+  const resp = await fetch(url.toString(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!resp.ok) {
+    throw new Error(await resp.text());
+  }
+  return resp.json() as Promise<T>;
+}
+
 export const api = {
   health: () => fetchJson<HealthInfo>('/api/health'),
+  dashboard: () => fetchJson<DashboardData>('/api/dashboard'),
+  activity: (limit = 40) => fetchJson<{ events: ActivityEvent[] }>('/api/activity', { limit }),
   workspaces: () => fetchJson<{ workspaces: WorkspaceSummary[] }>('/api/workspaces'),
+
+  // Tasks
+  tasks: () => fetchJson<{ tasks: CombatTask[] }>('/api/tasks'),
+  createTask: (payload: Record<string, unknown>) => postJson<CombatTask>('/api/tasks', payload),
+  stopTask: (taskId: string) => postJson<{ task_id: string; status: string }>(`/api/tasks/${encodeURIComponent(taskId)}/stop`),
+
+  // Workspace inspection (used inside Task Room, Repos & Findings)
   overview: (ws: string) => fetchJson<OverviewData>('/api/overview', { ws }),
   graph: (ws: string, repo?: string, limit = 120) => fetchJson<GraphData>('/api/graph', { ws, repo, limit }),
   nodes: (
     ws: string,
-    opts?: {
-      repo?: string;
-      archetype?: string;
-      status?: string;
-      pre_auth?: boolean;
-      q?: string;
-      limit?: number;
-      offset?: number;
-    }
+    opts?: { repo?: string; archetype?: string; status?: string; pre_auth?: boolean; q?: string; limit?: number }
   ) => fetchJson<NodesResponse>('/api/nodes', { ws, ...opts }),
   nodeDetail: (ws: string, nodeId: string) =>
     fetchJson<NodeDetail>(`/api/nodes/${encodeURIComponent(nodeId)}`, { ws }),
-  findings: (
-    ws: string,
-    opts?: { repo?: string; verdict?: string; sort?: string; q?: string }
-  ) => fetchJson<{ ws_id: string; total: number; findings: FindingItem[] }>('/api/findings', { ws, ...opts }),
+  findings: (ws: string, opts?: { repo?: string; verdict?: string; sort?: string; q?: string }) =>
+    fetchJson<{ ws_id: string; total: number; findings: FindingItem[] }>('/api/findings', { ws, ...opts }),
   findingDetail: (ws: string, findingId: string) =>
     fetchJson<FindingDetail>(`/api/findings/${encodeURIComponent(findingId)}`, { ws }),
   traces: (ws: string, opts?: { pattern?: string; repo?: string; q?: string }) =>
     fetchJson<{ ws_id: string; total: number; traces: TraceSummary[] }>('/api/traces', { ws, ...opts }),
   traceDetail: (ws: string, sessionId: string) =>
     fetchJson<TraceDetail>(`/api/traces/${encodeURIComponent(sessionId)}`, { ws }),
-  telemetryTimeline: (ws: string) =>
-    fetchJson<{ ws_id: string; total_calls: number; points: TelemetryPoint[] }>('/api/telemetry/timeline', { ws }),
-  compare: (wsA: string, wsB: string) => fetchJson<CompareData>('/api/compare', { ws_a: wsA, ws_b: wsB }),
-  jobs: () => fetchJson<{ jobs: JobSummary[] }>('/api/jobs'),
-  runJob: async (payload: Record<string, unknown>) => {
-    const resp = await fetch('/api/jobs/run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) {
-      throw new Error(await resp.text());
-    }
-    return resp.json() as Promise<{ job_id: string; action: string; status: string }>;
-  },
-  stopJob: async (jobId: string) => {
-    const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/stop`, { method: 'POST' });
-    if (!resp.ok) {
-      throw new Error(await resp.text());
-    }
-    return resp.json() as Promise<{ job_id: string; status: string }>;
-  },
+
+  // Actionable Findings Disposal
+  advisoryCheck: (ws: string, findingId: string) =>
+    postJson<AdvisoryCheckResult>(`/api/findings/${encodeURIComponent(findingId)}/advisory-check`, undefined, { ws }),
+  refalsifyFinding: (ws: string, findingId: string) =>
+    postJson<{
+      finding_id: string;
+      verdict: string;
+      reason: string;
+      trigger_line: number;
+      cwe_id: string | null;
+      confidence: number;
+      session_id: string;
+      cost_usd: number;
+    }>(`/api/findings/${encodeURIComponent(findingId)}/refalsify`, undefined, { ws }),
+  findingMarkdownUrl: (ws: string, findingId: string) =>
+    `/api/findings/${encodeURIComponent(findingId)}/markdown?ws=${encodeURIComponent(ws)}`,
+  findingBundleUrl: (ws: string, findingId: string) =>
+    `/api/findings/${encodeURIComponent(findingId)}/bundle?ws=${encodeURIComponent(ws)}`,
+
+  // Contest Arena & Approval Gate
+  contestGames: () =>
+    fetchJson<{
+      authenticated: boolean;
+      user?: string;
+      default_game_id: number | null;
+      games: ContestGame[];
+      error?: string;
+    }>('/api/contest/games'),
+  contestChallenges: (gameId: number) =>
+    fetchJson<{
+      game_id: number;
+      can_submit_zeroday: boolean;
+      total: number;
+      challenges: ContestChallenge[];
+    }>(`/api/contest/${gameId}/challenges`),
+  contestChallengeDetail: (gameId: number, challengeId: number) =>
+    fetchJson<{ game_id: number; challenge_id: number; state: ContestChallengeState }>(
+      `/api/contest/${gameId}/challenges/${challengeId}`
+    ),
+  approvals: (status = 'ALL') => fetchJson<{ approvals: ApprovalRecord[] }>('/api/approvals', { status }),
+  createApproval: (payload: {
+    ws_id: string;
+    finding_id: string;
+    game_id: number;
+    challenge_id: number;
+    level: number;
+    answer: string;
+    track_id?: string | null;
+  }) => postJson<ApprovalRecord>('/api/approvals', payload),
+  approveSubmission: (approvalId: string, dryRun = false) =>
+    postJson<ApprovalRecord>(`/api/approvals/${encodeURIComponent(approvalId)}/approve`, { dry_run: dryRun }),
+  rejectSubmission: (approvalId: string) =>
+    postJson<ApprovalRecord>(`/api/approvals/${encodeURIComponent(approvalId)}/reject`),
+
+  // Repositories / Assets
+  repos: (ws?: string) =>
+    fetchJson<{
+      ohos_source_root: string;
+      ohos_source_exists: boolean;
+      sepolicy_exists: boolean;
+      repos: RepoAsset[];
+    }>('/api/repos', { ws }),
+
+  // Settings & Diagnostics
   getSettings: () => fetchJson<SettingsData>('/api/settings'),
   saveSettings: async (payload: Record<string, unknown>) => {
     const resp = await fetch('/api/settings', {
@@ -91,14 +161,16 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!resp.ok) {
-      throw new Error(await resp.text());
-    }
+    if (!resp.ok) throw new Error(await resp.text());
     return resp.json() as Promise<{ saved: boolean; settings: SettingsData }>;
   },
   platformStatus: () => fetchJson<PlatformStatus>('/api/platform/status'),
-  findingMarkdownUrl: (ws: string, findingId: string) =>
-    `/api/findings/${encodeURIComponent(findingId)}/markdown?ws=${encodeURIComponent(ws)}`,
+  testModel: (tier: number) => postJson<ModelPingResult>('/api/settings/test-model', { tier }),
+  updateCookie: (token: string, cookieName = 'HarmonyCTF_Token') =>
+    postJson<{ saved: boolean; host: string; cookie_jar_exists: boolean }>('/api/settings/cookie', {
+      token,
+      cookie_name: cookieName,
+    }),
 };
 
 export function fmtUsd(v: number | undefined | null): string {
@@ -121,4 +193,13 @@ export function fmtDuration(sec: number | undefined | null): string {
   const m = Math.floor(s / 60);
   const rem = Math.round(s % 60);
   return `${m}m ${rem}s`;
+}
+
+export function fmtAgo(ts: number | undefined | null): string {
+  if (!ts) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  if (diff < 60) return `${diff}s`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  return `${Math.floor(diff / 86400)}d`;
 }

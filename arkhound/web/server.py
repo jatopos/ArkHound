@@ -39,6 +39,7 @@ from arkhound.controller.competition_mode import (
 )
 from arkhound.controller.impact_graph import PortfolioOptimizer, TrustChainAnalyzer
 from arkhound.controller.state_db import StateDB
+from arkhound.web.combat_routes import register_combat_routes
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -1677,6 +1678,8 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
             media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{finding_id}.md"'},
         )
+
+    register_combat_routes(app, runtime)
 
     # Serve built React SPA if present
     if (FRONTEND_DIST / "index.html").is_file():

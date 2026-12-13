@@ -1,72 +1,4 @@
-export type ViewTab = 'deck' | 'frontier' | 'findings' | 'replay' | 'telemetry' | 'settings';
-
-export interface TierSetting {
-  provider: 'anthropic' | 'openai_compat' | 'gemini';
-  model: string;
-  base_url: string;
-  api_key_envs: string[];
-  api_key_configured?: boolean;
-  configured_env_names?: string[];
-  input_cost_per_1m: number;
-  cached_input_cost_per_1m: number;
-  output_cost_per_1m: number;
-  max_tokens: number;
-  temperature: number;
-  timeout_s: number;
-  thinking: 'auto' | 'enabled' | 'disabled' | 'hybrid';
-}
-
-export interface RepoConfigItem {
-  name: string;
-  rel_path: string;
-  archetype: string;
-}
-
-export interface SettingsData {
-  config_file: string;
-  workspace_root: string;
-  ohos_source_root: string;
-  ohos_source_exists: boolean;
-  sepolicy_root: string;
-  sepolicy_exists: boolean;
-  release_tag: string;
-  upstream_ref: string;
-  models: {
-    tier1: TierSetting;
-    tier2: TierSetting;
-    tier3: TierSetting;
-  };
-  budget: {
-    max_total_usd: number;
-    max_concurrency: number;
-    max_worker_turns: number;
-    max_context_chars: number;
-    escalate_confidence_min: number;
-    escalate_confidence_max: number;
-  };
-  platform: {
-    base_url: string;
-    cookie_jar: string;
-    cookie_jar_exists: boolean;
-    game_id: number | null;
-    max_attempts_per_vuln: number;
-    safe_attempt_cap: number;
-    auto_submit: boolean;
-  };
-  sanitizer: {
-    forbidden_terms: string[];
-    strip_absolute_paths: boolean;
-    strip_emails_and_phones: boolean;
-  };
-  repos: RepoConfigItem[];
-}
-
-export interface PlatformStatus {
-  logged_in: boolean;
-  base_url?: string;
-  profile?: { userName?: string; id?: string | number };
-  error?: string;
-}
+export type ViewTab = 'dashboard' | 'tasks' | 'contest' | 'repos' | 'findings' | 'settings';
 
 export interface HealthInfo {
   status: string;
@@ -101,6 +33,146 @@ export interface WorkspaceSummary {
   telemetry_calls: number;
   total_cost_usd: number;
   wall_time_s: number;
+}
+
+export interface TaskMetrics {
+  nodes: number;
+  covered: number;
+  repos: string[];
+  findings: number;
+  survived: number;
+  killed_fp: number;
+  telemetry_calls: number;
+  total_cost_usd: number;
+  wall_time_s: number;
+  trace_count: number;
+}
+
+export interface CombatTask {
+  task_id: string;
+  title: string;
+  kind: string;
+  repo: string;
+  ws_id: string;
+  config: Record<string, unknown>;
+  status: 'running' | 'completed' | 'failed' | 'stopped';
+  exit_code: number | null;
+  created_at: number;
+  finished_at: number | null;
+  origin: 'console' | 'archive';
+  log_lines?: number;
+  metrics: TaskMetrics;
+}
+
+export interface ActivityEvent {
+  event_id: number;
+  category: string;
+  severity: 'info' | 'ok' | 'warn' | 'error';
+  title: string;
+  detail: string;
+  ref_id: string;
+  created_at: number;
+}
+
+export interface ApprovalRecord {
+  approval_id: string;
+  ws_id: string;
+  finding_id: string;
+  repo: string;
+  game_id: number;
+  challenge_id: number;
+  level: number;
+  track_id: string | null;
+  answer: string;
+  title: string;
+  cwe_id: string | null;
+  confidence: number;
+  status: 'PENDING' | 'APPROVED' | 'SUBMITTED' | 'REJECTED' | 'FAILED';
+  response: Record<string, unknown>;
+  created_at: number;
+  decided_at: number | null;
+}
+
+export interface DashboardData {
+  stats: {
+    running_tasks: number;
+    total_campaigns: number;
+    pending_approvals: number;
+    total_nodes: number;
+    total_covered: number;
+    total_survived: number;
+    total_killed_fp: number;
+    total_cost_usd: number;
+  };
+  readiness: {
+    model: string;
+    provider: string;
+    thinking: string;
+    api_key_ready: boolean;
+    source_root_ready: boolean;
+    sepolicy_ready: boolean;
+    cookie_ready: boolean;
+    configured_repos: number;
+  };
+  running_tasks: CombatTask[];
+  recent_workspaces: WorkspaceSummary[];
+  pending_approvals: ApprovalRecord[];
+  activity: ActivityEvent[];
+}
+
+export interface ContestGame {
+  id: number;
+  title: string;
+  summary?: string;
+  state?: string;
+}
+
+export interface ContestChallenge {
+  id: number;
+  title: string;
+  category?: string;
+  score?: number;
+  solved?: boolean;
+  solvedCount?: number;
+  trackCount?: number;
+  solvedTrackCount?: number;
+  local_repo: string | null;
+  local_subdir: string | null;
+  local_archetype: string | null;
+  local_source_ready: boolean;
+}
+
+export interface ContestChallengeState {
+  id?: number;
+  title?: string;
+  score?: number;
+  cooldown?: { cooldownUntil?: string | number | null; wrongCount?: number; threshold?: number };
+  challengeLocked?: boolean;
+  unlocksAt?: string | null;
+  challengeLock?: { isLocked?: boolean; reason?: string; unlocksAt?: string; bannedTrackId?: string; bannedLevel?: number };
+  tracks?: {
+    trackId: string;
+    levels: { level: number; status: string; score?: number }[];
+  }[];
+  dailySubmitted?: number;
+  dailyLimit?: number;
+  teamSubmitted?: number;
+  teamLimit?: number;
+}
+
+export interface RepoAsset {
+  name: string;
+  rel_path: string;
+  subdir: string | null;
+  archetype: string;
+  baseline_ref: string;
+  source_exists: boolean;
+  git_head: string | null;
+  nodes_total: number;
+  nodes_covered: number;
+  pre_auth_nodes: number;
+  survived: number;
+  falsified: number;
 }
 
 export interface CoverageRow {
@@ -398,59 +470,95 @@ export interface TraceDetail {
   events: TraceEvent[];
 }
 
-export interface TelemetryPoint {
-  call_id: number;
-  worker_session: string;
-  pattern: string;
-  repo: string;
-  model_tier: number;
-  model_name: string;
-  input_tokens: number;
-  cached_tokens: number;
-  output_tokens: number;
-  cost_usd: number;
+export interface AdvisoryCheckResult {
+  mirror_configured: boolean;
+  advisories_indexed?: number;
+  likely_duplicate_0day: boolean;
+  message?: string;
+  matches: {
+    cve_id: string;
+    title: string;
+    repos: string[];
+    cwe_ids: string[];
+    score: number;
+    reasons: string[];
+  }[];
+}
+
+export interface TierSetting {
+  provider: 'anthropic' | 'openai_compat' | 'gemini';
+  model: string;
+  base_url: string;
+  api_key_envs: string[];
+  api_key_configured?: boolean;
+  configured_env_names?: string[];
+  input_cost_per_1m: number;
+  cached_input_cost_per_1m: number;
+  output_cost_per_1m: number;
+  max_tokens: number;
+  temperature: number;
+  timeout_s: number;
+  thinking: 'auto' | 'enabled' | 'disabled' | 'hybrid';
+}
+
+export interface RepoConfigItem {
+  name: string;
+  rel_path: string;
+  archetype: string;
+}
+
+export interface SettingsData {
+  config_file: string;
+  workspace_root: string;
+  ohos_source_root: string;
+  ohos_source_exists: boolean;
+  sepolicy_root: string;
+  sepolicy_exists: boolean;
+  release_tag: string;
+  upstream_ref: string;
+  models: {
+    tier1: TierSetting;
+    tier2: TierSetting;
+    tier3: TierSetting;
+  };
+  budget: {
+    max_total_usd: number;
+    max_concurrency: number;
+    max_worker_turns: number;
+    max_context_chars: number;
+    escalate_confidence_min: number;
+    escalate_confidence_max: number;
+  };
+  platform: {
+    base_url: string;
+    cookie_jar: string;
+    cookie_jar_exists: boolean;
+    game_id: number | null;
+    max_attempts_per_vuln: number;
+    safe_attempt_cap: number;
+    auto_submit: boolean;
+  };
+  sanitizer: {
+    forbidden_terms: string[];
+    strip_absolute_paths: boolean;
+    strip_emails_and_phones: boolean;
+  };
+  repos: RepoConfigItem[];
+}
+
+export interface PlatformStatus {
+  logged_in: boolean;
+  base_url?: string;
+  profile?: { userName?: string; id?: string | number };
+  error?: string;
+}
+
+export interface ModelPingResult {
+  ok: boolean;
+  tier: number;
+  provider: string;
+  model: string;
   latency_ms: number;
-  created_at: number;
-  elapsed_s: number;
-  cache_ratio: number;
-  cum_cost_usd: number;
-  cum_tokens: number;
-}
-
-export interface CompareSnapshot {
-  ws_id: string;
-  models: string[];
-  repos: string[];
-  nodes: number;
-  covered: number;
-  coverage_pct: number;
-  findings: number;
-  survived: number;
-  killed_fp: number;
-  kill_rate_pct: number;
-  calls: number;
-  input_tokens: number;
-  cached_tokens: number;
-  cache_hit_pct: number;
-  output_tokens: number;
-  cost_usd: number;
-  avg_latency_ms: number;
-  wall_time_s: number;
-}
-
-export interface CompareData {
-  a: CompareSnapshot;
-  b: CompareSnapshot;
-  deltas: Record<string, { a: number; b: number; diff: number; pct: number | null }>;
-}
-
-export interface JobSummary {
-  job_id: string;
-  action: string;
-  status: string;
-  created_at: number;
-  finished_at: number | null;
-  exit_code: number | null;
-  line_count: number;
-  tail: string[];
+  preview?: string;
+  error?: string;
 }

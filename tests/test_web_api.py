@@ -139,9 +139,12 @@ class TestObservatoryWebAPI(unittest.TestCase):
         )
         db_b.close()
 
-        self.client = TestClient(create_app(runs_dir=self.runs_dir))
+        self.app = create_app(runs_dir=self.runs_dir)
+        self.client = TestClient(self.app)
 
     def tearDown(self) -> None:
+        if hasattr(self.app.state, "ops_store"):
+            self.app.state.ops_store.close()
         self.tmp.cleanup()
 
     def test_observatory_endpoints_and_security_guards(self) -> None:
@@ -195,6 +198,46 @@ class TestObservatoryWebAPI(unittest.TestCase):
         self.assertEqual(md.status_code, 200)
         self.assertIn("Unlocked stream counter mutation", md.text)
         self.assertIn("services/svc.cpp:32", md.text)
+
+        # Combat Operations endpoints: dashboard, tasks, repos, approvals, advisory-check, bundle ZIP
+        dash = self.client.get("/api/dashboard")
+        self.assertEqual(dash.status_code, 200)
+        self.assertGreaterEqual(dash.json()["stats"]["total_survived"], 1)
+
+        tasks_r = self.client.get("/api/tasks")
+        self.assertEqual(tasks_r.status_code, 200)
+        self.assertGreaterEqual(len(tasks_r.json()["tasks"]), 2)
+
+        repos_r = self.client.get("/api/repos", params={"ws": "run_a"})
+        self.assertEqual(repos_r.status_code, 200)
+
+        # Approval Gate enqueue + dry-run approve + reject
+        apr = self.client.post(
+            "/api/approvals",
+            json={
+                "ws_id": "run_a",
+                "finding_id": "FND-TEST01",
+                "game_id": 2,
+                "challenge_id": 141,
+                "level": 1,
+                "answer": "services/svc.cpp:32",
+            },
+        )
+        self.assertEqual(apr.status_code, 200)
+        aid = apr.json()["approval_id"]
+        self.assertEqual(apr.json()["status"], "PENDING")
+
+        apr_dry = self.client.post(f"/api/approvals/{aid}/approve", json={"dry_run": True})
+        self.assertEqual(apr_dry.status_code, 200)
+        self.assertEqual(apr_dry.json()["status"], "APPROVED")
+
+        adv = self.client.post("/api/findings/FND-TEST01/advisory-check", params={"ws": "run_a"})
+        self.assertEqual(adv.status_code, 200)
+
+        zip_r = self.client.get("/api/findings/FND-TEST01/bundle", params={"ws": "run_a"})
+        self.assertEqual(zip_r.status_code, 200)
+        self.assertEqual(zip_r.headers["content-type"], "application/zip")
+        self.assertTrue(zip_r.content.startswith(b"PK"))
 
 
 if __name__ == "__main__":

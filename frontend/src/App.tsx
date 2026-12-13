@@ -3,177 +3,181 @@ import { RefreshCw } from 'lucide-react';
 import { api } from './api';
 import { useI18n } from './i18n';
 import type {
+  CombatTask,
+  DashboardData,
   FindingItem,
-  GraphData,
   HealthInfo,
-  OverviewData,
   ViewTab,
   WorkspaceSummary,
 } from './types';
-import { CommandDeck } from './components/CommandDeck';
+import { ContestArenaView } from './components/ContestArenaView';
+import { DashboardView } from './components/DashboardView';
 import { FindingsWorkbench } from './components/FindingsWorkbench';
-import { FrontierView } from './components/FrontierView';
-import { JobDrawer } from './components/JobDrawer';
+import { NewTaskModal, type TaskDraftPreset } from './components/NewTaskModal';
 import { NodeInspectorDrawer } from './components/NodeInspectorDrawer';
+import { ReposView } from './components/ReposView';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
-import { TelemetryCompare } from './components/TelemetryCompare';
-import { TraceReplay } from './components/TraceReplay';
+import { TasksView } from './components/TasksView';
 
 export function App() {
   const { lang, setLang, t } = useI18n();
   const [activeTab, setActiveTab] = useState<ViewTab>(() => {
     const p = new URLSearchParams(window.location.search).get('tab');
     if (
-      p === 'deck' ||
-      p === 'frontier' ||
+      p === 'dashboard' ||
+      p === 'tasks' ||
+      p === 'contest' ||
+      p === 'repos' ||
       p === 'findings' ||
-      p === 'replay' ||
-      p === 'telemetry' ||
       p === 'settings'
     ) {
       return p;
     }
-    return 'deck';
+    return 'dashboard';
   });
 
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [tasks, setTasks] = useState<CombatTask[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [activeWs, setActiveWs] = useState<string>('');
-  const [overview, setOverview] = useState<OverviewData | null>(null);
-  const [graph, setGraph] = useState<GraphData | null>(null);
-  const [topFindings, setTopFindings] = useState<FindingItem[]>([]);
+  const [selectedTask, setSelectedTask] = useState<CombatTask | null>(null);
+  const [contestSubTab, setContestSubTab] = useState<'challenges' | 'approvals'>('challenges');
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalPreset, setModalPreset] = useState<TaskDraftPreset | null>(null);
+  const [inspectedNode, setInspectedNode] = useState<{ ws: string; nodeId: string } | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [loading, setLoading] = useState(false);
 
-  const [inspectedNodeId, setInspectedNodeId] = useState<string | null>(null);
-  const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
-  const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
-  const [runnerOpen, setRunnerOpen] = useState(false);
-  const [prefillBisect, setPrefillBisect] = useState<FindingItem | null>(null);
-  const [runningJobs, setRunningJobs] = useState(0);
+  const reloadAll = () => setRefreshTick((k) => k + 1);
 
   useEffect(() => {
-    Promise.all([api.health(), api.workspaces()])
-      .then(([h, w]) => {
-        setHealth(h);
-        setWorkspaces(w.workspaces);
-        if (w.workspaces.length > 0 && !activeWs) {
-          setActiveWs(w.workspaces[0].ws_id);
-        }
-      })
-      .catch(() => {});
-  }, [refreshTick]);
-
-  useEffect(() => {
-    if (!activeWs) return;
-    let alive = true;
     setLoading(true);
-    Promise.all([
-      api.overview(activeWs),
-      api.graph(activeWs, undefined, 130),
-      api.findings(activeWs, { sort: 'onsite' }),
-    ])
-      .then(([ov, gr, fi]) => {
-        if (!alive) return;
-        setOverview(ov);
-        setGraph(gr);
-        setTopFindings(fi.findings);
+    Promise.all([api.health(), api.dashboard(), api.tasks(), api.workspaces()])
+      .then(([h, d, tk, ws]) => {
+        setHealth(h);
+        setDashboard(d);
+        setTasks(tk.tasks);
+        setWorkspaces(ws.workspaces);
+        if (!activeWs && ws.workspaces.length > 0) {
+          setActiveWs(ws.workspaces[0].ws_id);
+        }
+        // Keep open Task Room status synced
+        setSelectedTask((prev) =>
+          prev ? tk.tasks.find((x) => x.task_id === prev.task_id || x.ws_id === prev.ws_id) || prev : null
+        );
       })
       .catch(() => {})
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [activeWs, refreshTick]);
+      .finally(() => setLoading(false));
+  }, [refreshTick]);
 
-  const activeRepos = overview?.coverage.map((c) => c.repo) || health?.configured_repos || [];
-
-  const tabMeta: Record<ViewTab, { title: string; subtitle: string }> = {
-    deck: { title: t('ovTitle'), subtitle: t('ovDesc') },
-    frontier: { title: t('surfTitle'), subtitle: t('surfDesc') },
-    findings: { title: t('findTitle'), subtitle: t('findDesc') },
-    replay: { title: t('traceTitle'), subtitle: t('traceDesc') },
-    telemetry: { title: t('benchTitle'), subtitle: t('benchDesc') },
-    settings: { title: t('setTitle'), subtitle: t('setDesc') },
-  };
-  const meta = tabMeta[activeTab];
+  // Light auto-refresh every 6s when a task is actively running
+  useEffect(() => {
+    if ((dashboard?.stats.running_tasks || 0) === 0) return;
+    const id = window.setInterval(reloadAll, 6000);
+    return () => window.clearInterval(id);
+  }, [dashboard?.stats.running_tasks]);
 
   const handleSelectTab = (tab: ViewTab) => {
     setActiveTab(tab);
+    if (tab !== 'tasks') setSelectedTask(null);
     const url = new URL(window.location.href);
     url.searchParams.set('tab', tab);
     window.history.replaceState({}, '', url.toString());
   };
 
-  const handleSelectFinding = (fid: string) => {
-    setFocusedFindingId(fid);
-    handleSelectTab('findings');
+  const openTaskModal = (preset?: TaskDraftPreset) => {
+    setModalPreset(preset || null);
+    setModalOpen(true);
   };
 
-  const handleOpenTrace = (sid: string) => {
-    setFocusedSessionId(sid);
-    handleSelectTab('replay');
+  const openTaskRoomByWs = (wsId: string, taskId?: string) => {
+    const found =
+      tasks.find((tk) => (taskId && tk.task_id === taskId) || tk.ws_id === wsId) ||
+      ({
+        task_id: taskId || `ARCH-${wsId}`,
+        title: wsId,
+        kind: 'audit',
+        repo: wsId,
+        ws_id: wsId,
+        config: {},
+        status: 'completed',
+        exit_code: 0,
+        created_at: Date.now() / 1000,
+        finished_at: null,
+        origin: 'archive',
+        metrics: {
+          nodes: 0,
+          covered: 0,
+          repos: [],
+          findings: 0,
+          survived: 0,
+          killed_fp: 0,
+          telemetry_calls: 0,
+          total_cost_usd: 0,
+          wall_time_s: 0,
+          trace_count: 0,
+        },
+      } as CombatTask);
+    setSelectedTask(found);
+    setActiveTab('tasks');
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', 'tasks');
+    window.history.replaceState({}, '', url.toString());
   };
 
-  const handleLaunchBisect = (f: FindingItem) => {
-    setPrefillBisect(f);
-    setRunnerOpen(true);
+  const handleStopTask = async (taskId: string) => {
+    await api.stopTask(taskId).catch(() => {});
+    reloadAll();
   };
 
-  const releaseLabel = (() => {
-    const tag = health?.release_tag || 'OpenHarmony-7.0-Release';
-    return /^[0-9a-f]{32,40}$/i.test(tag) ? `ref:${tag.slice(0, 12)}` : tag;
-  })();
+  const handleLaunchBisect = (ws: string, finding: FindingItem) => {
+    openTaskModal({
+      kind: 'bisect',
+      repo: finding.repo,
+      file_path: finding.file_path,
+      line: finding.trigger_line,
+      predicate: finding.root_predicate || finding.root_cause.slice(0, 180),
+      ws_id: ws,
+      title: `SemBisect L2 · ${finding.file_path.split('/').slice(-1)[0]}:${finding.trigger_line}`,
+    });
+  };
+
+  const tabMeta: Record<ViewTab, { title: string; subtitle: string }> = {
+    dashboard: { title: t('dashTitle'), subtitle: t('dashDesc') },
+    tasks: { title: t('tasksTitle'), subtitle: t('tasksDesc') },
+    contest: { title: t('contestTitle'), subtitle: t('contestDesc') },
+    repos: { title: t('reposTitle'), subtitle: t('reposDesc') },
+    findings: { title: t('findTitle'), subtitle: t('findDesc') },
+    settings: { title: t('setTitle'), subtitle: t('setDesc') },
+  };
+  const meta = tabMeta[activeTab];
+  const configuredRepos = health?.configured_repos || [];
 
   return (
     <div className="flex min-h-screen bg-[#f4f2ec] text-[#18181b]">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
-        workspaces={workspaces}
-        activeWs={activeWs}
-        onSelectWs={(ws) => {
-          setActiveWs(ws);
-          setFocusedFindingId(null);
-          setFocusedSessionId(null);
-        }}
         health={health}
-        overview={overview}
-        runningJobs={runningJobs}
-        onOpenRunner={() => setRunnerOpen((v) => !v)}
+        dashboard={dashboard}
+        onNewTask={() => openTaskModal({ kind: 'audit' })}
       />
 
-      <div className="flex flex-1 flex-col min-w-0">
-        {/* Clean Archival Header Bar */}
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-[#e2ddd3] bg-[#f4f2ec]/92 px-6 py-3.5 backdrop-blur-sm">
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Clean Archival Top Header */}
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-[#e2ddd3] bg-[#f4f2ec]/95 px-6 py-3.5 backdrop-blur-xs">
           <div className="min-w-0">
-            <div className="flex items-center gap-2.5">
-              <h1 className="font-editorial text-xl font-bold tracking-tight text-[#18181b]">
-                {meta.title}
-              </h1>
-              {activeWs && activeTab !== 'settings' && (
-                <span className="hidden md:inline rounded border border-[#dcd7cb] bg-white px-2 py-0.5 font-mono text-[10.5px] text-[#57534e]">
-                  {activeWs}
-                </span>
-              )}
-            </div>
+            <h1 className="font-editorial text-xl font-bold tracking-tight text-[#18181b]">
+              {meta.title}
+            </h1>
             <p className="truncate text-xs text-[#78716c]">{meta.subtitle}</p>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {/* Release Tag Pill */}
-            <span
-              title={health?.release_tag || 'OpenHarmony-7.0-Release'}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-md border border-[#dcd7cb] bg-white px-2.5 py-1 font-mono text-[10.5px] text-[#57534e]"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-[#157a54]" />
-              {releaseLabel}
-            </span>
-
-            {/* Bilingual ZH / EN Switch */}
+            {/* Bilingual ZH / EN Toggle */}
             <div className="inline-flex rounded-md border border-[#d6d0c4] bg-[#ece8df] p-0.5 font-mono text-[11px]">
               <button
                 onClick={() => setLang('zh')}
@@ -197,9 +201,8 @@ export function App() {
               </button>
             </div>
 
-            {/* Refresh Button */}
             <button
-              onClick={() => setRefreshTick((k) => k + 1)}
+              onClick={reloadAll}
               className="inline-flex items-center gap-1.5 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181b] hover:border-[#18181b] transition"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-[#b83b24]' : 'text-[#57534e]'}`} />
@@ -208,54 +211,77 @@ export function App() {
           </div>
         </header>
 
-        {/* Main Workspace Canvas */}
-        <main className={`flex-1 p-5 lg:p-6 ${runnerOpen ? 'pb-80' : ''}`}>
-          {activeTab === 'settings' ? (
-            <SettingsView onSettingsSaved={() => setRefreshTick((k) => k + 1)} />
-          ) : !activeWs ? (
-            <div className="studio-card flex h-72 flex-col items-center justify-center gap-2 text-xs text-[#78716c]">
-              <div>No ArkHound workspace detected under runs/.</div>
-            </div>
-          ) : activeTab === 'deck' ? (
-            <CommandDeck
-              overview={overview}
-              graph={graph}
-              topFindings={topFindings}
-              onSelectNode={setInspectedNodeId}
-              onSelectFinding={handleSelectFinding}
-              onJumpTab={handleSelectTab}
+        {/* Main Workspace */}
+        <main className="flex-1 p-5 lg:p-6">
+          {activeTab === 'dashboard' ? (
+            <DashboardView
+              dashboard={dashboard}
+              onQuickTask={(kind) => openTaskModal({ kind })}
+              onOpenTask={openTaskRoomByWs}
+              onStopTask={handleStopTask}
+              onJumpContest={(showApprovals) => {
+                setContestSubTab(showApprovals ? 'approvals' : 'challenges');
+                handleSelectTab('contest');
+              }}
             />
-          ) : activeTab === 'frontier' ? (
-            <FrontierView ws={activeWs} repos={activeRepos} onSelectNode={setInspectedNodeId} />
+          ) : activeTab === 'tasks' ? (
+            <TasksView
+              tasks={tasks}
+              selectedTask={selectedTask}
+              onSelectTask={setSelectedTask}
+              onNewTask={() => openTaskModal({ kind: 'audit' })}
+              onStopTask={handleStopTask}
+              onSelectNode={(ws, nodeId) => setInspectedNode({ ws, nodeId })}
+              onLaunchBisect={handleLaunchBisect}
+              onRefresh={reloadAll}
+            />
+          ) : activeTab === 'contest' ? (
+            <ContestArenaView
+              initialSubTab={contestSubTab}
+              onLaunchTask={(preset) => openTaskModal(preset)}
+              onGoSettings={() => handleSelectTab('settings')}
+              onApprovalsChanged={reloadAll}
+            />
+          ) : activeTab === 'repos' ? (
+            <ReposView
+              ws={activeWs}
+              onLaunchTask={(preset) => openTaskModal(preset)}
+              onBrowseSurface={() => openTaskRoomByWs(activeWs)}
+            />
           ) : activeTab === 'findings' ? (
             <FindingsWorkbench
               ws={activeWs}
-              initialFindingId={focusedFindingId}
-              onOpenTrace={handleOpenTrace}
-              onLaunchBisect={handleLaunchBisect}
+              workspaces={workspaces}
+              onChangeWs={setActiveWs}
+              onLaunchBisect={(f) => handleLaunchBisect(activeWs, f)}
+              onApprovalEnqueued={reloadAll}
             />
-          ) : activeTab === 'replay' ? (
-            <TraceReplay ws={activeWs} initialSessionId={focusedSessionId} />
           ) : (
-            <TelemetryCompare ws={activeWs} workspaces={workspaces} overview={overview} />
+            <SettingsView onSettingsSaved={reloadAll} />
           )}
         </main>
       </div>
 
-      <NodeInspectorDrawer
-        ws={activeWs}
-        nodeId={inspectedNodeId}
-        onClose={() => setInspectedNodeId(null)}
-        onSelectFinding={handleSelectFinding}
-        onOpenTrace={handleOpenTrace}
+      {/* New Task Wizard Modal */}
+      <NewTaskModal
+        open={modalOpen}
+        preset={modalPreset}
+        repos={configuredRepos}
+        onClose={() => setModalOpen(false)}
+        onLaunched={(task) => {
+          reloadAll();
+          setSelectedTask(task);
+          setActiveTab('tasks');
+        }}
       />
 
-      <JobDrawer
-        open={runnerOpen}
-        onClose={() => setRunnerOpen(false)}
-        repos={activeRepos}
-        prefillBisect={prefillBisect}
-        onJobsChanged={setRunningJobs}
+      {/* Surface Node Inspector Drawer */}
+      <NodeInspectorDrawer
+        ws={inspectedNode?.ws || activeWs}
+        nodeId={inspectedNode?.nodeId || null}
+        onClose={() => setInspectedNode(null)}
+        onSelectFinding={() => handleSelectTab('findings')}
+        onOpenTrace={() => openTaskRoomByWs(inspectedNode?.ws || activeWs)}
       />
     </div>
   );
