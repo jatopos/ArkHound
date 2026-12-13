@@ -132,11 +132,13 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
         score += 0.08
     if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/", "_debug.")):
         score -= 0.22
+    if "::HOT_SVC::" in str(finding.get("node_id") or ""):
+        score -= 0.10
 
     if sev in {"CRITICAL", "HIGH"}:
         score += 0.04
     elif sev == "LOW":
-        score -= 0.05
+        score -= 0.02
 
     return round(score, 4)
 

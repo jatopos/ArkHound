@@ -431,6 +431,9 @@ class VOIModelRouter:
         }
         if tier_cfg.thinking == "disabled":
             payload["thinking"] = {"type": "disabled"}
+        elif tier_cfg.thinking == "hybrid" and tools and tool_choice != "none":
+            # Fast tool-gathering turns skip extended thinking; final no-tool verdict turns use full reasoning!
+            payload["thinking"] = {"type": "disabled"}
         if tools:
             ant_tools = self._to_anthropic_tools(tools)
             if ant_tools:

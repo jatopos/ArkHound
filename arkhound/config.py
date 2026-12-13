@@ -32,7 +32,7 @@ class ModelTierConfig:
     max_tokens: int = 4096
     temperature: float = 0.1
     timeout_s: float = 120.0
-    thinking: str = "auto"  # auto | enabled | disabled (Anthropic reasoning-model control)
+    thinking: str = "auto"  # auto | enabled | disabled | hybrid (Anthropic reasoning-model control)
 
     def resolve_api_keys(self) -> list[str]:
         keys: list[str] = []

@@ -223,8 +223,8 @@ class CyberneticScheduler:
         # Cohesive ENGINE_SUBDIR windows go directly to focused multi-bug DeepAudit -> independent Falsifier
         if is_engine_window and (node.end_line - node.start_line) >= 60:
             skip_triage = True
-        # When Tier-1 and Tier-2 use the exact same model and reasoning mode, skip redundant per-node triage
-        if self.cfg.tier1.model == self.cfg.tier2.model and self.cfg.tier1.thinking == self.cfg.tier2.thinking:
+        # When Tier-1 and Tier-2 use the exact same model, skip redundant per-node triage (batch_triage handles fast screening)
+        if self.cfg.tier1.model == self.cfg.tier2.model:
             skip_triage = True
 
         if not skip_triage:
@@ -493,9 +493,12 @@ class CyberneticScheduler:
             for key, grp in cluster_nodes.items():
                 small: list[SurfaceNode] = []
                 for n in grp:
-                    # Never send ENGINE_SUBDIR windows, high-signal SA_IPC thin wrappers, or high-signal NATIVE_SINK
-                    # memory/race/memcpy_s sinks (P>=60) to zero-tool batch_triage — they need tool inspection of callers/headers!
-                    is_high_signal_ipc = n.archetype == "SA_IPC" and (n.privilege_delta or n.pre_auth_reads > 0)
+                    # Allow short non-outlier SA_IPC pass-through wrappers without sensitive sinks into fast batch_triage;
+                    # send ENGINE_SUBDIR windows, privilege_delta/sink IPC handlers, and high-signal NATIVE_SINK directly to deep_audit!
+                    has_ipc_sinks = bool((n.auth_summary or {}).get("sensitive_sinks"))
+                    is_high_signal_ipc = n.archetype == "SA_IPC" and (
+                        n.privilege_delta or has_ipc_sinks or (n.end_line - n.start_line) > 45
+                    )
                     is_high_signal_sink = n.archetype == "NATIVE_SINK" and n.priority_score >= 60.0
                     if (
                         n.archetype != "ENGINE_SUBDIR"
