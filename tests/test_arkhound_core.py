@@ -1127,14 +1127,22 @@ class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
                 self.assertEqual(len(salvaged["findings"]), 1)
                 self.assertEqual(salvaged["findings"][0]["trigger_line"], 940)
 
-                # 5. find_definition matches C++ template class qualifiers (`JsonParser<T>::ParseNumber`)
+                # 5. find_definition matches C++ template qualifiers AND inline header class methods with peek body
                 (repo_root / "ecmascript" / "base" / "json_parser.cpp").write_text(
                     "template<typename T>\nJSTaggedValue JsonParser<T>::ParseNumber(bool inObj)\n{\n    return {};\n}\n",
+                    encoding="utf-8",
+                )
+                (repo_root / "ecmascript" / "base" / "json_parser.h").write_text(
+                    "class JsonParser {\npublic:\n    inline void Advance() {\n        ++pc_;\n    }\n};\n",
                     encoding="utf-8",
                 )
                 rtools = RepoReadOnlyTools(repo_root)
                 def_out = rtools.find_definition("JsonParser::ParseNumber")
                 self.assertIn("json_parser.cpp:2", def_out)
+                self.assertIn("return {};", def_out)
+                inline_out = rtools.find_definition("JsonParser::Advance")
+                self.assertIn("json_parser.h:3", inline_out)
+                self.assertIn("++pc_;", inline_out)
 
                 # 6. Onsite Nday Precision Re-Ranker demotes low-yield smells & daemon-auth noise and caps clusters
                 from arkhound.controller.competition_mode import rank_onsite_candidates

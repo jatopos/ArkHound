@@ -267,29 +267,110 @@ class RepoReadOnlyTools:
                         return "\n".join(hits)
         return "\n".join(hits) if hits else f"[NO MATCHES] query={query}"
 
+    @staticmethod
+    def _peek_snippet(lines: list[str], start_idx_0: int, max_lines: int = 16) -> str:
+        """Return a numbered concise IDE-style definition preview stopping early when the function body closes."""
+        end_0 = min(len(lines), start_idx_0 + max_lines)
+        out: list[str] = []
+        depth = 0
+        seen_open = False
+        for i in range(start_idx_0, end_0):
+            line = lines[i]
+            out.append(f"  {i + 1}: {line[:200]}")
+            for ch in line:
+                if ch == "{":
+                    depth += 1
+                    seen_open = True
+                elif ch == "}":
+                    depth -= 1
+            if seen_open and depth <= 0:
+                break
+        return "\n".join(out)
+
+    @staticmethod
+    def _looks_like_func_def_at(lines: list[str], idx_0: int) -> bool:
+        """Check whether a function header starting at `idx_0` opens a body `{` within 3 lines (not a `;` declaration)."""
+        window = "\n".join(lines[idx_0 : min(len(lines), idx_0 + 4)])
+        brace_pos = window.find("{")
+        semi_pos = window.find(";")
+        if brace_pos == -1:
+            return False
+        return semi_pos == -1 or brace_pos < semi_pos
+
     def find_definition(self, symbol: str, *, max_hits: int = 15) -> str:
-        """Locate C/C++ function, method, class, struct, or enum definitions for `symbol`."""
+        """Locate C/C++ function, inline class method, class, struct, or enum definitions with concise peek bodies."""
         sym = symbol.strip()
         if not sym:
             return "[ERROR] Empty symbol."
         esc = re.escape(sym)
-        if "::" in sym:
+        has_scope = "::" in sym
+        if has_scope:
             cls_part, meth_part = sym.rsplit("::", 1)
+            cls_short = cls_part.split("::")[-1].split("<", 1)[0].strip()
             qual_pat = rf"{re.escape(cls_part)}(?:<[^<>;{{}}\r\n]{{1,80}}>)?::{re.escape(meth_part)}"
         else:
+            cls_short = ""
+            meth_part = sym
             qual_pat = rf"(?:(?:<[^<>;{{}}\r\n]{{1,80}}>)?::|\s){esc}"
+
         def_re = re.compile(
             rf"(?:{qual_pat}\s*\([^;]*\)\s*(?:const\s*)?(?:\{{|$)|\b(?:class|struct|enum(?:\s+class)?)\s+{esc}\b)"
         )
-        hits: list[str] = []
-        for path in self._iter_code_files(self.repo_root):
+        code_files = self._iter_code_files(self.repo_root)
+        matches: list[tuple[str, int, list[str]]] = []
+
+        # Pass 1: exact out-of-line method / top-level function / class / struct / enum definitions
+        for path in code_files:
             rel = path.relative_to(self.repo_root).as_posix()
-            for idx, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-                if def_re.search(line):
-                    hits.append(f"{rel}:{idx}: {line.strip()[:200]}")
-                    if len(hits) >= max_hits:
-                        return "\n".join(hits)
-        return "\n".join(hits) if hits else f"[NO DEFINITIONS] symbol={sym}"
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for idx_0, line in enumerate(lines):
+                if def_re.search(line) and (
+                    re.search(rf"\b(?:class|struct|enum(?:\s+class)?)\s+{esc}\b", line)
+                    or self._looks_like_func_def_at(lines, idx_0)
+                ):
+                    matches.append((rel, idx_0, lines))
+                    if len(matches) >= max_hits:
+                        break
+            if len(matches) >= max_hits:
+                break
+
+        # Pass 2: For `Class::Method`, fall back to inline method definitions inside `class/struct Class` headers
+        if not matches and has_scope and cls_short and meth_part:
+            cls_def_re = re.compile(rf"\b(?:class|struct)\s+(?:[A-Z0-9_]+\s+)*{re.escape(cls_short)}\b[^;\n]*(?:\{{|:|$)")
+            inline_meth_re = re.compile(
+                rf"^\s*(?:(?:static|inline|virtual|constexpr|explicit|friend|PUBLIC_API)\s+)*"
+                rf"(?:[\w:<>&*,~]+\s+)*{re.escape(meth_part)}\s*\("
+            )
+            cls_snake = re.sub(r"(?<!^)(?=[A-Z])", "_", cls_short).lower()
+            candidate_files: list[Path] = []
+            for path in code_files:
+                txt = path.read_text(encoding="utf-8", errors="replace")
+                if cls_def_re.search(txt) or (cls_snake and cls_snake in path.stem.lower()):
+                    candidate_files.append(path)
+            for path in candidate_files:
+                rel = path.relative_to(self.repo_root).as_posix()
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                for idx_0, line in enumerate(lines):
+                    if inline_meth_re.search(line) and self._looks_like_func_def_at(lines, idx_0):
+                        matches.append((rel, idx_0, lines))
+                        if len(matches) >= max_hits:
+                            break
+                if len(matches) >= max_hits:
+                    break
+
+        if not matches:
+            return f"[NO DEFINITIONS] symbol={sym}"
+
+        # Format top matches with concise IDE Peek-Definition previews to avoid redundant follow-up read_lines turns
+        chunks: list[str] = []
+        peek_limit = min(len(matches), 3)
+        for i, (rel, idx_0, lines) in enumerate(matches):
+            if i < peek_limit:
+                snippet = self._peek_snippet(lines, idx_0, max_lines=16)
+                chunks.append(f"--- {rel}:{idx_0 + 1} ---\n{snippet}")
+            else:
+                chunks.append(f"{rel}:{idx_0 + 1}: {lines[idx_0].strip()[:200]}")
+        return "\n".join(chunks)[:5000]
 
     def find_callers(self, symbol: str, *, max_hits: int = 25) -> str:
         """Locate non-test call sites invoking `symbol(...)` (excluding obvious function definitions)."""
