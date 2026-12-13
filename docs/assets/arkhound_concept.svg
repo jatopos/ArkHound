@@ -68,12 +68,12 @@
   <!-- Header Banner -->
   <rect x="24" y="18" width="1232" height="66" rx="12" fill="url(#headerGrad)" stroke="#334155" stroke-width="1"/>
   <text x="46" y="47" class="sans title">ArkHound v0.9.1</text>
-  <rect x="252" y="29" width="120" height="22" rx="11" fill="#0f766e" stroke="#2dd4bf" stroke-width="1"/>
-  <text x="312" y="44" text-anchor="middle" class="mono badgeText" fill="#ccfbf1">ACTIVE SLAM</text>
-  <rect x="382" y="29" width="150" height="22" rx="11" fill="#1e3a8a" stroke="#60a5fa" stroke-width="1"/>
-  <text x="457" y="44" text-anchor="middle" class="mono badgeText" fill="#dbeafe">MINIMAL HARNESS</text>
-  <rect x="542" y="29" width="142" height="22" rx="11" fill="#78350f" stroke="#f59e0b" stroke-width="1"/>
-  <text x="613" y="44" text-anchor="middle" class="mono badgeText" fill="#fef3c7">ZERO-BIAS FALSIFY</text>
+  <rect x="274" y="29" width="120" height="22" rx="11" fill="#0f766e" stroke="#2dd4bf" stroke-width="1"/>
+  <text x="334" y="44" text-anchor="middle" class="mono badgeText" fill="#ccfbf1">ACTIVE SLAM</text>
+  <rect x="404" y="29" width="150" height="22" rx="11" fill="#1e3a8a" stroke="#60a5fa" stroke-width="1"/>
+  <text x="479" y="44" text-anchor="middle" class="mono badgeText" fill="#dbeafe">MINIMAL HARNESS</text>
+  <rect x="564" y="29" width="142" height="22" rx="11" fill="#78350f" stroke="#f59e0b" stroke-width="1"/>
+  <text x="635" y="44" text-anchor="middle" class="mono badgeText" fill="#fef3c7">ZERO-BIAS FALSIFY</text>
   <text x="46" y="70" class="sans subtitle">Cybernetic OpenHarmony C/C++ Source Auditing · Dual-Ledger Coverage (∀) &amp; Grounded Evidence (∃) · O(log k) Git Semantic Archaeology</text>
   <text x="1234" y="44" text-anchor="end" class="mono muted" fill="#64748b">OpenHarmony v6.0 / v7.0 · Zero-Human Onsite Ready</text>
 
@@ -144,7 +144,7 @@
   <text x="442" y="486" class="sans cardLine">• llm_telemetry: tokens, cached_ratio, latency, USD cost</text>
   <text x="442" y="504" class="sans cardLine">• variant_hunter: bounded twin-file / sibling expansion</text>
   <rect x="442" y="518" width="356" height="32" rx="6" fill="#132642" stroke="#1d4ed8" stroke-width="1"/>
-  <text x="620" y="538" text-anchor="middle" class="mono muted" fill="#93c5fd">JSONL full audit trajectories · Live [METER] cost feedback</text>
+  <text x="620" y="538" text-anchor="middle" class="mono" font-size="10.2" fill="#93c5fd">JSONL full audit trajectories · Live [METER] cost feedback</text>
 
   <!-- ================= COLUMN 3: MINIMAL-INTRUSION HARNESS ================= -->
   <g filter="url(#softGlow)">

@@ -1,5 +1,9 @@
 <div align="center">
 
+<p>
+  <img src="docs/assets/arkhound_icon.svg" alt="ArkHound Icon" width="116" height="116">
+</p>
+
 # ArkHound
 
 **面向 OpenHarmony C/C++ 系统源码的控制论驱动白盒安全审计、Active SLAM 信任边界测绘与 Git 语义考古 Agent 框架**
@@ -16,23 +20,19 @@
 </p>
 
 <p>
-  <a href="#架构概念图">架构概念图</a> ·
   <a href="#设计哲学与演进脉络">设计哲学</a> ·
-  <a href="#核心能力">核心能力</a> ·
+  <a href="#系统架构详图">系统架构</a> ·
   <a href="#端到端闭环流程">闭环流程</a> ·
+  <a href="#核心能力">核心能力</a> ·
   <a href="#消融实验与实测数据">消融实测</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#cli-命令参考">CLI 参考</a>
 </p>
 
-</div>
+<p>
+  <img src="docs/assets/arkhound_hero.svg" alt="ArkHound Cybernetic Concept Banner" width="100%">
+</p>
 
----
-
-## 架构概念图
-
-<div align="center">
-  <img src="docs/assets/arkhound_concept.svg" alt="ArkHound v0.9.1 Cybernetic Architecture Concept Diagram" width="100%">
 </div>
 
 ---
@@ -60,6 +60,14 @@ ArkHound 在白盒 OS 源码审计与限时评测场景下，吸收并重构了�
 | **[Rabbit](https://github.com/Rabbit0007/Rabbit)** & **[CodeScan-Artex](https://github.com/Ernket/CodeScan-Artex)** | 无偏见独立审查与结构化回写 | **Tier-3 冷启动对抗式证伪器（Cold-Start Falsifier）**：零历史对话上下文，主动证伪优先（`SURVIVED` / `KILLED_FP` / `NEEDS_CONTEXT`），结合源码基线强制校验防幻觉 |
 | **[oh-my-pi](https://github.com/can1357/oh-my-pi)** | IDE 级源码工具体验与鲁棒运行时 | **IDE Peek 风格 `find_definition`**：支持 C++ 模板限定符与头文件类内内联成员函数解析，一步返回 ≤16 行函数体预览（命中率 `30% → 80%–100%`） |
 | **[sapper-v2](https://github.com/N1nEmAn/sapper-v2)** & **[StrikeAgent](https://github.com/Yean-Sec/StrikeAgent_AtkBrain-Flash)** | 限时多轨竞赛编排与分层模型经济 | **VOI-Router** 四级分层路由（Tier 0 静态 → Tier 1 批筛 → Tier 2 深审 → Tier 3 反证）+ **`compete-all` 零人工竞赛编排器**（ROI 排序、懒加载 L2、风控/冷却护栏） |
+
+---
+
+## 系统架构详图
+
+<div align="center">
+  <img src="docs/assets/arkhound_concept.svg" alt="ArkHound v0.9.1 Technical Architecture Blueprint" width="100%">
+</div>
 
 ---
 
@@ -241,7 +249,9 @@ arkhound -c config.yaml stats --benchmark ./nday_ground_truth.json -o ./stats_re
 ```text
 ArkHound/
 ├── docs/assets/
-│   └── arkhound_concept.svg            # 架构概念矢量图
+│   ├── arkhound_icon.svg               # 品牌几何图标（Cybernetic Hound × Active SLAM）
+│   ├── arkhound_hero.svg               # 暗色概念主图（SLAM ∀ → Audit ∃ → Falsify → Bisect）
+│   └── arkhound_concept.svg            # v0.9.1 四层工程架构详图
 ├── arkhound/
 │   ├── cli.py                          # 统一命令行入口（map / audit / compete / compete-all / bisect / stats）
 │   ├── config.py                       # 强类型配置与 .env 加载（支持 thinking 模式与多 Tier 路由）

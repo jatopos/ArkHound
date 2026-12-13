@@ -1,0 +1,306 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="ArkHound Hero Concept Banner">
+  <defs>
+    <!-- Deep Obsidian Space Canvas -->
+    <linearGradient id="heroBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#05080f"/>
+      <stop offset="55%" stop-color="#070c16"/>
+      <stop offset="100%" stop-color="#04070d"/>
+    </linearGradient>
+
+    <!-- Atmospheric Glows on Right Graph -->
+    <radialGradient id="originGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.38"/>
+      <stop offset="45%" stop-color="#0ea5e9" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="targetGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.42"/>
+      <stop offset="45%" stop-color="#10b981" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="midAura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.15"/>
+      <stop offset="55%" stop-color="#0ea5e9" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#05080f" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Text & Path Gradients -->
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#cbd5e1"/>
+    </linearGradient>
+    <linearGradient id="subAccent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="winPathGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="35%" stop-color="#818cf8"/>
+      <stop offset="68%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="bisectGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+
+    <!-- Glow Filters -->
+    <filter id="pathGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="4.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="nodeGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="softGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="2.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Main Dark Obsidian Rounded Frame -->
+  <rect x="0" y="0" width="1280" height="640" rx="18" fill="url(#heroBg)"/>
+  <rect x="1" y="1" width="1278" height="638" rx="17" fill="none" stroke="#1e293b" stroke-width="1.2"/>
+
+  <!-- Atmospheric Nebula Glows -->
+  <circle cx="835" cy="335" r="320" fill="url(#midAura)"/>
+  <circle cx="566" cy="492" r="135" fill="url(#originGlow)"/>
+  <circle cx="1104" cy="142" r="145" fill="url(#targetGlow)"/>
+
+  <!-- Subtle Active SLAM Coordinate Radar Arcs (Background Texture) -->
+  <g fill="none" stroke="#1e293b" opacity="0.45">
+    <circle cx="845" cy="320" r="140" stroke-width="0.8" stroke-dasharray="3 6"/>
+    <circle cx="845" cy="320" r="240" stroke-width="0.8" stroke-dasharray="2 8"/>
+    <circle cx="845" cy="320" r="340" stroke-width="0.7" stroke-dasharray="2 10"/>
+  </g>
+
+  <!-- ================= LEFT HERO TYPOGRAPHY ================= -->
+  <!-- Eyebrow Micro Tag -->
+  <text x="64" y="136" class="mono" font-size="11.5" font-weight="600" letter-spacing="2.4" fill="#64748b">OPENHARMONY CYBERNETIC ENGINE · v0.9.1</text>
+
+  <!-- Main Spaced Title -->
+  <text x="60" y="214" class="sans" font-size="60" font-weight="700" letter-spacing="10" fill="url(#titleGrad)">ARKHOUND</text>
+
+  <!-- Two-line Subtitle -->
+  <text x="64" y="264" class="sans" font-size="22" font-weight="500" fill="#e2e8f0">AI Autonomous Source Auditing Agent</text>
+  <text x="64" y="297" class="sans" font-size="22" font-weight="500" fill="url(#subAccent)">Active SLAM × Minimal-Intrusion Harness</text>
+
+  <!-- Minimal Accent Rule -->
+  <rect x="64" y="332" width="54" height="2" rx="1" fill="#2dd4bf" opacity="0.8"/>
+
+  <!-- 3 Core Primitive Pillars (CAIRN-style Minimal Legend) -->
+  <!-- Pillar 1: MAP (∀) -->
+  <g transform="translate(64, 378)">
+    <circle cx="12" cy="14" r="11" fill="#0c2635" stroke="#38bdf8" stroke-width="1.3"/>
+    <circle cx="12" cy="14" r="3.6" fill="#38bdf8"/>
+    <text x="34" y="10" class="mono" font-size="12" font-weight="700" letter-spacing="1.2" fill="#38bdf8">SLAM (∀)</text>
+    <text x="34" y="27" class="sans" font-size="11.5" fill="#94a3b8">Zero-token cartography.</text>
+    <text x="34" y="43" class="sans" font-size="11.5" fill="#64748b">Trust-boundary frontier.</text>
+  </g>
+
+  <line x1="238" y1="382" x2="238" y2="424" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Pillar 2: AUDIT (∃) -->
+  <g transform="translate(254, 378)">
+    <circle cx="12" cy="14" r="11" fill="#181b3a" stroke="#818cf8" stroke-width="1.3"/>
+    <polygon points="12,7 16,14 12,21 8,14" fill="#a5b4fc"/>
+    <text x="34" y="10" class="mono" font-size="12" font-weight="700" letter-spacing="1.2" fill="#a5b4fc">AUDIT (∃)</text>
+    <text x="34" y="27" class="sans" font-size="11.5" fill="#94a3b8">Parallel native tools.</text>
+    <text x="34" y="43" class="sans" font-size="11.5" fill="#64748b">Grounded evidence.</text>
+  </g>
+
+  <line x1="414" y1="382" x2="414" y2="424" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Pillar 3: FALSIFY & BISECT -->
+  <g transform="translate(430, 378)">
+    <circle cx="12" cy="14" r="11" fill="#291d0e" stroke="#f59e0b" stroke-width="1.3"/>
+    <path d="M 12 7 L 14 12 L 19 14 L 14 16 L 12 21 L 10 16 L 5 14 L 10 12 Z" fill="#fbbf24"/>
+    <text x="34" y="10" class="mono" font-size="12" font-weight="700" letter-spacing="1.2" fill="#fbbf24">FALSIFY</text>
+    <text x="34" y="27" class="sans" font-size="11.5" fill="#94a3b8">Cold-start disproof.</text>
+    <text x="34" y="43" class="sans" font-size="11.5" fill="#64748b">O(log k) Git bisect.</text>
+  </g>
+
+  <!-- Bottom Motto -->
+  <text x="64" y="514" class="mono" font-size="12.5" font-weight="600" letter-spacing="3.5" fill="#64748b">
+    MAP.  AUDIT.  FALSIFY.  <tspan fill="#38bdf8">PINPOINT.</tspan>
+  </text>
+
+  <!-- ================= RIGHT LUMINOUS CYBERNETIC CONSTELLATION GRAPH ================= -->
+  <!-- Background Unexplored / Secondary Exploration Mesh Edges -->
+  <g stroke="#29384d" stroke-width="1.25" fill="none" opacity="0.72">
+    <!-- Lower mesh -->
+    <line x1="566" y1="492" x2="646" y2="466"/>
+    <line x1="646" y1="466" x2="722" y2="496"/>
+    <line x1="722" y1="496" x2="796" y2="462"/>
+    <line x1="628" y1="436" x2="664" y2="372"/>
+    <line x1="664" y1="372" x2="692" y2="306"/>
+    <line x1="692" y1="306" x2="770" y2="262"/>
+    <line x1="664" y1="372" x2="736" y2="352"/>
+    <line x1="694" y1="408" x2="776" y2="418"/>
+    <line x1="776" y1="418" x2="846" y2="394"/>
+    <line x1="776" y1="418" x2="824" y2="458"/>
+    <!-- Mid mesh -->
+    <line x1="736" y1="352" x2="808" y2="366"/>
+    <line x1="770" y1="262" x2="840" y2="220"/>
+    <line x1="840" y1="220" x2="896" y2="254"/>
+    <line x1="840" y1="220" x2="914" y2="188"/>
+    <line x1="802" y1="296" x2="884" y2="328"/>
+    <line x1="884" y1="328" x2="958" y2="350"/>
+    <line x1="884" y1="328" x2="932" y2="392"/>
+    <line x1="858" y1="324" x2="936" y2="274"/>
+    <!-- Upper mesh -->
+    <line x1="936" y1="274" x2="1008" y2="304"/>
+    <line x1="1008" y1="304" x2="1064" y2="338"/>
+    <line x1="984" y1="262" x2="1054" y2="288"/>
+    <line x1="1028" y1="218" x2="1096" y2="244"/>
+    <line x1="1096" y1="244" x2="1152" y2="276"/>
+    <line x1="1062" y1="184" x2="1132" y2="210"/>
+    <line x1="1132" y1="210" x2="1174" y2="236"/>
+    <line x1="1028" y1="218" x2="972" y2="174"/>
+  </g>
+
+  <!-- Falsified / Pruned Branch Dotted Lines (KILLED_FP) -->
+  <g stroke="#475569" stroke-width="1.15" stroke-dasharray="4 4" fill="none" opacity="0.7">
+    <line x1="796" y1="462" x2="846" y2="488"/>
+    <line x1="932" y1="392" x2="982" y2="424"/>
+    <line x1="1064" y1="338" x2="1108" y2="366"/>
+    <line x1="1132" y1="210" x2="1178" y2="202"/>
+  </g>
+
+  <!-- Amber SemBisect O(log k) Branch (Git Semantic Archaeology) -->
+  <g stroke="url(#bisectGrad)" stroke-width="1.7" stroke-dasharray="5 4" fill="none" opacity="0.92">
+    <path d="M 914 188 L 936 136"/>
+    <path d="M 1028 218 L 1094 282"/>
+  </g>
+
+  <!-- Glowing Winning Evidence Trajectory (Origin -> Verified Root Cause) -->
+  <path d="M 566 492 L 628 436 L 694 408 L 736 352 L 802 296 L 858 324 L 936 274 L 984 262 L 1028 218 L 1062 184 L 1104 142"
+        fill="none" stroke="url(#winPathGrad)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" filter="url(#pathGlow)"/>
+  <path d="M 566 492 L 628 436 L 694 408 L 736 352 L 802 296 L 858 324 L 936 274 L 984 262 L 1028 218 L 1062 184 L 1104 142"
+        fill="none" stroke="#e0f2fe" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/>
+
+  <!-- Secondary Unselected Mesh Nodes -->
+  <g fill="#475569" stroke="#1e293b" stroke-width="1.2">
+    <circle cx="646" cy="466" r="4"/>
+    <circle cx="722" cy="496" r="3.6"/>
+    <circle cx="796" cy="462" r="3.8"/>
+    <circle cx="664" cy="372" r="4.2"/>
+    <circle cx="692" cy="306" r="4.5" fill="#1e3a5f" stroke="#38bdf8" stroke-width="1.4"/>
+    <circle cx="770" cy="262" r="4"/>
+    <circle cx="840" cy="220" r="4"/>
+    <circle cx="896" cy="254" r="3.8"/>
+    <circle cx="914" cy="188" r="4.2" fill="#1e293b" stroke="#64748b"/>
+    <circle cx="776" cy="418" r="4"/>
+    <circle cx="846" cy="394" r="3.6"/>
+    <circle cx="824" cy="458" r="3.6"/>
+    <circle cx="808" cy="366" r="3.8"/>
+    <circle cx="884" cy="328" r="3.8"/>
+    <circle cx="958" cy="350" r="3.8"/>
+    <circle cx="932" cy="392" r="3.8"/>
+    <circle cx="1008" cy="304" r="4"/>
+    <circle cx="1064" cy="338" r="3.6"/>
+    <circle cx="1054" cy="288" r="3.6"/>
+    <circle cx="1096" cy="244" r="4"/>
+    <circle cx="1152" cy="276" r="3.6"/>
+    <circle cx="1132" cy="210" r="4"/>
+    <circle cx="972" cy="174" r="3.6"/>
+  </g>
+
+  <!-- KILLED_FP Pruned Crosses (Cold-Start Falsifier Eliminations) -->
+  <g stroke="#64748b" stroke-width="1.6" stroke-linecap="round" opacity="0.85">
+    <path d="M 842 484 L 850 492 M 850 484 L 842 492"/>
+    <path d="M 978 420 L 986 428 M 986 420 L 978 428"/>
+    <path d="M 1104 362 L 1112 370 M 1112 362 L 1104 370"/>
+    <path d="M 1174 198 L 1182 206 M 1182 198 L 1174 206"/>
+  </g>
+
+  <!-- Amber SemBisect / Hint Anchor Nodes -->
+  <g filter="url(#softGlow)">
+    <circle cx="936" cy="136" r="9" fill="#1c1509" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="2.5 2"/>
+    <circle cx="936" cy="136" r="3.6" fill="#fbbf24"/>
+
+    <circle cx="1094" cy="282" r="9" fill="#1c1509" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="2.5 2"/>
+    <circle cx="1094" cy="282" r="3.6" fill="#fbbf24"/>
+  </g>
+  <text x="920" y="132" text-anchor="end" class="mono" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#fbbf24" opacity="0.92">O(log k) BISECT</text>
+  <text x="920" y="146" text-anchor="end" class="sans" font-size="10" fill="#94a3b8">Commit attribution</text>
+
+  <!-- Active Winning Path Intermediate Nodes -->
+  <g filter="url(#softGlow)">
+    <circle cx="628" cy="436" r="6.5" fill="#09192b" stroke="#38bdf8" stroke-width="2"/>
+    <circle cx="628" cy="436" r="2.6" fill="#bae6fd"/>
+
+    <circle cx="694" cy="408" r="7" fill="#0d1b38" stroke="#60a5fa" stroke-width="2"/>
+    <circle cx="694" cy="408" r="2.8" fill="#dbeafe"/>
+
+    <circle cx="736" cy="352" r="7" fill="#16193b" stroke="#818cf8" stroke-width="2"/>
+    <circle cx="736" cy="352" r="2.8" fill="#e0e7ff"/>
+
+    <circle cx="802" cy="296" r="7.5" fill="#17193d" stroke="#a78bfa" stroke-width="2"/>
+    <circle cx="802" cy="296" r="3" fill="#ede9fe"/>
+
+    <circle cx="858" cy="324" r="7" fill="#151b3a" stroke="#818cf8" stroke-width="2"/>
+    <circle cx="858" cy="324" r="2.8" fill="#e0e7ff"/>
+
+    <circle cx="936" cy="274" r="7.5" fill="#09292b" stroke="#2dd4bf" stroke-width="2"/>
+    <circle cx="936" cy="274" r="3" fill="#ccfbf1"/>
+
+    <circle cx="984" cy="262" r="7" fill="#082a27" stroke="#2dd4bf" stroke-width="2"/>
+    <circle cx="984" cy="262" r="2.8" fill="#ccfbf1"/>
+
+    <circle cx="1028" cy="218" r="7.5" fill="#062c22" stroke="#34d399" stroke-width="2"/>
+    <circle cx="1028" cy="218" r="3" fill="#d1fae5"/>
+
+    <circle cx="1062" cy="184" r="7" fill="#062c22" stroke="#34d399" stroke-width="2"/>
+    <circle cx="1062" cy="184" r="2.8" fill="#d1fae5"/>
+  </g>
+
+  <!-- ORIGIN Beacon: SURFACE (∀) -->
+  <g>
+    <circle cx="566" cy="492" r="34" fill="none" stroke="#38bdf8" stroke-width="0.9" opacity="0.22"/>
+    <circle cx="566" cy="492" r="22" fill="none" stroke="#38bdf8" stroke-width="1.1" opacity="0.45"/>
+    <circle cx="566" cy="492" r="12" fill="#0c2a44" stroke="#38bdf8" stroke-width="2" filter="url(#nodeGlow)"/>
+    <circle cx="566" cy="492" r="5.5" fill="#7dd3fc"/>
+    <circle cx="566" cy="492" r="2.4" fill="#ffffff"/>
+    <text x="588" y="538" class="mono" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#38bdf8">SURFACE (∀)</text>
+    <text x="588" y="553" class="sans" font-size="10.5" fill="#64748b">Trust-boundary frontier</text>
+  </g>
+
+  <!-- DESTINATION Beacon: ROOT CAUSE (∃) -->
+  <g>
+    <circle cx="1104" cy="142" r="38" fill="none" stroke="#34d399" stroke-width="0.9" opacity="0.22"/>
+    <circle cx="1104" cy="142" r="25" fill="none" stroke="#34d399" stroke-width="1.2" opacity="0.48"/>
+    <circle cx="1104" cy="142" r="13" fill="#064e3b" stroke="#34d399" stroke-width="2.2" filter="url(#nodeGlow)"/>
+    <circle cx="1104" cy="142" r="6" fill="#6ee7b7"/>
+    <circle cx="1104" cy="142" r="2.5" fill="#ffffff"/>
+    <text x="1148" y="138" class="mono" font-size="12.5" font-weight="700" letter-spacing="1.3" fill="#34d399">ROOT CAUSE</text>
+    <text x="1148" y="155" class="sans" font-size="11" fill="#94a3b8">Verified file:line</text>
+    <text x="1148" y="170" class="sans" font-size="11" fill="#64748b">&amp; commit hash</text>
+  </g>
+
+  <!-- Minimal Bottom-Right Legend -->
+  <g transform="translate(888, 594)">
+    <circle cx="0" cy="-3" r="3.5" fill="#34d399"/>
+    <text x="10" y="0" class="mono" font-size="10" fill="#64748b">SURVIVED PATH</text>
+    <text x="116" y="0" class="mono" font-size="11" font-weight="700" fill="#64748b">×</text>
+    <text x="128" y="0" class="mono" font-size="10" fill="#64748b">KILLED_FP</text>
+    <circle cx="206" cy="-3" r="3.5" fill="#fbbf24"/>
+    <text x="216" y="0" class="mono" font-size="10" fill="#64748b">SEMBISECT</text>
+  </g>
+</svg>
