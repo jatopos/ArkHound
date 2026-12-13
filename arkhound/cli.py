@@ -148,6 +148,7 @@ def _cmd_compete(args: argparse.Namespace) -> int:
                 min_priority=args.min_priority,
                 dry_run=not args.live,
                 variant_hunt=args.variant_hunt,
+                allow_cooldown=args.allow_cooldown,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
         finally:
@@ -187,6 +188,7 @@ def _cmd_compete_all(args: argparse.Namespace) -> int:
                 variant_hunt=args.variant_hunt,
                 include_solved=args.include_solved,
                 max_challenges=args.max_challenges,
+                allow_cooldown=args.allow_cooldown,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
         finally:
@@ -486,6 +488,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--min-priority", type=float, default=20.0, help="Minimum static priority threshold")
     p_comp.add_argument("--variant-hunt", action="store_true", help="Enable bounded sibling/twin variant expansion")
     p_comp.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
+    p_comp.add_argument("--allow-cooldown", action="store_true", help="Allow using the final attempt before a platform cooldown (still strictly enforces active cooldowns/locks/bans)")
     p_comp.set_defaults(func=_cmd_compete)
 
     p_call = sub.add_parser("compete-all", help="Zero-human full-contest onsite runner (auto-discovers unsolved challenges, fastest-first)")
@@ -497,6 +500,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_call.add_argument("--include-solved", action="store_true", help="Also re-run already solved challenges")
     p_call.add_argument("--variant-hunt", action="store_true", help="Enable bounded sibling/twin variant expansion")
     p_call.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
+    p_call.add_argument("--allow-cooldown", action="store_true", help="Allow using the final attempt before a platform cooldown (still strictly enforces active cooldowns/locks/bans)")
     p_call.set_defaults(func=_cmd_compete_all)
 
     p_plat = sub.add_parser("platform", help="Interact with the official OpenHarmony CTF backend (cookie auth)")

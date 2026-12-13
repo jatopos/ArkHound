@@ -406,6 +406,7 @@ class CompetitionOrchestrator:
         dry_run: bool = True,
         variant_hunt: bool = False,
         max_l1_submissions: int = 12,
+        allow_cooldown: bool = False,
     ) -> dict[str, Any]:
         """Run end-to-end Preflight -> Map -> Audit/Falsify -> Ranked L1 -> Lazy L2/L3."""
         t_start = time.perf_counter()
@@ -486,7 +487,7 @@ class CompetitionOrchestrator:
                     cd = live_ch.get("cooldown") or {}
                     wc = int(cd.get("wrongCount") or 0)
                     wl = int(cd.get("wrongAnswerLimit") or 10)
-                    if wc >= max(1, wl - 1):
+                    if not allow_cooldown and wc >= max(1, wl - 1):
                         track_report["blocked_reason"] = f"Anti-cooldown stop: wrongCount={wc}/{wl}"
                         submissions.append(track_report)
                         break
@@ -658,6 +659,7 @@ class CompetitionOrchestrator:
         variant_hunt: bool = False,
         include_solved: bool = False,
         max_challenges: int | None = None,
+        allow_cooldown: bool = False,
     ) -> dict[str, Any]:
         """Zero-human full-contest onsite runner: pulls all challenges, sorts fastest-first, skips cooldowns."""
         t0 = time.perf_counter()
@@ -724,6 +726,7 @@ class CompetitionOrchestrator:
                     min_priority=min_priority,
                     dry_run=dry_run,
                     variant_hunt=variant_hunt,
+                    allow_cooldown=allow_cooldown,
                 )
                 results.append(res)
             except SubmissionGuardError as exc:
