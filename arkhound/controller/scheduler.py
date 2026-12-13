@@ -491,20 +491,20 @@ class CyberneticScheduler:
         hot_files.sort(key=lambda kv: (-kv[1], kv[0]))
 
         # 2. Top static OH-TrustSLAM entry hints from DB
-        top_nodes = self.db.fetch_frontier_queue(status="UNVISITED", repo=target.name, limit=15)
+        top_nodes = self.db.fetch_frontier_queue(status="UNVISITED", repo=target.name, limit=24)
         top_entries = [
             f"P={n.priority_score:.1f} | `{n.file_path}:{n.start_line}-{n.end_line}` | `{n.symbol}` ({n.archetype})"
             for n in top_nodes
             if not subdir_prefix or n.file_path.startswith(subdir_prefix)
         ]
-        file_sample = self._collect_hunter_file_sample(repo_root, subdir_norm, limit=30)
+        file_sample = self._collect_hunter_file_sample(repo_root, subdir_norm, limit=45)
 
         specs = build_repo_hunter_specs(
             repo=target.name,
             archetype=target.archetype,
             subdir=subdir_norm,
-            hot_files=hot_files[:20],
-            top_entries=top_entries[:15],
+            hot_files=hot_files[:36],
+            top_entries=top_entries[:24],
             file_sample=file_sample,
         )
 

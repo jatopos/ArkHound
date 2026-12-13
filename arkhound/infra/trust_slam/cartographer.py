@@ -313,6 +313,52 @@ class TrustSlamCartographer:
                 )
             )
 
+        # Layer 4b: Zero-Blind-Spot Hot-Service Window Fallback for top unmapped pre-baseline Git-Heat OS files
+        git_root = self.cfg.resolve_git_repo_path(target.name)
+        baseline_ref = self.cfg.resolve_baseline_ref(target.name)
+        heat_map = compute_pre_baseline_git_heat(git_root, baseline_ref) if baseline_ref else {}
+        if heat_map:
+            mapped_files = {n.file_path for n in nodes}
+            skip_toks = ("test/", "unittest/", "fuzztest/", "mock/", "benchmark/", "liteos/", "liteos_m/", "mini/")
+            unmapped_hot: list[tuple[float, Path]] = []
+            for fp, hscore in heat_map.items():
+                fp_low = fp.lower()
+                if fp in mapped_files or not fp_low.endswith((".c", ".cc", ".cpp", ".cxx")):
+                    continue
+                if any(tok in fp_low for tok in skip_toks):
+                    continue
+                # Prioritize privileged services/servers/adapters/nweb/napi over generated glue boilerplate
+                if "ohos_glue/" in fp_low:
+                    continue
+                full_p = repo_root / fp
+                if full_p.is_file():
+                    bonus = 5.0 if ("/services/" in fp_low or fp_low.startswith("services/") or "/server/" in fp_low or "ohos_nweb/" in fp_low or "ohos_adapter/" in fp_low) else 0.0
+                    unmapped_hot.append((hscore + bonus, full_p))
+            unmapped_hot.sort(key=lambda t: (-t[0], str(t[1])))
+            top_unmapped_paths = [p for _, p in unmapped_hot[:12]]
+            if top_unmapped_paths:
+                for entry in analyze_engine_subdir(
+                    repo_root,
+                    explicit_files=top_unmapped_paths,
+                    archetype="NATIVE_SINK",
+                ):
+                    node_id = f"{target.name}::HOT_SVC::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+                    nodes.append(
+                        SurfaceNode(
+                            node_id=node_id,
+                            repo=target.name,
+                            module_group=_module_group_for_path(entry.file_path),
+                            archetype="NATIVE_SINK",
+                            file_path=entry.file_path,
+                            start_line=entry.start_line,
+                            end_line=entry.end_line,
+                            symbol=entry.symbol,
+                            selinux_callers=sorted_callers,
+                            auth_summary={"risk_signals": [*entry.risk_signals, "hot_unmapped_service_fallback"]},
+                            priority_score=round(min(62.0, entry.score_bonus * 0.65), 2),
+                        )
+                    )
+
         if nodes:
             self._apply_git_heat(target, nodes)
             self.db.upsert_surface_nodes(nodes)

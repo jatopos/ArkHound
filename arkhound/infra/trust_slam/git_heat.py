@@ -9,6 +9,7 @@ higher latent defect density than dormant boilerplate files.
 from __future__ import annotations
 
 import math
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -18,6 +19,8 @@ BUGFIX_SUBJECT_RE = re.compile(
     r"leak|cve|sec|security|check|bound|assert|deref|double|free|vuln|corrupt|memory|heap|stack)\b",
     re.IGNORECASE,
 )
+
+_GIT_HEAT_CACHE: dict[tuple[str, str, int, float], dict[str, float]] = {}
 
 
 def compute_pre_baseline_git_heat(
@@ -31,12 +34,21 @@ def compute_pre_baseline_git_heat(
     if not baseline_ref or not git_repo_path or not (git_repo_path / ".git").exists():
         return {}
 
+    cache_key = (str(git_repo_path.resolve()), str(baseline_ref), max_commits, max_bonus)
+    cached = _GIT_HEAT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+
     # Strictly verify baseline_ref resolves to a valid commit in this repo (never fall back to HEAD!)
     try:
         chk = subprocess.run(
             ["git", "-C", str(git_repo_path), "rev-parse", "--verify", f"{baseline_ref}^{{commit}}"],
             capture_output=True,
             text=True,
+            env=env,
             timeout=10,
             check=False,
         )
@@ -49,6 +61,7 @@ def compute_pre_baseline_git_heat(
                 str(git_repo_path),
                 "log",
                 f"-n{max_commits}",
+                "--no-renames",
                 "--name-only",
                 "--pretty=format:@@@%s",
                 baseline_ref,
@@ -57,7 +70,8 @@ def compute_pre_baseline_git_heat(
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=60,
+            env=env,
+            timeout=30,
             check=False,
         )
         if proc.returncode != 0 or not proc.stdout:
@@ -91,9 +105,12 @@ def compute_pre_baseline_git_heat(
         file_weights[norm] = file_weights.get(norm, 0.0) + w
 
     if not file_weights:
+        _GIT_HEAT_CACHE[cache_key] = {}
         return {}
 
-    return {
+    result = {
         fp: min(max_bonus, round(4.5 * math.log1p(weight), 2))
         for fp, weight in file_weights.items()
     }
+    _GIT_HEAT_CACHE[cache_key] = result
+    return result

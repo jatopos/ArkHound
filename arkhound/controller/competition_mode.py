@@ -131,9 +131,11 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
         or any(tok in fp_lower for tok in ("/framework/", "/frameworks/", "/interfaces/"))
     ) and not any(k in fp_lower for k in ("_service.", "_server.", "_listen.")):
         score -= 0.06
-    # Deprioritize LiteOS-M / mini-system microcontroller paths on OpenHarmony Standard System (Linux) targets
+    # Deprioritize LiteOS-M / mini-system microcontroller paths and internal ArkTools/GC test hooks
     if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/")):
         score -= 0.22
+    if any(tok in fp_lower for tok in ("builtins_ark_tools", "builtins_gc.", "_debug.")):
+        score -= 0.25
 
     # Slight nudge so non-LOW real crashes edge out LOW nits at identical confidence
     if sev in {"CRITICAL", "HIGH"}:
@@ -322,8 +324,8 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
     if not cand_rel:
         return None
 
-    # Auto-detect archetype
-    if subdir or "ets_runtime" in repo_lower or "webview" in repo_lower or "chromium" in repo_lower:
+    # Auto-detect archetype (web_webview is a C++ NWeb/Adapter/SA wrapper, not a JS bytecode engine)
+    if subdir or "ets_runtime" in repo_lower:
         archetype = "ENGINE_SUBDIR"
     elif "dsoftbus" in repo_lower or "netmanager" in repo_lower:
         archetype = "DSOFTBUS_NET"

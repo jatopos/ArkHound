@@ -187,15 +187,21 @@ def analyze_engine_subdir(
     subdir: str | None = None,
     target_window_lines: int = 300,
     max_window_lines: int = 400,
+    explicit_files: list[Path] | None = None,
+    archetype: str = "ENGINE_SUBDIR",
 ) -> list[GenericEntryInfo]:
-    """Partition VM/Engine implementation files into 100%-coverage function-aligned cohesive windows."""
-    scan_root = (repo_root / subdir) if subdir else repo_root
-    if not scan_root.exists():
-        return []
+    """Partition C/C++ implementation files into 100%-coverage function-aligned cohesive windows."""
+    if explicit_files is not None:
+        src_files = [p for p in explicit_files if p.is_file()]
+    else:
+        scan_root = (repo_root / subdir) if subdir else repo_root
+        if not scan_root.exists():
+            return []
+        src_files = _iter_engine_files(scan_root)
 
     entries: list[GenericEntryInfo] = []
 
-    for src_file in _iter_engine_files(scan_root):
+    for src_file in src_files:
         text = src_file.read_text(encoding="utf-8", errors="replace")
         lines = text.splitlines()
         total_lines = len(lines)
@@ -310,7 +316,7 @@ def analyze_engine_subdir(
                     symbol=win_label[:96],
                     start_line=ws,
                     end_line=we,
-                    archetype="ENGINE_SUBDIR",
+                    archetype=archetype,
                     risk_signals=signals,
                     score_bonus=round(score, 2),
                 )

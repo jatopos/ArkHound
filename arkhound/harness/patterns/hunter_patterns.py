@@ -24,35 +24,49 @@ def build_repo_hunter_specs(
     """Return [(hunter_name, task_prompt), ...] for 3 orthogonal repo-wide specialist hunters."""
     scope_desc = f"subdirectory `{subdir}/` inside `{repo}`" if subdir else f"repository `{repo}`"
     scope_rule = (
-        f"ALL reported `file_path` values MUST start with `{subdir.rstrip('/')}/` (stay strictly inside this challenge subdir!)."
+        f"ALL reported `file_path` values MUST start with `{subdir.rstrip('/')}/` (stay strictly inside this challenge subdir!). Skip internal debug/test hooks (`builtins_ark_tools.cpp`, `builtins_gc.cpp`, `*_debug*`, `*_test*`)."
         if subdir
-        else "Focus strictly on standard-system production code (prefer `services/`, `/server/`, `hdi_service/`; skip `test/`, `unittest/`, `fuzztest/`, `mock/`, and `liteos/`/`mini/`)."
+        else "Focus strictly on standard-system production code (prefer `services/`, `/server/`, `hdi_service/`, `ohos_nweb/`, `ohos_adapter/`; skip `test/`, `unittest/`, `fuzztest/`, `mock/`, and `liteos/`/`mini/`)."
     )
-    hot_block = (
-        "\n".join(f"  - `{fp}` (pre-baseline git heat={sc:.1f})" for fp, sc in hot_files[:20])
-        if hot_files
-        else "  (no pre-baseline git heat available)"
-    )
-    entry_block = "\n".join(f"  - {line}" for line in top_entries[:15]) if top_entries else "  (none)"
-    sample_block = ", ".join(f"`{f}`" for f in file_sample[:30]) if file_sample else "(use find_files)"
 
-    common_header = f"""## Task: Autonomous Repo-Wide Vulnerability Hunter
+    def _build_header(slot_idx: int) -> str:
+        # Partition hotspots & entries round-robin across the 3 parallel hunters so they explore
+        # disjoint file territories instead of converging on the exact same top 3 files!
+        part_hot = [item for idx, item in enumerate(hot_files[:36]) if idx % 3 == slot_idx]
+        if not part_hot:
+            part_hot = hot_files[:12]
+        part_entries = [item for idx, item in enumerate(top_entries[:24]) if idx % 3 == slot_idx]
+        if not part_entries:
+            part_entries = top_entries[:8]
+        part_sample = [item for idx, item in enumerate(file_sample[:45]) if idx % 3 == slot_idx]
+        if not part_sample:
+            part_sample = file_sample[:15]
+
+        hot_block = (
+            "\n".join(f"  - `{fp}` (pre-baseline git heat={sc:.1f})" for fp, sc in part_hot[:12])
+            if part_hot
+            else "  (no pre-baseline git heat available)"
+        )
+        entry_block = "\n".join(f"  - {line}" for line in part_entries[:8]) if part_entries else "  (none)"
+        sample_block = ", ".join(f"`{f}`" for f in part_sample[:15]) if part_sample else "(use find_files)"
+        return f"""## Task: Autonomous Repo-Wide Static Code Auditor (Partition {slot_idx + 1}/3)
 Target Scope: {scope_desc} (archetype: `{archetype}`)
 
-### Pre-Baseline Git-Heat Hotspots (Most Active / Recently Bug-Fixed Files Before Release)
+### Assigned Pre-Baseline Git-Heat Hotspots (Disjoint Slice {slot_idx + 1}/3)
 {hot_block}
 
-### High-Priority Static Trust-Boundary Hints
+### Assigned Trust-Boundary Hints (Disjoint Slice {slot_idx + 1}/3)
 {entry_block}
 
-### Sample Files in Scope
+### Assigned Production Files in Scope (Disjoint Slice {slot_idx + 1}/3)
 {sample_block}
 
-### Operating Method (Fast, High-Signal, Repo-Wide)
+### Operating Method (High-Parallelism, High-Signal, Disjoint Coverage)
 - You have full read-only repo tools: `search_code`, `find_files`, `read_lines`, `find_definition`, `find_callers`.
-- Do NOT read random files sequentially from line 1. Use targeted `search_code` queries (pass `subdir="{subdir}"` when scoped) across the ENTIRE target scope to find high-impact sinks, then `read_lines` & `find_callers` to confirm reachability and missing guards!
+- **PARALLEL TOOL BATCHING**: Issue **4 to 6 parallel tool calls per turn** (e.g., 2-3 `search_code` queries + 2-3 `read_lines` on distinct candidate files in the same turn) so you cover 20+ distinct files instead of reading 1 file at a time!
+- Prioritize YOUR assigned disjoint slice first (your 2 sibling auditors cover the other two slices), then follow cross-file callers/sinks anywhere inside scope. Pass `subdir="{subdir or ''}"` on `search_code` when scoped.
 - {scope_rule}
-- **STRICT QUALITY BAR**: Report ONLY real, externally-triggerable, concrete crash/memory-corruption/security bugs (up to 6 distinct findings). NEVER report theoretical OOM `Create()/malloc()` null checks, dead `#if` debug/trace code, or bare internal-helper `ASSERT`-only `Foo::Cast(...)` without proving an untrusted caller path can supply a wrong type!
+- **STRICT QUALITY BAR**: Report ONLY real, externally-reachable, concrete crash/memory-safety/security defects (up to 6 distinct findings across **different files** whenever possible). NEVER report theoretical OOM `Create()/malloc()` null checks, dead `#if` debug/trace code, `std::string::data()[size()]` null-terminator writes, `builtins_ark_tools.cpp`/`builtins_gc.cpp`, or bare internal-helper `ASSERT`-only `Foo::Cast(...)` without proving an untrusted caller path can supply a wrong type!
 - Pinpoint the **EXACT single executable trigger line** (the actual deref, copy, OOB index, race mutation, or missing-check call — never a comment, brace, or function signature).
 """
 
@@ -82,7 +96,7 @@ Return ONLY one ```json``` block at the end:
         return [
             (
                 "hunter_engine_oob",
-                common_header
+                _build_header(0)
                 + """
 ### Specialist Mission #1: Heap/Stack OOB Read/Write & Integer/Capacity Mismatch
 Hunt repo-wide across ALL files in scope for concrete, JS/ArkTS-triggerable OOB & integer bugs:
@@ -94,7 +108,7 @@ Hunt repo-wide across ALL files in scope for concrete, JS/ArkTS-triggerable OOB 
             ),
             (
                 "hunter_engine_uaf_gc",
-                common_header
+                _build_header(1)
                 + """
 ### Specialist Mission #2: Use-After-Free, Detached ArrayBuffer & GC Raw-Pointer Hazards
 Hunt repo-wide across ALL files in scope for concrete lifetime & re-entrancy crashes (`CWE-416`/`CWE-787`/`CWE-125`):
@@ -106,7 +120,7 @@ Hunt repo-wide across ALL files in scope for concrete lifetime & re-entrancy cra
             ),
             (
                 "hunter_engine_abrupt_crash",
-                common_header
+                _build_header(2)
                 + """
 ### Specialist Mission #3: Missing Abrupt-Completion Checks, Proven Type Confusion & Reachable Fatal Crashes
 Hunt repo-wide across ALL files in scope for concrete VM crashes (`CWE-476`/`CWE-755`/`CWE-843`/`CWE-617`/`CWE-674`/`CWE-835`):
@@ -122,7 +136,7 @@ Hunt repo-wide across ALL files in scope for concrete VM crashes (`CWE-476`/`CWE
     return [
         (
             "hunter_sa_mem_inject",
-            common_header
+            _build_header(0)
             + """
 ### Specialist Mission #1: Untrusted IPC / Media / Network Memory Corruption & Path/Command Injection
 Hunt repo-wide across privileged `services/`, `hdi_service/`, `server/`, and parser files for concrete externally-reachable memory/injection bugs (`CWE-787`/`125`/`190`/`22`/`78`):
@@ -133,7 +147,7 @@ Hunt repo-wide across privileged `services/`, `hdi_service/`, `server/`, and par
         ),
         (
             "hunter_sa_lifecycle_race",
-            common_header
+            _build_header(1)
             + """
 ### Specialist Mission #2: Cross-Process UAF, Double-Free & Mutex Lock-Delta Data Races
 Hunt repo-wide across privileged `services/`, `hdi_service/`, and `server/` files for concrete concurrency & lifetime bugs (`CWE-416`/`415`/`362`):
@@ -144,7 +158,7 @@ Hunt repo-wide across privileged `services/`, `hdi_service/`, and `server/` file
         ),
         (
             "hunter_sa_auth_null",
-            common_header
+            _build_header(2)
             + """
 ### Specialist Mission #3: Cross-Process Privilege/IDOR Bypass & Externally-Triggerable Null Deref
 Hunt repo-wide across privileged `services/`, `hdi_service/`, and `server/` IPC stubs/handlers for concrete trust-boundary & crash bugs (`CWE-862`/`639`/`476`):
