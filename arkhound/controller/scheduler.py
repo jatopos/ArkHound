@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from pathlib import Path
 from typing import Any
 
-from arkhound.config import AppConfig, RepoTarget
+from arkhound.config import AppConfig
 from arkhound.controller.observer import Observer, extract_json_payload
 from arkhound.controller.state_db import FindingRecord, StateDB, SurfaceNode
 from arkhound.controller.variant_hunter import find_variant_nodes
@@ -20,13 +19,11 @@ from arkhound.harness.patterns import (
     build_falsifier_task,
     build_module_prefix,
     build_patch_advisor_task,
-    build_repo_hunter_specs,
     build_sem_bisect_prompt,
     build_triage_task,
 )
 from arkhound.harness.runner import WorkerRunner
 from arkhound.infra.git_archaeology import AdvisoryMirror, BisectResult, SemBisectEngine
-from arkhound.infra.trust_slam.git_heat import compute_pre_baseline_git_heat
 
 logger = logging.getLogger(__name__)
 
@@ -251,7 +248,7 @@ class CyberneticScheduler:
         if not skip_tier2:
             self.db.update_node_status(node.node_id, "TRIAGED", assigned_tier=2)
             prior_evidence = self.db.get_evidence_for_node(node.node_id)
-            deep_turns = min(10, self.cfg.budget.max_worker_turns) if onsite else self.cfg.budget.max_worker_turns
+            deep_turns = min(6, self.cfg.budget.max_worker_turns) if onsite else self.cfg.budget.max_worker_turns
             deep_res = await self.runner.run(
                 repo=node.repo,
                 repo_root=repo_root,
@@ -292,7 +289,7 @@ class CyberneticScheduler:
         survived: list[FindingRecord] = []
         git_root = self.cfg.resolve_git_repo_path(node.repo)
         git_engine = SemBisectEngine(git_root)
-        falsify_turns = min(8, self.cfg.budget.max_worker_turns) if onsite else min(10, self.cfg.budget.max_worker_turns)
+        falsify_turns = min(5, self.cfg.budget.max_worker_turns) if onsite else min(8, self.cfg.budget.max_worker_turns)
         kept_ids: set[str] = set()
 
         for finding in candidates:
@@ -425,313 +422,6 @@ class CyberneticScheduler:
             assigned_tier=3,
         )
         return survived
-
-    @staticmethod
-    def _collect_hunter_file_sample(repo_root: Path, subdir: str | None, limit: int = 30) -> list[str]:
-        """Collect representative production C/C++/IDL relative paths so Repo Hunters see repo layout on Turn 1."""
-        scan_root = (repo_root / subdir.replace("\\", "/").strip("/")) if subdir else repo_root
-        if not scan_root.exists():
-            return []
-        skip_parts = {"test", "tests", "unittest", "fuzztest", "mock", "mocks", "benchmark", "benchmarks", "demo", "sample", "liteos", "liteos_m", "mini"}
-        exts = {".cpp", ".cc", ".c", ".cxx", ".h", ".hpp", ".idl"}
-        prioritized: list[tuple[int, str]] = []
-        for p in scan_root.rglob("*"):
-            if not p.is_file() or p.suffix.lower() not in exts:
-                continue
-            rel = p.relative_to(repo_root).as_posix()
-            parts_low = {part.lower() for part in p.relative_to(repo_root).parts}
-            if parts_low & skip_parts:
-                continue
-            rank = 0
-            rel_low = rel.lower()
-            if "/services/" in rel_low or rel_low.startswith("services/") or "/server/" in rel_low or "/hdi_service/" in rel_low:
-                rank = 0
-            elif p.suffix.lower() in {".cpp", ".cc", ".c"}:
-                rank = 1
-            else:
-                rank = 2
-            prioritized.append((rank, rel))
-            if len(prioritized) >= 400:
-                break
-        prioritized.sort(key=lambda t: (t[0], t[1]))
-        return [rel for _, rel in prioritized[:limit]]
-
-    async def run_repo_hunters(
-        self,
-        target: RepoTarget,
-        *,
-        max_turns: int = 12,
-        mode: str = "onsite",
-        run_bisect: bool = False,
-        check_upstream: bool = False,
-        generate_remediation: bool = False,
-        force: bool = False,
-    ) -> dict[str, Any]:
-        """Run 3 parallel Repo-Wide Autonomous Hypothesis Hunters + Cold-Start Independent Falsifier."""
-        t0 = time.perf_counter()
-        repo_root = self.cfg.resolve_repo_path(target.name)
-        git_root = self.cfg.resolve_git_repo_path(target.name)
-        baseline_ref = self.cfg.resolve_baseline_ref(target.name)
-        subdir_norm = target.subdir.replace("\\", "/").strip("/") if target.subdir else None
-        subdir_prefix = f"{subdir_norm}/" if subdir_norm else ""
-
-        # 1. Pre-Baseline Git-Heat (strictly <= baseline_ref) filtered to scope & non-test code
-        raw_heat = compute_pre_baseline_git_heat(git_root, baseline_ref) if baseline_ref else {}
-        skip_tokens = ("test/", "unittest/", "fuzztest/", "mock/", "benchmark/", "liteos/", "mini/")
-        hot_files: list[tuple[str, float]] = []
-        for fp, sc in raw_heat.items():
-            fp_low = fp.lower()
-            if subdir_prefix and not fp.startswith(subdir_prefix):
-                continue
-            if any(tok in fp_low for tok in skip_tokens):
-                continue
-            if not fp_low.endswith((".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".idl")):
-                continue
-            hot_files.append((fp, sc))
-        hot_files.sort(key=lambda kv: (-kv[1], kv[0]))
-
-        # 2. Top static OH-TrustSLAM entry hints from DB
-        top_nodes = self.db.fetch_frontier_queue(status="UNVISITED", repo=target.name, limit=24)
-        top_entries = [
-            f"P={n.priority_score:.1f} | `{n.file_path}:{n.start_line}-{n.end_line}` | `{n.symbol}` ({n.archetype})"
-            for n in top_nodes
-            if not subdir_prefix or n.file_path.startswith(subdir_prefix)
-        ]
-        file_sample = self._collect_hunter_file_sample(repo_root, subdir_norm, limit=45)
-
-        specs = build_repo_hunter_specs(
-            repo=target.name,
-            archetype=target.archetype,
-            subdir=subdir_norm,
-            hot_files=hot_files[:36],
-            top_entries=top_entries[:24],
-            file_sample=file_sample,
-        )
-
-        # Idempotency check: create/reuse synthetic hunter SurfaceNode per (repo, subdir, hunter_name)
-        active_hunters: list[tuple[str, str, SurfaceNode]] = []
-        for hunter_name, task_prompt in specs:
-            h_node_id = f"hunter::{target.name}::{subdir_norm or 'root'}::{hunter_name}"
-            existing_node = self.db.get_surface_node(h_node_id)
-            if (
-                not force
-                and existing_node is not None
-                and existing_node.status in {"CONFIRMED", "FALSIFIED", "AUDITED_CLEAN"}
-            ):
-                continue
-            h_node = SurfaceNode(
-                node_id=h_node_id,
-                repo=target.name,
-                module_group=f"hunter:{subdir_norm or 'root'}",
-                archetype=target.archetype,
-                file_path=subdir_norm or ".",
-                start_line=1,
-                end_line=1,
-                symbol=hunter_name,
-                priority_score=99.0,
-                status="TRIAGED",
-                assigned_tier=2,
-            )
-            self.db.upsert_surface_nodes([h_node])
-            active_hunters.append((hunter_name, task_prompt, h_node))
-
-        if not active_hunters:
-            return {
-                "hunters_run": 0,
-                "skipped_already_done": len(specs),
-                "raw_candidates": 0,
-                "confirmed_findings": 0,
-                "elapsed_seconds": round(time.perf_counter() - t0, 2),
-                "total_spend_usd": round(self.db.get_total_spend_usd(), 4),
-            }
-
-        observer = Observer(self.db, repo_root, required_subdir=subdir_norm)
-        stop_event = asyncio.Event()
-
-        async def _run_one_hunter(hunter_name: str, task_prompt: str, h_node: SurfaceNode) -> tuple[SurfaceNode, list[FindingRecord]]:
-            if stop_event.is_set():
-                return h_node, []
-            try:
-                res = await self.runner.run(
-                    repo=target.name,
-                    repo_root=repo_root,
-                    pattern=hunter_name,
-                    tier=2,
-                    task_prompt=task_prompt,
-                    cached_prefix="",
-                    max_turns=max_turns,
-                    meter_extra=f"hunter={hunter_name}",
-                )
-                obs = observer.ingest_audit_result(
-                    node_id=h_node.node_id,
-                    repo=target.name,
-                    worker_session=res.session_id,
-                    raw_output=res.final_text,
-                )
-                return h_node, list(obs.get("findings", []))
-            except BudgetExceededError:
-                logger.warning("Repo hunter %s stopped cleanly: budget ceiling reached.", hunter_name)
-                stop_event.set()
-                self.db.update_node_status(h_node.node_id, "UNVISITED")
-                return h_node, []
-            except Exception as exc:  # noqa: BLE001
-                logger.error("Repo hunter %s failed: %s", hunter_name, exc)
-                self.db.update_node_status(h_node.node_id, "ERROR")
-                return h_node, []
-
-        hunter_outputs = await asyncio.gather(*(_run_one_hunter(hn, tp, node) for hn, tp, node in active_hunters))
-
-        # Deduplicate hunter candidates against each other & existing SURVIVED DB findings
-        existing_survived_locs = [
-            (str(f["file_path"]), int(f["trigger_line"]))
-            for f in self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
-        ]
-        node_by_id: dict[str, SurfaceNode] = {node.node_id: node for _, _, node in active_hunters}
-        raw_candidates: list[FindingRecord] = []
-        for h_node, cands in hunter_outputs:
-            if not cands and h_node.status == "TRIAGED":
-                self.db.delete_pending_findings_for_node(h_node.node_id)
-                self.db.update_node_status(h_node.node_id, "AUDITED_CLEAN", assigned_tier=2)
-            raw_candidates.extend(cands)
-
-        deduped: list[FindingRecord] = []
-        seen_locs: list[tuple[str, int]] = list(existing_survived_locs)
-        for cand in sorted(raw_candidates, key=lambda x: x.confidence, reverse=True):
-            if any(sf == cand.file_path and abs(sl - cand.trigger_line) <= 5 for sf, sl in seen_locs):
-                continue
-            seen_locs.append((cand.file_path, cand.trigger_line))
-            deduped.append(cand)
-        if mode == "onsite":
-            deduped = deduped[:18]
-
-        # Cold-Start Independent Adversarial Falsifier (parallel, bounded by max_concurrency)
-        sem = asyncio.Semaphore(max(1, self.cfg.budget.max_concurrency))
-        git_engine = SemBisectEngine(git_root)
-        falsify_turns = min(8, self.cfg.budget.max_worker_turns) if mode == "onsite" else min(10, self.cfg.budget.max_worker_turns)
-        survived_by_node: dict[str, list[FindingRecord]] = {node.node_id: [] for _, _, node in active_hunters}
-        kept_ids_by_node: dict[str, set[str]] = {node.node_id: set() for _, _, node in active_hunters}
-
-        async def _falsify_one(finding: FindingRecord) -> FindingRecord | None:
-            if stop_event.is_set():
-                return None
-            h_node = node_by_id.get(finding.node_id)
-            kept_ids_by_node.setdefault(finding.node_id, set()).add(finding.finding_id)
-            async with sem:
-                if stop_event.is_set():
-                    return None
-                try:
-                    f_slice = self._read_source_slice(
-                        repo_root,
-                        finding.file_path,
-                        finding.trigger_line,
-                        finding.trigger_line,
-                        pad_before=40,
-                        pad_after=35,
-                        max_lines=100,
-                    )
-                    falsify_res = await self.runner.run(
-                        repo=target.name,
-                        repo_root=repo_root,
-                        pattern="falsify",
-                        tier=3,
-                        task_prompt=build_falsifier_task(finding, h_node, source_context=f_slice),
-                        cached_prefix="",
-                        max_turns=falsify_turns,
-                        meter_extra=f"hunter_falsify={finding.finding_id}",
-                    )
-                    parsed = extract_json_payload(falsify_res.final_text) or {}
-                    verdict = str(parsed.get("verdict", "NEEDS_CONTEXT")).upper()
-                    finding.falsify_verdict = verdict
-                    finding.falsify_reason = str(parsed.get("reason", ""))
-                    if parsed.get("verified_trigger_line") is not None:
-                        try:
-                            v_line = int(parsed["verified_trigger_line"])
-                            eff_cwe = str(parsed.get("verified_cwe_id") or finding.cwe_id or "")
-                            ok_v, cal_v, _ = observer.verify_trigger_line(finding.file_path, v_line, cwe_id=eff_cwe)
-                            if ok_v:
-                                finding.trigger_line = cal_v
-                        except (TypeError, ValueError):
-                            pass
-                    if parsed.get("refined_root_predicate"):
-                        finding.root_predicate = str(parsed["refined_root_predicate"])
-                    if parsed.get("verified_cwe_id"):
-                        finding.cwe_id = str(parsed["verified_cwe_id"]).upper()
-                    if parsed.get("verified_severity"):
-                        finding.severity_est = str(parsed["verified_severity"]).upper()
-                    if parsed.get("remediation"):
-                        finding.remediation = str(parsed["remediation"])
-                    if parsed.get("confidence") is not None:
-                        finding.confidence = float(parsed["confidence"])
-
-                    if verdict == "SURVIVED":
-                        if run_bisect and (git_root / ".git").exists():
-                            bres = await git_engine.semantic_bisect(
-                                ref=baseline_ref,
-                                file_path=finding.file_path,
-                                trigger_line=finding.trigger_line,
-                                predicate=finding.root_predicate or finding.root_cause,
-                                evaluator=lambda snap, diff, pred, _s=falsify_res.session_id: self._eval_sem_bisect_predicate(
-                                    repo=target.name, session_id=_s, tier=2, snapshot=snap, diff_text=diff, predicate=pred
-                                ),
-                            )
-                            finding.intro_commit = bres.introducing_commit
-                        if not finding.cwe_id or finding.cwe_id == "CWE-0":
-                            c_slice = self._read_source_slice(
-                                repo_root, finding.file_path, finding.trigger_line, finding.trigger_line, pad_before=25, pad_after=25
-                            )
-                            cwe_resp = await self.router.complete(
-                                tier=2,
-                                system_prompt="Classify root-cause CWE strictly as JSON.",
-                                cached_prefix="",
-                                messages=[{"role": "user", "content": build_cwe_prompt(finding, c_slice)}],
-                                worker_session=falsify_res.session_id,
-                                pattern="cwe_classify",
-                                repo=target.name,
-                            )
-                            cwe_json = extract_json_payload(cwe_resp.text) or {}
-                            if cwe_json.get("cwe_id"):
-                                finding.cwe_id = str(cwe_json["cwe_id"]).upper()
-                        self.db.upsert_finding(finding)
-                        return finding
-
-                    self.db.upsert_finding(finding)
-                    return None
-                except BudgetExceededError:
-                    stop_event.set()
-                    return None
-                except Exception as exc:  # noqa: BLE001
-                    logger.error("Hunter falsifier error on %s: %s", finding.finding_id, exc)
-                    return None
-
-        confirmed: list[FindingRecord] = []
-        if deduped and not stop_event.is_set():
-            f_results = await asyncio.gather(*(_falsify_one(c) for c in deduped))
-            for item in f_results:
-                if item is not None:
-                    confirmed.append(item)
-                    survived_by_node.setdefault(item.node_id, []).append(item)
-
-        # Finalize synthetic hunter node statuses & prune skipped/duplicate PENDING drafts
-        for _, _, h_node in active_hunters:
-            kept = kept_ids_by_node.get(h_node.node_id, set())
-            self.db.delete_pending_findings_for_node(h_node.node_id, keep_ids=kept)
-            cur = self.db.get_surface_node(h_node.node_id)
-            if cur is not None and cur.status == "TRIAGED":
-                self.db.update_node_status(
-                    h_node.node_id,
-                    "CONFIRMED" if survived_by_node.get(h_node.node_id) else "FALSIFIED",
-                    assigned_tier=3,
-                )
-
-        return {
-            "hunters_run": len(active_hunters),
-            "hot_files_used": len(hot_files),
-            "raw_candidates": len(raw_candidates),
-            "deduped_candidates": len(deduped),
-            "confirmed_findings": len(confirmed),
-            "elapsed_seconds": round(time.perf_counter() - t0, 2),
-            "total_spend_usd": round(self.db.get_total_spend_usd(), 4),
-        }
 
     async def run_audit_loop(
         self,

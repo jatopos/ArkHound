@@ -327,12 +327,9 @@ class TrustSlamCartographer:
                     continue
                 if any(tok in fp_low for tok in skip_toks):
                     continue
-                # Prioritize privileged services/servers/adapters/nweb/napi over generated glue boilerplate
-                if "ohos_glue/" in fp_low:
-                    continue
                 full_p = repo_root / fp
                 if full_p.is_file():
-                    bonus = 5.0 if ("/services/" in fp_low or fp_low.startswith("services/") or "/server/" in fp_low or "ohos_nweb/" in fp_low or "ohos_adapter/" in fp_low) else 0.0
+                    bonus = 5.0 if ("/services/" in fp_low or fp_low.startswith("services/") or "/server/" in fp_low) else 0.0
                     unmapped_hot.append((hscore + bonus, full_p))
             unmapped_hot.sort(key=lambda t: (-t[0], str(t[1])))
             top_unmapped_paths = [p for _, p in unmapped_hot[:12]]

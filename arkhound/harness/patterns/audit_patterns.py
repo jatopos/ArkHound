@@ -90,38 +90,29 @@ Return ONLY one ```json``` block listing EVERY `node_id`:
 
 
 def build_triage_task(node: SurfaceNode, source_slice: str) -> str:
-    """Tier-1 fast triage prompt: rapid reachability & risk screening with explicit uncertainty score."""
+    """Tier-1 fast triage prompt: concise, general first-principles C/C++ risk screening."""
     if node.archetype == "ENGINE_SUBDIR":
         focus_instr = (
-            "1. Audit EVERY function in this VM / JS-engine / parser code window for real crash, memory-corruption, or security bugs:\n"
-            "   - Out-of-bounds read/write / buffer overflow (CWE-125/787/119/121/122): cursor past `end_`/`range_`, unchecked `Span`/array/string index, `memcpy`/`memcpy_s` size mismatch.\n"
-            "   - Null/Exception dereference & Type confusion (CWE-476/843): missing `RETURN_EXCEPTION_IF_ABRUPT_COMPLETION`, `nullptr`/`IsHole`/`IsUndefined`/`IsHeapObject` guard before `::Cast` or pointer deref.\n"
-            "   - Use-After-Free / Detached ArrayBuffer / Raw pointer across GC (CWE-416): raw `EcmaString*`/`TaggedObject*`/`uint8_t*` or cached `length`/`data` reused after GC alloc or JS re-entrancy (`ToNumber`/`GetProperty`/`Call`/`toJSON`/`replacer`/`valueOf`).\n"
-            "   - Integer overflow / underflow / signedness wrap / div-by-zero / shift UB (CWE-190/191/369/681).\n"
-            "   - Unbounded recursion / infinite loop / reachable fatal `ASSERT`/`UNREACHABLE()`/`LOG_ECMA(FATAL)` crash (CWE-674/835/617).\n"
-            "2. Prioritize real crashing/memory-safety/security defects over harmless spec-formatting nitpicks.\n"
-            "3. Report ALL distinct bugs found in this window (up to 5). Keep `file_path` inside this target file/subdir."
+            "1. Audit EVERY function in this runtime/engine code window for concrete crash, memory-safety, or security defects "
+            "(OOB read/write, buffer/integer overflow, UAF/stale pointer across allocation or re-entrant callback, "
+            "unchecked exception/null/type confusion, unbounded recursion, infinite loop, or reachable fatal abort).\n"
+            "2. Focus on real reachable defects; ignore harmless formatting/spec nits and dead debug code.\n"
+            "3. Report up to 5 distinct defects inside this file/scope."
         )
     elif node.archetype == "NATIVE_SINK":
         focus_instr = (
-            "1. Inspect this C/C++ native SDK / service function for concrete code-level defects:\n"
-            "   asymmetric locking / concurrent data race on shared non-atomic members (CWE-362 / CWE-667),\n"
-            "   unchecked `new (std::nothrow)` or `malloc`/`calloc`/`realloc` null pointer dereference (CWE-476),\n"
-            "   manual `delete` on `sptr`/`shared_ptr`/`unique_ptr` (CWE-415), dangling temporary `.c_str()` or UAF (CWE-416),\n"
-            "   unchecked `map[k]->` dereference, buffer/OOB read or write (CWE-787/CWE-125), integer overflow (CWE-190),\n"
-            "   or resource/FD leaks (CWE-775/CWE-401).\n"
-            "2. For `asymmetric_lock_mutation` signals, check the member declaration in the header (is it `std::atomic`?)\n"
-            "   and check sibling methods + callers (do callers hold the mutex externally, or is this a real lock omission?).\n"
-            "3. Call `read_lines`, `find_callers`, or `search_code` sparingly (at most 2-3 hops) to verify invariants.\n"
-            "4. If all flagged sinks are properly guarded (mutex held by all callers, `std::atomic`, null/bounds check), return `CLEAN`."
+            "1. Inspect this C/C++ function for concrete defects: memory corruption (OOB/overflow), lifetime errors "
+            "(UAF/double-free/dangling pointer), unchecked nullable dereference, asymmetric-locking data races on shared "
+            "non-atomic state, integer overflow/div-by-zero, or unsafe path/command handling.\n"
+            "2. Use tools sparingly (2-3 hops) to check headers, locks, atomic types, and caller guards.\n"
+            "3. If properly guarded or unreachable from external inputs, return `CLEAN`."
         )
     else:
         focus_instr = (
-            "1. Inspect whether untrusted external inputs reach a missing/asymmetric permission check,\n"
-            "   unsafe deserialization, integer overflow, memory corruption, or path/FD weakness.\n"
-            "2. Call `read_lines` or `search_code` sparingly (at most 2-3 hops) only if needed to check immediate callees.\n"
-            "3. If the handler is clearly safe or strictly internal/self-triggering, return `CLEAN` immediately.\n"
-            "4. If suspicious or cross-function invariants cannot be confirmed in 1-2 hops, set `needs_escalation: true`."
+            "1. Inspect whether untrusted external inputs reach a missing/asymmetric authorization check, unsafe "
+            "deserialization, memory corruption, lifetime/concurrency race, integer overflow, or injection weakness.\n"
+            "2. Use tools sparingly (2-3 hops) to check immediate callees and caller trust boundaries.\n"
+            "3. If clearly safe or internal-only, return `CLEAN`; if cross-function invariants remain uncertain, set `needs_escalation: true`."
         )
     return f"""## Task: Tier-1 Fast Security Triage
 Target Entry Point:
@@ -175,34 +166,33 @@ def build_deep_audit_task(
     source_slice: str,
     prior_evidence: list[dict[str, Any]],
 ) -> str:
-    """Tier-2 deep interprocedural source audit prompt."""
+    """Tier-2 deep interprocedural source audit prompt (general, minimal-intrusion first principles)."""
     if node.archetype == "ENGINE_SUBDIR":
         deep_instr = (
-            "1. Systematically inspect EVERY function in this VM / JS-engine / parser code window end-to-end (do NOT stop after finding just 1 bug — real engine files frequently contain 2-5 distinct vulnerabilities!).\n"
-            "2. Hunt specifically for real **crash, memory-corruption, and security defects** reachable from JS/ArkTS/JSON/TypedArray/Number/String/Error inputs:\n"
-            "   - **OOB Read/Write & Buffer Overflow (`CWE-125`/`CWE-787`/`CWE-119`/`CWE-121`/`CWE-122`)**: parser cursor advancing past `end_`/`range_`, off-by-one loop/index on `Span`/buffer/string/`CVector`, wrong size in `memcpy`/`memcpy_s`/`memmove_s`, UTF-8/UTF-16 surrogate/backslash overrun, stack buffer overflow.\n"
-            "   - **Null / Exception Dereference & Proven Type Confusion (`CWE-476`/`CWE-843`)**: calling JS helpers (`ToObject`, `ToNumber`, `ToString`, `ToBigInt`, `ToIndex`, `ToPropertyKey`, `GetProperty`, `Call`, `New*`) without `RETURN_EXCEPTION_IF_ABRUPT_COMPLETION` / null / `IsHole()` / `IsWeak()` / `IsHeapObject()` checks before dereferencing or casting. **STRICT ANTI-NOISE RULE**: Do NOT report bare internal-helper `ASSERT`-only `Foo::Cast(...)` or debug-only `#if ...TRACE` code unless `find_callers`/`read_lines` proves an attacker-controlled JS/ArkTS path reaches it with a mismatched type, `Hole`, cleared weak ref, or `EXCEPTION_VALUE`!\n"
-            "   - **Use-After-Free / Detached ArrayBuffer / GC Raw-Pointer Hazard (`CWE-416`)**: holding raw `EcmaString*`/`TaggedObject*`/`uint8_t*`/`uint16_t*` or cached `length`/`byteLength` across GC allocations (`factory->New*`, `Flatten`, `ToString`) or JS re-entrancy (`toJSON`, `replacer`, getters, `Proxy`, `valueOf`, `SpeciesConstructor`, `comparefn`).\n"
-            "   - **Integer Overflow / Signedness / Div-by-Zero / Shift UB (`CWE-190`/`CWE-191`/`CWE-369`/`CWE-681`)**: negative length cast to `size_t`/`uint32_t`, `INT_MIN` negation/div, `offset + length` wraparound, shift >= bitwidth, division/modulo by 0.\n"
-            "   - **Stack Overflow / Infinite Loop / Reachable Fatal Crash (`CWE-674`/`CWE-835`/`CWE-617`)**: unbounded recursion without depth check, non-advancing parser loop, reachable `LOG_ECMA(FATAL)` / `UNREACHABLE()` / `CHECK` / `ASSERT` crash.\n"
-            "3. Use `read_lines`, `search_code`, and `find_callers` to verify caller guards and helper contracts in sibling headers/files BEFORE reporting.\n"
-            "4. **Scope & Quality**: Report ONLY genuine crash/memory-safety/security defects (skip harmless spec-formatting nitpicks that cannot crash or corrupt memory). Set `file_path` to the exact file inside this window (`" + node.file_path + "`) and pinpoint the **exact single trigger line** on the baseline source tree. Report up to 5 distinct confirmed defects per window."
+            "1. Systematically audit EVERY function in this code window end-to-end (do not stop after finding only 1 defect).\n"
+            "2. Look for concrete, externally-reachable crash, memory-safety, or security defects:\n"
+            "   - Out-of-bounds read/write, buffer overflow, cursor/length/capacity mismatch (`CWE-125`/`787`/`119`/`121`/`122`).\n"
+            "   - Lifetime/re-entrancy hazards: UAF, detached/resized buffers, stale length/pointer across allocation or user callbacks (`CWE-416`/`415`).\n"
+            "   - Unchecked null, pending-exception, or type-confusion dereferences (`CWE-476`/`755`/`843`) — prove an untrusted path can actually violate the assumption rather than flagging guarded internal casts.\n"
+            "   - Integer overflow/underflow/signedness truncation, div-by-zero, unbounded recursion, infinite loop, or reachable fatal assertion (`CWE-190`/`191`/`369`/`617`/`674`/`835`).\n"
+            "3. Use `read_lines`, `search_code`, `find_definition`, and `find_callers` to verify helper contracts and caller guards before reporting.\n"
+            "4. Report ONLY genuine reachable defects (skip harmless formatting/spec nits and dead debug code). Keep `file_path` inside `"
+            + node.file_path
+            + "` and report up to 5 distinct defects."
         )
     elif node.archetype == "NATIVE_SINK":
         deep_instr = (
-            "1. Trace pointer allocations, null checks, object ownership (`sptr`/raw `new`/`delete`), buffer sizes, and container accesses across callees and headers.\n"
-            "2. Confirm whether the defect (e.g. dereferencing a `new (std::nothrow)` / `malloc` pointer without a null check, double-free on smart pointer, dangling `.c_str()`, OOB access) truly lacks a guard.\n"
-            "3. For each real defect, pinpoint the **exact single trigger line** (e.g. the exact dereference / delete / copy line) on the baseline source tree and write a precise boolean `root_predicate` for git bisect.\n"
-            "4. Exclude only defects that are genuinely prevented by an existing guard or unreachable dead code."
+            "1. Trace allocations, nullability, object ownership/lifetimes, mutex/atomic concurrency, buffer bounds, and integer arithmetic across callees and headers.\n"
+            "2. Confirm the defect is reachable from external/public API, IPC, or untrusted input and truly lacks an upstream guard.\n"
+            "3. For each concrete crash, memory-safety, concurrency, or security defect, pinpoint the exact single trigger line and a concise boolean `root_predicate` for git bisect.\n"
+            "4. Exclude guarded paths, dead/test code, and minor non-crashing style/leak nits."
         )
     else:
         deep_instr = (
-            "1. Trace the complete dataflow and control flow across callees, helper classes, and header definitions.\n"
-            "2. Verify exact permission checks (`VerifyCallingPermission`, `CheckSystemApp`, `GetCallingUid/TokenID`),\n"
-            "   bounds validation, integer arithmetic, lifetime/locking, and caller reachability.\n"
-            "3. For each real vulnerability found, pinpoint the **exact single trigger line** on the baseline source tree\n"
-            "   and write a precise `root_predicate` suitable for historical git bisecting, plus a minimal defensive fix.\n"
-            "4. Exclude self-triggering or dead-code issues with no external untrusted attack path."
+            "1. Trace dataflow and control flow end-to-end across callees, helper classes, and headers.\n"
+            "2. Verify authorization/identity ownership checks, input/bounds validation, integer arithmetic, lifetime/locking invariants, and external caller reachability.\n"
+            "3. For each concrete security or memory-safety defect, pinpoint the exact single trigger line, a concise boolean `root_predicate` for git bisect, and a minimal defensive fix.\n"
+            "4. Exclude internal-only or self-triggering paths with no external untrusted boundary."
         )
     variant_seed = node.auth_summary.get("variant_seed") if isinstance(node.auth_summary, dict) else None
     variant_note = ""
@@ -271,22 +261,22 @@ def build_falsifier_task(
     archetype = node.archetype if node else "SA_IPC"
     if archetype == "ENGINE_SUBDIR":
         step2 = (
-            "2. Check callers, helper definitions, and JS/ArkTS runtime entry points to confirm:\n"
-            "   (a) this line is reachable live code from untrusted JS/JSON/TypedArray/Number/String inputs (not dead code/tests),\n"
-            "   (b) the defect is NOT prevented by an upstream guard, and\n"
-            "   (c) it causes a concrete crash, memory-safety violation (OOB/UAF/null-deref/type-confusion/stack-overflow/SIGFPE/fatal-ASSERT/UNREACHABLE/infinite-loop), or security bypass — reject harmless non-crashing spec-formatting nitpicks as `KILLED_FP`, but DO keep real reachable crashes/OOB/UAF/fatal-assert/type-confusion bugs as `SURVIVED`!"
+            "2. Check callers, helper definitions, and public runtime entries to confirm:\n"
+            "   (a) this code is reachable live code from untrusted input (not dead/test/debug code),\n"
+            "   (b) no upstream guard prevents the flaw, and\n"
+            "   (c) it causes a concrete crash, memory-safety violation (OOB/UAF/null-deref/type-confusion/stack-overflow/fatal-assert/infinite-loop), or security bypass — reject harmless formatting/spec nits as `KILLED_FP`."
         )
     elif archetype == "NATIVE_SINK":
         step2 = (
-            "2. Check callers and surrounding code to confirm ALL THREE of:\n"
-            "   (a) the function is reachable live code via a public native SDK/C-API, IPC service, or external untrusted data/file/network input (not dead code, tests, or internal-only init helpers),\n"
-            "   (b) the exact memory/null-deref/UAF/OOB/race/injection defect is NOT prevented by an upstream guard, and\n"
-            "   (c) it causes a concrete crash, memory corruption, or security violation — REJECT as `KILLED_FP` any shadowed/unused variable (`CWE-561`/`710`), minor error-path resource/memory leak (`CWE-401`/`775`), single-threaded UI/init-once flag 'race', or speculative static smell that cannot crash or cross a trust boundary! DO keep real unchecked `new (std::nothrow)` dereferences, concrete OOB/UAF/double-free, and real multi-threaded Lock-Delta races as `SURVIVED`."
+            "2. Check callers and surrounding code to confirm:\n"
+            "   (a) the function is reachable live code via a public native API, IPC service, or external untrusted data (not dead/test/internal-init code),\n"
+            "   (b) no upstream guard prevents the flaw, and\n"
+            "   (c) it causes a concrete crash, memory-safety violation, multi-threaded data race, or security bypass — reject minor code smells (shadowed/unused variables, error-path resource leaks, single-threaded flag races) as `KILLED_FP`."
         )
     else:
         step2 = (
-            "2. Search callers and upstream entry points to check whether an untrusted external caller can\n"
-            "   actually reach this line with attacker-controlled input (reject self-triggering / internal-only paths)."
+            "2. Search callers and upstream entry points to confirm an untrusted external caller can reach this sink "
+            "without an intervening guard (reject internal-only, dead, or self-triggering paths)."
         )
     src_section = (
         f"\n### Baseline Source Context Around `{finding.file_path}:{finding.trigger_line}`\n```cpp\n{source_context}\n```\n"

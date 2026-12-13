@@ -1055,93 +1055,17 @@ class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
                 self.assertEqual(ln_ms, 3)
                 self.assertIn("*q++ = c;", txt_ms)
 
-                # 8. v0.5.0 Repo-Wide Autonomous Hypothesis Hunter: specs + verdict-less salvage + end-to-end mock + idempotency
-                from arkhound.controller.scheduler import CyberneticScheduler
-                from arkhound.harness.model_router import LLMResponse
-                from arkhound.harness.patterns import build_repo_hunter_specs
-
-                specs_eng = build_repo_hunter_specs(
-                    repo="arkcompiler_ets_runtime",
-                    archetype="ENGINE_SUBDIR",
-                    subdir="ecmascript/base",
-                    hot_files=[("ecmascript/base/json_stringifier_optimized.cpp", 18.5)],
-                    top_entries=["P=90.0 | `ecmascript/base/json_stringifier_optimized.cpp:1-12`"],
-                    file_sample=["ecmascript/base/json_stringifier_optimized.cpp"],
-                )
-                self.assertEqual(len(specs_eng), 3)
-                self.assertIn("ecmascript/base/json_stringifier_optimized.cpp", specs_eng[0][1])
-
-                # Truncated hunter JSON without "verdict" key still salvages complete findings[]
-                hunter_trunc = (
-                    '```json\n{"hunter_summary": "scanned base", "findings": [\n'
+                # 8. Truncated JSON without "verdict" key still salvages complete findings[] losslessly
+                vless_trunc = (
+                    '```json\n{"findings": [\n'
                     '  {"file_path": "ecmascript/base/json_stringifier_optimized.cpp", "trigger_line": 7, '
                     '"title": "OOB read", "root_cause": "stale len", "cwe_id": "CWE-125", "confidence": 0.85},\n'
                     '  {"file_path": "ecmascript/base/json_stringifier.cpp", "trigger_line": 7, "title": "cut...'
                 )
-                h_salv = extract_json_payload(hunter_trunc)
-                self.assertIsNotNone(h_salv)
-                self.assertEqual(h_salv["verdict"], "CANDIDATE")
-                self.assertEqual(len(h_salv["findings"]), 1)
-
-                # End-to-end run_repo_hunters with mock router + Cold-Start Falsifier + idempotent 2nd call
-                h_cfg = AppConfig(
-                    workspace_root=root / "hunter_ws",
-                    ohos_source_root=root,
-                    repos=[
-                        RepoTarget(
-                            name="arkcompiler_ets_runtime",
-                            rel_path="ets_repo",
-                            archetype="ENGINE_SUBDIR",
-                            subdir="ecmascript/base",
-                        )
-                    ],
-                )
-                h_db = StateDB(h_cfg.db_path)
-                try:
-                    class _HunterMockRouter:
-                        async def complete(self, **kwargs):  # type: ignore[no-untyped-def]
-                            pat = kwargs.get("pattern", "")
-                            if pat == "hunter_engine_oob":
-                                txt = (
-                                    '```json\n{"hunter_summary": "found oob", "findings": ['
-                                    '{"file_path": "ecmascript/base/json_stringifier_optimized.cpp", '
-                                    '"trigger_line": 7, "title": "Stale len OOB", "root_cause": "stale elementsLen", '
-                                    '"root_predicate": "stale elementsLen", "cwe_id": "CWE-125", '
-                                    '"severity_est": "HIGH", "confidence": 0.88}]}\n```'
-                                )
-                            elif pat == "falsify":
-                                txt = (
-                                    '```json\n{"verdict": "SURVIVED", "confidence": 0.90, '
-                                    '"verified_trigger_line": 7, "verified_cwe_id": "CWE-125", '
-                                    '"verified_severity": "HIGH", "reason": "Confirmed OOB"}\n```'
-                                )
-                            else:
-                                txt = '```json\n{"hunter_summary": "clean", "findings": []}\n```'
-                            return LLMResponse(
-                                text=txt,
-                                model_tier=kwargs.get("tier", 2),
-                                model_name="mock-flash",
-                                input_tokens=100,
-                                cached_tokens=0,
-                                output_tokens=40,
-                                cost_usd=0.0001,
-                                latency_ms=5,
-                            )
-
-                    sched = CyberneticScheduler(h_cfg, h_db, _HunterMockRouter())  # type: ignore[arg-type]
-                    h_res1 = asyncio.run(sched.run_repo_hunters(h_cfg.repos[0], max_turns=3))
-                    self.assertEqual(h_res1["hunters_run"], 3)
-                    self.assertEqual(h_res1["confirmed_findings"], 1)
-                    surv = h_db.list_findings(repo="arkcompiler_ets_runtime", falsify_verdict="SURVIVED")
-                    self.assertEqual(len(surv), 1)
-                    self.assertEqual(surv[0]["trigger_line"], 7)
-
-                    # Second call is idempotent (all 3 hunter nodes already finalized)
-                    h_res2 = asyncio.run(sched.run_repo_hunters(h_cfg.repos[0], max_turns=3))
-                    self.assertEqual(h_res2["hunters_run"], 0)
-                    self.assertEqual(h_res2["skipped_already_done"], 3)
-                finally:
-                    h_db.close()
+                v_salv = extract_json_payload(vless_trunc)
+                self.assertIsNotNone(v_salv)
+                self.assertEqual(v_salv["verdict"], "CANDIDATE")
+                self.assertEqual(len(v_salv["findings"]), 1)
             finally:
                 db.close()
 

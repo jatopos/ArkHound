@@ -105,7 +105,7 @@ SEV_TIE_RANK = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
 
 
 def _onsite_precision_score(finding: dict[str, Any]) -> float:
-    """Compute Nday onsite precision score: high-signal Pwn CWEs up, static code smells & daemon-auth noise down."""
+    """General, repo-agnostic security priority score: confidence + defect-class impact + trust-boundary prior."""
     conf = float(finding.get("confidence") or 0.5)
     cwe = str(finding.get("cwe_id") or "").strip().upper()
     fp_lower = str(finding.get("file_path") or "").lower()
@@ -113,16 +113,16 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
 
     score = conf
     if cwe in {"CWE-862", "CWE-863"}:
-        # Generic missing-auth claims are noisy on internal SELinux-isolated daemons; rank below memory/race/injection Pwn CWEs
+        # Generic missing-auth claims are slightly more context-dependent than concrete memory/race bugs
         score += 0.04
-        if "daemon" in fp_lower or "netmanagernative" in fp_lower or "netsys_native" in fp_lower:
-            score -= 0.24
+        if "daemon" in fp_lower:
+            score -= 0.16
     elif cwe in HIGH_SIGNAL_NDAY_CWES:
         score += 0.16
     elif cwe in LOW_SIGNAL_SMELL_CWES:
         score -= 0.25
 
-    # Server-side trust-boundary boost: privileged services/ server code outranks client/wrapper boilerplate
+    # General trust-boundary prior: privileged server/service code slightly ahead of non-standard mini/debug paths
     if (
         fp_lower.startswith("services/")
         or "/services/" in fp_lower
@@ -130,20 +130,9 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
         or fp_lower.endswith(("_service.cpp", "_server.cpp"))
     ):
         score += 0.08
-    elif any(tok in fp_lower for tok in ("interfaces/kits/cj/", "interfaces/kits/ani/", "frameworks/js/")):
-        score -= 0.10
-    elif (
-        fp_lower.startswith(("framework/", "frameworks/"))
-        or any(tok in fp_lower for tok in ("/framework/", "/frameworks/"))
-    ) and not any(k in fp_lower for k in ("_service.", "_server.", "_listen.")):
-        score -= 0.05
-    # Deprioritize LiteOS-M / mini-system microcontroller paths and internal ArkTools/GC test hooks
-    if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/")):
+    if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/", "_debug.")):
         score -= 0.22
-    if any(tok in fp_lower for tok in ("builtins_ark_tools", "builtins_gc.", "_debug.")):
-        score -= 0.25
 
-    # Slight nudge so non-LOW real crashes edge out LOW nits at identical confidence
     if sev in {"CRITICAL", "HIGH"}:
         score += 0.04
     elif sev == "LOW":
@@ -336,20 +325,34 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
     if not git_repo_path:
         suffix = repo_lower.split("_", 1)[1] if "_" in repo_lower else repo_lower
         leaf = Path(cand_rel).name.lower()
-        abbrevs = {
-            suffix.replace("certificate", "cert"),
-            leaf.replace("certificate", "cert"),
-            suffix.replace("_engine", ""),
-            leaf.replace("_engine", ""),
-        }
-        cand_names = {f"{x}_repo" for x in ({suffix, leaf, repo_lower} | abbrevs) if x}
+        exact_names = {f"{x}_repo" for x in {suffix, leaf, repo_lower} if x}
+        repo_tokens = [tok for tok in repo_lower.split("_") if len(tok) >= 3]
         for anc in list(oh_root.parents)[:4]:
-            for cname in cand_names:
+            # Pass 1: exact `*_repo` directory match
+            for cname in exact_names:
                 cdir = anc / cname
                 if (cdir / ".git").exists():
                     git_repo_path = str(cdir)
                     break
             if git_repo_path:
+                break
+            # Pass 2: general token-overlap match among sibling `*_repo` clones
+            best_score = 0
+            best_dir: Path | None = None
+            for cdir in anc.glob("*_repo"):
+                if not (cdir / ".git").exists():
+                    continue
+                stem_toks = [t for t in cdir.name[:-5].lower().split("_") if len(t) >= 3]
+                overlap = sum(
+                    1
+                    for st in stem_toks
+                    if any(rt.startswith(st) or st.startswith(rt) for rt in repo_tokens)
+                )
+                if overlap >= 2 and overlap > best_score:
+                    best_score = overlap
+                    best_dir = cdir
+            if best_dir is not None:
+                git_repo_path = str(best_dir)
                 break
 
     return RepoTarget(
@@ -402,10 +405,9 @@ class CompetitionOrchestrator:
         min_priority: float = 20.0,
         dry_run: bool = True,
         variant_hunt: bool = False,
-        run_hunters: bool = False,
         max_l1_submissions: int = 12,
     ) -> dict[str, Any]:
-        """Run end-to-end Preflight -> Map -> Repo Hunters + Audit/Falsify -> Precision-Ranked L1 -> Lazy L2/L3."""
+        """Run end-to-end Preflight -> Map -> Audit/Falsify -> Ranked L1 -> Lazy L2/L3."""
         t_start = time.perf_counter()
         # Ensure target is registered in cfg.repos so scheduler resolves subdir/git_repo_path/baseline_ref
         if not any(r.name == target.name and r.subdir == target.subdir for r in self.cfg.repos):
@@ -425,17 +427,6 @@ class CompetitionOrchestrator:
                 eff_max_l1 = max(max_l1_submissions, min(36, 4 * len(tracks_list)))
 
         mapped_nodes = self.cartographer.map_repository(target)
-
-        hunter_summary: dict[str, Any] | None = None
-        if run_hunters:
-            hunter_summary = await self.scheduler.run_repo_hunters(
-                target,
-                max_turns=12,
-                mode="onsite",
-                run_bisect=False,
-                check_upstream=False,
-                generate_remediation=False,
-            )
 
         # Fast onsite mode with LAZY L2 bisect: skip expensive git bisect until a finding's L1 hits a real Track!
         if max_nodes == 0:
@@ -650,7 +641,6 @@ class CompetitionOrchestrator:
             "dry_run": dry_run,
             "elapsed_seconds": round(time.perf_counter() - t_start, 2),
             "mapped_nodes": len(mapped_nodes),
-            "hunter_summary": hunter_summary,
             "audit_summary": audit_summary,
             "survived_total": len(raw_survived),
             "submitted_candidates": len(submissions),
@@ -666,7 +656,6 @@ class CompetitionOrchestrator:
         min_priority: float = 25.0,
         dry_run: bool = True,
         variant_hunt: bool = False,
-        run_hunters: bool = False,
         include_solved: bool = False,
         max_challenges: int | None = None,
     ) -> dict[str, Any]:
@@ -735,7 +724,6 @@ class CompetitionOrchestrator:
                     min_priority=min_priority,
                     dry_run=dry_run,
                     variant_hunt=variant_hunt,
-                    run_hunters=run_hunters,
                 )
                 results.append(res)
             except SubmissionGuardError as exc:
