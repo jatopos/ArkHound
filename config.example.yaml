@@ -1,5 +1,5 @@
-# ArkHound Configuration Template
-# Copy to config.yaml and set API keys via environment variables.
+# ArkHound v0.9.1 Configuration Template
+# Copy to config.yaml and store API keys in a local gitignored `.env` file or environment variables.
 
 workspace_root: "./runs/default"
 ohos_source_root: "./ohos_src/OpenHarmony-v7.0-Release"
@@ -7,7 +7,7 @@ sepolicy_root: "./ohos_src/OpenHarmony-v7.0-Release/base/security/selinux_adapte
 release_tag: "OpenHarmony-7.0-Release"
 upstream_ref: "origin/master"
 
-# Competition target repos (OpenHarmony CTF Finals 10 repos)
+# Target repositories (optional — `compete` & `compete-all` also auto-infer rel_path, subdir, git_repo_path & baseline_ref)
 repos:
   - name: "account_os_account"
     rel_path: "base/account/os_account"
@@ -40,43 +40,54 @@ repos:
     rel_path: "foundation/multimedia/image_framework"
     archetype: "MEDIA_PARSER"
 
-# VOI-Router 3-Tier LLM Config (Tier 0 is local deterministic static analysis)
+# VOI-Router 3-Tier LLM Config (Tier 0 is local deterministic OH-TrustSLAM static cartography)
+# Supports:
+#   - provider: "anthropic"     (Anthropic Messages API & compatible endpoints e.g. Claude / BigModel GLM; native parallel tools + rolling KV cache + thinking mode)
+#   - provider: "openai_compat" (OpenAI / DeepSeek / OpenRouter / vLLM; native parallel tools)
+#   - provider: "gemini"        (Google Generative Language API)
+# thinking: "auto" | "enabled" | "disabled" | "hybrid" (hybrid disables thinking on fast tool turns and enables it on final verdict turns)
 models:
   tier1:
-    provider: "openai_compat"          # openai_compat | anthropic | gemini
-    model: "deepseek-chat"
-    base_url: "https://api.deepseek.com/v1"
-    api_key_envs: ["DEEPSEEK_API_KEY"]
-    input_cost_per_1m: 0.27
-    cached_input_cost_per_1m: 0.07
-    output_cost_per_1m: 1.10
-    max_tokens: 4096
+    provider: "anthropic"
+    model: "GLM-5.3-Flash"
+    base_url: "https://open.bigmodel.cn/api/anthropic"
+    api_key_envs: ["GLM_API_KEY", "ANTHROPIC_API_KEY"]
+    input_cost_per_1m: 0.10
+    cached_input_cost_per_1m: 0.02
+    output_cost_per_1m: 0.40
+    max_tokens: 8192
     temperature: 0.1
+    timeout_s: 150.0
+    thinking: "disabled"
   tier2:
     provider: "anthropic"
-    model: "claude-sonnet-4-20250514"
-    base_url: "https://api.anthropic.com"
-    api_key_envs: ["ANTHROPIC_API_KEY"]
-    input_cost_per_1m: 3.00
-    cached_input_cost_per_1m: 0.30
-    output_cost_per_1m: 15.00
+    model: "GLM-5.3-Flash"
+    base_url: "https://open.bigmodel.cn/api/anthropic"
+    api_key_envs: ["GLM_API_KEY", "ANTHROPIC_API_KEY"]
+    input_cost_per_1m: 0.10
+    cached_input_cost_per_1m: 0.02
+    output_cost_per_1m: 0.40
     max_tokens: 8192
     temperature: 0.1
+    timeout_s: 150.0
+    thinking: "disabled"
   tier3:
     provider: "anthropic"
-    model: "claude-opus-4-20250514"
-    base_url: "https://api.anthropic.com"
-    api_key_envs: ["ANTHROPIC_API_KEY"]
-    input_cost_per_1m: 15.00
-    cached_input_cost_per_1m: 1.50
-    output_cost_per_1m: 75.00
+    model: "GLM-5.3-Flash"
+    base_url: "https://open.bigmodel.cn/api/anthropic"
+    api_key_envs: ["GLM_API_KEY", "ANTHROPIC_API_KEY"]
+    input_cost_per_1m: 0.10
+    cached_input_cost_per_1m: 0.02
+    output_cost_per_1m: 0.40
     max_tokens: 8192
     temperature: 0.0
+    timeout_s: 150.0
+    thinking: "disabled"
 
 budget:
-  max_total_usd: 100.0
-  max_concurrency: 6
-  max_worker_turns: 14
+  max_total_usd: 20.0
+  max_concurrency: 2
+  max_worker_turns: 10
   max_context_chars: 120000
   escalate_confidence_min: 0.45
   escalate_confidence_max: 0.85
@@ -84,10 +95,10 @@ budget:
 platform:
   base_url: "https://thuctf.tsinghua.edu.cn/harmonyctf/"
   cookie_jar: "~/.cache/harmony_ctf_platform/agent.cookies"
-  game_id: null                        # Set after inspecting `arkhound platform games`
+  game_id: null                        # Set after running `arkhound platform games`
   max_attempts_per_vuln: 10
   safe_attempt_cap: 8
-  auto_submit: false                   # Require explicit opt-in before submitting
+  auto_submit: false                   # Safe dry-run by default; pass `--live` for live submissions
 
 sanitizer:
   forbidden_terms:

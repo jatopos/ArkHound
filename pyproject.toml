@@ -4,17 +4,32 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arkhound"
-version = "0.1.0"
-description = "Cybernetic OpenHarmony Source Security Auditing, Trust-Boundary SLAM & Git Archaeology Agent Framework"
+version = "0.9.1"
+description = "Cybernetic OpenHarmony C/C++ Security Auditing Agent — Active SLAM Coverage, Minimal-Intrusion Harness, Cold-Start Falsifier & O(log k) Git Semantic Archaeology"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 authors = [{ name = "jatopos" }]
+keywords = [
+    "openharmony",
+    "security-audit",
+    "ai-agent",
+    "static-analysis",
+    "cybernetics",
+    "active-slam",
+    "git-bisect",
+    "c-cpp",
+    "llm-agent",
+]
 dependencies = [
     "cryptography>=42.0.0",
     "httpx>=0.27.0",
     "pyyaml>=6.0.1",
 ]
+
+[project.urls]
+Repository = "https://github.com/jatopos/ArkHound"
+Issues = "https://github.com/jatopos/ArkHound/issues"
 
 [project.optional-dependencies]
 ast = [
