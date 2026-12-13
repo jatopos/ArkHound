@@ -1,4 +1,72 @@
-export type ViewTab = 'deck' | 'frontier' | 'findings' | 'replay' | 'telemetry';
+export type ViewTab = 'deck' | 'frontier' | 'findings' | 'replay' | 'telemetry' | 'settings';
+
+export interface TierSetting {
+  provider: 'anthropic' | 'openai_compat' | 'gemini';
+  model: string;
+  base_url: string;
+  api_key_envs: string[];
+  api_key_configured?: boolean;
+  configured_env_names?: string[];
+  input_cost_per_1m: number;
+  cached_input_cost_per_1m: number;
+  output_cost_per_1m: number;
+  max_tokens: number;
+  temperature: number;
+  timeout_s: number;
+  thinking: 'auto' | 'enabled' | 'disabled' | 'hybrid';
+}
+
+export interface RepoConfigItem {
+  name: string;
+  rel_path: string;
+  archetype: string;
+}
+
+export interface SettingsData {
+  config_file: string;
+  workspace_root: string;
+  ohos_source_root: string;
+  ohos_source_exists: boolean;
+  sepolicy_root: string;
+  sepolicy_exists: boolean;
+  release_tag: string;
+  upstream_ref: string;
+  models: {
+    tier1: TierSetting;
+    tier2: TierSetting;
+    tier3: TierSetting;
+  };
+  budget: {
+    max_total_usd: number;
+    max_concurrency: number;
+    max_worker_turns: number;
+    max_context_chars: number;
+    escalate_confidence_min: number;
+    escalate_confidence_max: number;
+  };
+  platform: {
+    base_url: string;
+    cookie_jar: string;
+    cookie_jar_exists: boolean;
+    game_id: number | null;
+    max_attempts_per_vuln: number;
+    safe_attempt_cap: number;
+    auto_submit: boolean;
+  };
+  sanitizer: {
+    forbidden_terms: string[];
+    strip_absolute_paths: boolean;
+    strip_emails_and_phones: boolean;
+  };
+  repos: RepoConfigItem[];
+}
+
+export interface PlatformStatus {
+  logged_in: boolean;
+  base_url?: string;
+  profile?: { userName?: string; id?: string | number };
+  error?: string;
+}
 
 export interface HealthInfo {
   status: string;

@@ -184,6 +184,18 @@ class TestObservatoryWebAPI(unittest.TestCase):
         cmp = self.client.get("/api/compare", params={"ws_a": "run_a", "ws_b": "run_b"}).json()
         self.assertAlmostEqual(cmp["deltas"]["cost_usd"]["pct"], -50.0, places=1)
 
+        # Settings read (must never leak raw secrets) & Markdown report export
+        st = self.client.get("/api/settings")
+        self.assertEqual(st.status_code, 200)
+        st_data = st.json()
+        self.assertIn("tier2", st_data["models"])
+        self.assertNotIn("api_key", st_data["models"]["tier2"])
+
+        md = self.client.get("/api/findings/FND-TEST01/markdown", params={"ws": "run_a"})
+        self.assertEqual(md.status_code, 200)
+        self.assertIn("Unlocked stream counter mutation", md.text)
+        self.assertIn("services/svc.cpp:32", md.text)
+
 
 if __name__ == "__main__":
     unittest.main()

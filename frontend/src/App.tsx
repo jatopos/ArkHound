@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { api } from './api';
+import { useI18n } from './i18n';
 import type {
   FindingItem,
   GraphData,
@@ -14,41 +15,28 @@ import { FindingsWorkbench } from './components/FindingsWorkbench';
 import { FrontierView } from './components/FrontierView';
 import { JobDrawer } from './components/JobDrawer';
 import { NodeInspectorDrawer } from './components/NodeInspectorDrawer';
+import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { TelemetryCompare } from './components/TelemetryCompare';
 import { TraceReplay } from './components/TraceReplay';
 
-const TAB_TITLES: Record<ViewTab, { title: string; subtitle: string }> = {
-  deck: {
-    title: 'COMMAND DECK',
-    subtitle: 'Active SLAM Trust-Boundary Constellation & Live Cybernetic Instrumentation',
-  },
-  frontier: {
-    title: 'SLAM FRONTIER (∀)',
-    subtitle: 'Universal Attack-Surface Coverage Ledger & Per-File Diversity Distribution',
-  },
-  findings: {
-    title: 'FINDINGS & FALSIFIER ARENA (∃)',
-    subtitle: 'Onsite v0.9.1 Precision Ranker · Cold-Start Disproof · Live Baseline C/C++ Source',
-  },
-  replay: {
-    title: 'TRACE REPLAY OBSERVATORY',
-    subtitle: 'Turn-by-Turn Worker Scrubber · Native Parallel Tool Calls · Live [METER] Telemetry',
-  },
-  telemetry: {
-    title: 'TELEMETRY & A/B ABLATION DIFF',
-    subtitle: 'VOI-Router Token Economics · Cross-Run Delta Scorecard · Capability Chains',
-  },
-};
-
 export function App() {
+  const { lang, setLang, t } = useI18n();
   const [activeTab, setActiveTab] = useState<ViewTab>(() => {
     const p = new URLSearchParams(window.location.search).get('tab');
-    if (p === 'deck' || p === 'frontier' || p === 'findings' || p === 'replay' || p === 'telemetry') {
+    if (
+      p === 'deck' ||
+      p === 'frontier' ||
+      p === 'findings' ||
+      p === 'replay' ||
+      p === 'telemetry' ||
+      p === 'settings'
+    ) {
       return p;
     }
     return 'deck';
   });
+
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [activeWs, setActiveWs] = useState<string>('');
@@ -58,7 +46,6 @@ export function App() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [loading, setLoading] = useState(false);
 
-  // Cross-view deep links & drawers
   const [inspectedNodeId, setInspectedNodeId] = useState<string | null>(null);
   const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
@@ -103,22 +90,16 @@ export function App() {
   }, [activeWs, refreshTick]);
 
   const activeRepos = overview?.coverage.map((c) => c.repo) || health?.configured_repos || [];
-  const meta = TAB_TITLES[activeTab];
 
-  const handleSelectFinding = (fid: string) => {
-    setFocusedFindingId(fid);
-    setActiveTab('findings');
+  const tabMeta: Record<ViewTab, { title: string; subtitle: string }> = {
+    deck: { title: t('ovTitle'), subtitle: t('ovDesc') },
+    frontier: { title: t('surfTitle'), subtitle: t('surfDesc') },
+    findings: { title: t('findTitle'), subtitle: t('findDesc') },
+    replay: { title: t('traceTitle'), subtitle: t('traceDesc') },
+    telemetry: { title: t('benchTitle'), subtitle: t('benchDesc') },
+    settings: { title: t('setTitle'), subtitle: t('setDesc') },
   };
-
-  const handleOpenTrace = (sid: string) => {
-    setFocusedSessionId(sid);
-    setActiveTab('replay');
-  };
-
-  const handleLaunchBisect = (f: FindingItem) => {
-    setPrefillBisect(f);
-    setRunnerOpen(true);
-  };
+  const meta = tabMeta[activeTab];
 
   const handleSelectTab = (tab: ViewTab) => {
     setActiveTab(tab);
@@ -127,8 +108,28 @@ export function App() {
     window.history.replaceState({}, '', url.toString());
   };
 
+  const handleSelectFinding = (fid: string) => {
+    setFocusedFindingId(fid);
+    handleSelectTab('findings');
+  };
+
+  const handleOpenTrace = (sid: string) => {
+    setFocusedSessionId(sid);
+    handleSelectTab('replay');
+  };
+
+  const handleLaunchBisect = (f: FindingItem) => {
+    setPrefillBisect(f);
+    setRunnerOpen(true);
+  };
+
+  const releaseLabel = (() => {
+    const tag = health?.release_tag || 'OpenHarmony-7.0-Release';
+    return /^[0-9a-f]{32,40}$/i.test(tag) ? `ref:${tag.slice(0, 12)}` : tag;
+  })();
+
   return (
-    <div className="bg-telemetry-grid flex min-h-screen text-slate-100">
+    <div className="flex min-h-screen bg-[#f4f2ec] text-[#18181b]">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
@@ -146,51 +147,74 @@ export function App() {
       />
 
       <div className="flex flex-1 flex-col min-w-0">
-        {/* Top Precision Telemetry Strip */}
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-800/90 bg-[#050810]/90 px-6 py-3 backdrop-blur-xl">
+        {/* Clean Archival Header Bar */}
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-[#e2ddd3] bg-[#f4f2ec]/92 px-6 py-3.5 backdrop-blur-sm">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
-              <h1 className="font-mono text-sm font-bold tracking-[0.12em] text-slate-100 uppercase">
+              <h1 className="font-editorial text-xl font-bold tracking-tight text-[#18181b]">
                 {meta.title}
               </h1>
-              {activeWs && (
-                <span className="hidden md:inline rounded border border-slate-700/80 bg-slate-900/90 px-2 py-0.5 font-mono text-[10.5px] text-teal-300">
-                  ws://{activeWs}
+              {activeWs && activeTab !== 'settings' && (
+                <span className="hidden md:inline rounded border border-[#dcd7cb] bg-white px-2 py-0.5 font-mono text-[10.5px] text-[#57534e]">
+                  {activeWs}
                 </span>
               )}
             </div>
-            <p className="truncate text-xs text-slate-400">{meta.subtitle}</p>
+            <p className="truncate text-xs text-[#78716c]">{meta.subtitle}</p>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex shrink-0 items-center gap-2">
+            {/* Release Tag Pill */}
             <span
               title={health?.release_tag || 'OpenHarmony-7.0-Release'}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-[#0a101d] px-2.5 py-1 font-mono text-[10.5px] text-slate-300"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-md border border-[#dcd7cb] bg-white px-2.5 py-1 font-mono text-[10.5px] text-[#57534e]"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-teal-400" />
-              {(() => {
-                const tag = health?.release_tag || 'OpenHarmony-7.0-Release';
-                return /^[0-9a-f]{32,40}$/i.test(tag) ? `ref:${tag.slice(0, 12)}` : tag;
-              })()}
+              <span className="h-1.5 w-1.5 rounded-full bg-[#157a54]" />
+              {releaseLabel}
             </span>
+
+            {/* Bilingual ZH / EN Switch */}
+            <div className="inline-flex rounded-md border border-[#d6d0c4] bg-[#ece8df] p-0.5 font-mono text-[11px]">
+              <button
+                onClick={() => setLang('zh')}
+                className={`rounded px-2 py-0.5 transition ${
+                  lang === 'zh'
+                    ? 'bg-white font-semibold text-[#18181b] shadow-2xs'
+                    : 'text-[#78716c] hover:text-[#18181b]'
+                }`}
+              >
+                中文
+              </button>
+              <button
+                onClick={() => setLang('en')}
+                className={`rounded px-2 py-0.5 transition ${
+                  lang === 'en'
+                    ? 'bg-white font-semibold text-[#18181b] shadow-2xs'
+                    : 'text-[#78716c] hover:text-[#18181b]'
+                }`}
+              >
+                EN
+              </button>
+            </div>
+
+            {/* Refresh Button */}
             <button
-              onClick={() => setRefreshTick((t) => t + 1)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0a101d] px-3 py-1.5 font-mono text-[10.5px] text-slate-200 hover:border-teal-400/50 hover:text-teal-200 transition"
+              onClick={() => setRefreshTick((k) => k + 1)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181b] hover:border-[#18181b] transition"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-teal-400' : ''}`} />
-              SYNC
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-[#b83b24]' : 'text-[#57534e]'}`} />
+              <span>{t('syncBtn')}</span>
             </button>
           </div>
         </header>
 
         {/* Main Workspace Canvas */}
         <main className={`flex-1 p-5 lg:p-6 ${runnerOpen ? 'pb-80' : ''}`}>
-          {!activeWs ? (
-            <div className="instrument-panel flex h-80 flex-col items-center justify-center gap-2 font-mono text-xs text-slate-400">
+          {activeTab === 'settings' ? (
+            <SettingsView onSettingsSaved={() => setRefreshTick((k) => k + 1)} />
+          ) : !activeWs ? (
+            <div className="studio-card flex h-72 flex-col items-center justify-center gap-2 text-xs text-[#78716c]">
               <div>No ArkHound workspace detected under runs/.</div>
-              <div className="text-slate-500">
-                Open the Execution Console in the bottom-left to run OH-TrustSLAM Map.
-              </div>
             </div>
           ) : activeTab === 'deck' ? (
             <CommandDeck
@@ -199,7 +223,7 @@ export function App() {
               topFindings={topFindings}
               onSelectNode={setInspectedNodeId}
               onSelectFinding={handleSelectFinding}
-              onJumpTab={setActiveTab}
+              onJumpTab={handleSelectTab}
             />
           ) : activeTab === 'frontier' ? (
             <FrontierView ws={activeWs} repos={activeRepos} onSelectNode={setInspectedNodeId} />
@@ -218,7 +242,6 @@ export function App() {
         </main>
       </div>
 
-      {/* Tactical Node Slide-Over Inspector */}
       <NodeInspectorDrawer
         ws={activeWs}
         nodeId={inspectedNodeId}
@@ -227,7 +250,6 @@ export function App() {
         onOpenTrace={handleOpenTrace}
       />
 
-      {/* Live SSE Execution Console */}
       <JobDrawer
         open={runnerOpen}
         onClose={() => setRunnerOpen(false)}

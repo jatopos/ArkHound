@@ -24,11 +24,12 @@ from typing import Any, AsyncIterator
 import yaml
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from arkhound import __version__
+from arkhound.adapters.platform_client import CompetitionPlatformClient
 from arkhound.config import AppConfig, load_config
 from arkhound.controller.competition_mode import (
     HIGH_SIGNAL_NDAY_CWES,
@@ -83,6 +84,43 @@ class JobRunRequest(BaseModel):
     game_id: int | None = None
     challenge_id: int | None = None
     live: bool = False
+
+
+class TierSettingsPayload(BaseModel):
+    provider: str = Field(..., pattern="^(anthropic|openai_compat|gemini)$")
+    model: str = Field(..., min_length=1, max_length=120)
+    base_url: str = Field(..., min_length=1, max_length=300)
+    api_key_envs: list[str] = Field(default_factory=list)
+    input_cost_per_1m: float = Field(default=0.10, ge=0.0, le=500.0)
+    cached_input_cost_per_1m: float = Field(default=0.02, ge=0.0, le=500.0)
+    output_cost_per_1m: float = Field(default=0.40, ge=0.0, le=500.0)
+    max_tokens: int = Field(default=8192, ge=256, le=65536)
+    temperature: float = Field(default=0.1, ge=0.0, le=2.0)
+    timeout_s: float = Field(default=150.0, ge=10.0, le=600.0)
+    thinking: str = Field(default="disabled", pattern="^(auto|enabled|disabled|hybrid)$")
+
+
+class RepoPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    rel_path: str = Field(..., min_length=1, max_length=260)
+    archetype: str = Field(default="SA_IPC")
+
+
+class SettingsUpdateRequest(BaseModel):
+    workspace_root: str
+    ohos_source_root: str
+    sepolicy_root: str
+    release_tag: str
+    upstream_ref: str
+    models: dict[str, TierSettingsPayload]
+    budget: dict[str, Any]
+    platform: dict[str, Any]
+    sanitizer: dict[str, Any]
+    repos: list[RepoPayload] = Field(default_factory=list)
+    env_updates: dict[str, str] = Field(default_factory=dict)
+
+
+SAFE_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 
 
 class ObservatoryRuntime:
@@ -1396,6 +1434,249 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
                     job.subscribers.remove(q)
 
         return StreamingResponse(_events(), media_type="text/event-stream")
+
+    # ------------------------------------------------------------------
+    # Settings, Environment Secrets (.env), Platform Status & Report Export
+    # ------------------------------------------------------------------
+    def _serialize_settings() -> dict[str, Any]:
+        cfg = runtime.cfg or load_config(runtime.config_path)
+        def _tier_dict(tc: Any) -> dict[str, Any]:
+            configured_envs = [k for k in tc.api_key_envs if bool(os.environ.get(k, "").strip())]
+            return {
+                "provider": tc.provider,
+                "model": tc.model,
+                "base_url": tc.base_url,
+                "api_key_envs": list(tc.api_key_envs),
+                "api_key_configured": len(configured_envs) > 0,
+                "configured_env_names": configured_envs,
+                "input_cost_per_1m": tc.input_cost_per_1m,
+                "cached_input_cost_per_1m": tc.cached_input_cost_per_1m,
+                "output_cost_per_1m": tc.output_cost_per_1m,
+                "max_tokens": tc.max_tokens,
+                "temperature": tc.temperature,
+                "timeout_s": tc.timeout_s,
+                "thinking": tc.thinking,
+            }
+
+        cookie_path = Path(str(cfg.platform.cookie_jar)).expanduser()
+        return {
+            "config_file": str(runtime.config_path.name) if runtime.config_path else "config.yaml",
+            "workspace_root": str(cfg.workspace_root),
+            "ohos_source_root": str(cfg.ohos_source_root),
+            "ohos_source_exists": cfg.ohos_source_root.exists(),
+            "sepolicy_root": str(cfg.sepolicy_root),
+            "sepolicy_exists": cfg.sepolicy_root.exists(),
+            "release_tag": cfg.release_tag,
+            "upstream_ref": cfg.upstream_ref,
+            "models": {
+                "tier1": _tier_dict(cfg.tier1),
+                "tier2": _tier_dict(cfg.tier2),
+                "tier3": _tier_dict(cfg.tier3),
+            },
+            "budget": {
+                "max_total_usd": cfg.budget.max_total_usd,
+                "max_concurrency": cfg.budget.max_concurrency,
+                "max_worker_turns": cfg.budget.max_worker_turns,
+                "max_context_chars": cfg.budget.max_context_chars,
+                "escalate_confidence_min": cfg.budget.escalate_confidence_min,
+                "escalate_confidence_max": cfg.budget.escalate_confidence_max,
+            },
+            "platform": {
+                "base_url": cfg.platform.base_url,
+                "cookie_jar": str(cfg.platform.cookie_jar),
+                "cookie_jar_exists": cookie_path.is_file(),
+                "game_id": cfg.platform.game_id,
+                "max_attempts_per_vuln": cfg.platform.max_attempts_per_vuln,
+                "safe_attempt_cap": cfg.platform.safe_attempt_cap,
+                "auto_submit": cfg.platform.auto_submit,
+            },
+            "sanitizer": {
+                "forbidden_terms": list(cfg.sanitizer.forbidden_terms),
+                "strip_absolute_paths": cfg.sanitizer.strip_absolute_paths,
+                "strip_emails_and_phones": cfg.sanitizer.strip_emails_and_phones,
+            },
+            "repos": [
+                {"name": r.name, "rel_path": r.rel_path, "archetype": r.archetype}
+                for r in cfg.repos
+            ],
+        }
+
+    @app.get("/api/settings")
+    def api_get_settings() -> dict[str, Any]:
+        return _serialize_settings()
+
+    @app.put("/api/settings")
+    def api_put_settings(req: SettingsUpdateRequest) -> dict[str, Any]:
+        target_cfg = runtime.config_path
+        if not target_cfg or target_cfg.name == "config.example.yaml":
+            target_cfg = runtime.project_root / "config.yaml"
+
+        # Load existing YAML so any extra custom fields (e.g. repo subdir / git_repo_path) are preserved
+        existing: dict[str, Any] = {}
+        if target_cfg.is_file():
+            try:
+                existing = yaml.safe_load(target_cfg.read_text(encoding="utf-8")) or {}
+            except Exception:
+                existing = {}
+
+        existing["workspace_root"] = req.workspace_root
+        existing["ohos_source_root"] = req.ohos_source_root
+        existing["sepolicy_root"] = req.sepolicy_root
+        existing["release_tag"] = req.release_tag
+        existing["upstream_ref"] = req.upstream_ref
+        existing["models"] = {
+            k: v.model_dump() for k, v in req.models.items() if k in {"tier1", "tier2", "tier3"}
+        }
+        existing["budget"] = {
+            "max_total_usd": float(req.budget.get("max_total_usd", 20.0)),
+            "max_concurrency": int(req.budget.get("max_concurrency", 2)),
+            "max_worker_turns": int(req.budget.get("max_worker_turns", 10)),
+            "max_context_chars": int(req.budget.get("max_context_chars", 120000)),
+            "escalate_confidence_min": float(req.budget.get("escalate_confidence_min", 0.45)),
+            "escalate_confidence_max": float(req.budget.get("escalate_confidence_max", 0.85)),
+        }
+        existing["platform"] = {
+            "base_url": str(req.platform.get("base_url", "")),
+            "cookie_jar": str(req.platform.get("cookie_jar", "~/.cache/harmony_ctf_platform/agent.cookies")),
+            "game_id": req.platform.get("game_id"),
+            "max_attempts_per_vuln": int(req.platform.get("max_attempts_per_vuln", 10)),
+            "safe_attempt_cap": int(req.platform.get("safe_attempt_cap", 8)),
+            "auto_submit": bool(req.platform.get("auto_submit", False)),
+        }
+        existing["sanitizer"] = {
+            "forbidden_terms": [str(x).strip() for x in (req.sanitizer.get("forbidden_terms") or []) if str(x).strip()],
+            "strip_absolute_paths": bool(req.sanitizer.get("strip_absolute_paths", True)),
+            "strip_emails_and_phones": bool(req.sanitizer.get("strip_emails_and_phones", True)),
+        }
+        if req.repos:
+            existing_repos_by_name = {
+                str(r.get("name")): dict(r)
+                for r in (existing.get("repos") or [])
+                if isinstance(r, dict) and r.get("name")
+            }
+            merged_repos: list[dict[str, Any]] = []
+            for rp in req.repos:
+                base_entry = existing_repos_by_name.get(rp.name, {})
+                base_entry.update({"name": rp.name, "rel_path": rp.rel_path, "archetype": rp.archetype})
+                merged_repos.append(base_entry)
+            existing["repos"] = merged_repos
+
+        tmp_cfg = target_cfg.with_suffix(".yaml.tmp")
+        tmp_cfg.write_text(
+            yaml.safe_dump(existing, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        tmp_cfg.replace(target_cfg)
+
+        # Persist any updated API keys strictly into local gitignored `.env`
+        if req.env_updates:
+            env_path = runtime.project_root / ".env"
+            lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
+            updated_keys: set[str] = set()
+            clean_updates: dict[str, str] = {}
+            for k, v in req.env_updates.items():
+                key = k.strip()
+                val = v.strip()
+                if not val or not SAFE_ENV_KEY_RE.match(key):
+                    continue
+                if "\n" in val or "\r" in val:
+                    continue
+                clean_updates[key] = val
+                os.environ[key] = val
+
+            new_lines: list[str] = []
+            for ln in lines:
+                stripped = ln.strip()
+                if stripped and not stripped.startswith("#") and "=" in stripped:
+                    ek = stripped.split("=", 1)[0].strip()
+                    if ek in clean_updates:
+                        new_lines.append(f'{ek}="{clean_updates[ek]}"')
+                        updated_keys.add(ek)
+                        continue
+                new_lines.append(ln)
+            for k, v in clean_updates.items():
+                if k not in updated_keys:
+                    new_lines.append(f'{k}="{v}"')
+            env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+        runtime.config_path = target_cfg
+        runtime.cfg = runtime._try_load_config(target_cfg)
+        return {"saved": True, "settings": _serialize_settings()}
+
+    @app.get("/api/platform/status")
+    async def api_platform_status() -> dict[str, Any]:
+        cfg = runtime.cfg
+        if not cfg:
+            return {"logged_in": False, "error": "No configuration loaded."}
+        cookie_path = Path(str(cfg.platform.cookie_jar)).expanduser()
+        if not cookie_path.is_file():
+            return {"logged_in": False, "base_url": cfg.platform.base_url, "error": "Cookie file not found."}
+        db = StateDB(cfg.db_path)
+        client = CompetitionPlatformClient(cfg, db)
+        try:
+            profile = await client.whoami()
+            return {
+                "logged_in": True,
+                "base_url": cfg.platform.base_url,
+                "profile": {
+                    "userName": profile.get("userName") or profile.get("username") or profile.get("name"),
+                    "id": profile.get("id") or profile.get("userId"),
+                },
+            }
+        except Exception as exc:
+            return {"logged_in": False, "base_url": cfg.platform.base_url, "error": str(exc)[:180]}
+        finally:
+            await client.aclose()
+            db.close()
+
+    @app.get("/api/findings/{finding_id}/markdown")
+    def api_finding_markdown(finding_id: str, ws: str | None = Query(default=None)) -> PlainTextResponse:
+        info = runtime.get_workspace(ws)
+        conn = runtime._connect_ro(info.db_path)
+        try:
+            row = conn.execute("SELECT * FROM findings WHERE finding_id = ?", (finding_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Finding not found.")
+            f = dict(row)
+        finally:
+            conn.close()
+
+        md = "\n".join(
+            [
+                f"# {f['title']}",
+                "",
+                f"- **Finding ID**: `{f['finding_id']}`",
+                f"- **Repository**: `{f['repo']}`",
+                f"- **Location (L1)**: `{f['file_path']}:{f['trigger_line']}`",
+                f"- **Intro Commit (L2)**: `{f.get('intro_commit') or 'N/A'}`",
+                f"- **CWE (L3)**: `{f.get('cwe_id') or 'N/A'}`",
+                f"- **Severity / Confidence**: `{f['severity_est']}` / `{float(f['confidence']):.2f}`",
+                f"- **Falsifier Verdict**: `{f['falsify_verdict']}`",
+                f"- **Upstream Status**: `{f['upstream_status']}`",
+                "",
+                "## Root Cause",
+                "",
+                str(f["root_cause"] or ""),
+                "",
+                "## Root Predicate",
+                "",
+                str(f.get("root_predicate") or "N/A"),
+                "",
+                "## Cold-Start Falsifier Review",
+                "",
+                str(f.get("falsify_reason") or "Pending"),
+                "",
+                "## Remediation",
+                "",
+                str(f.get("remediation") or "N/A"),
+                "",
+            ]
+        )
+        return PlainTextResponse(
+            content=md,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{finding_id}.md"'},
+        )
 
     # Serve built React SPA if present
     if (FRONTEND_DIST / "index.html").is_file():

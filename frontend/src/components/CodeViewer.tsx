@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, FileCode2 } from 'lucide-react';
+import { useI18n } from '../i18n';
 import type { SourceSnippet } from '../types';
 
 const CPP_KEYWORDS = new Set([
@@ -24,25 +25,25 @@ function highlightCppLine(line: string): React.ReactNode[] {
     if (!tok) return;
     if (tok.startsWith('"') || tok.startsWith("'")) {
       out.push(
-        <span key={idx} className="text-emerald-300/90">
+        <span key={idx} className="text-[#93d3a6]">
           {tok}
         </span>
       );
     } else if (CPP_KEYWORDS.has(tok)) {
       out.push(
-        <span key={idx} className="text-sky-300 font-medium">
+        <span key={idx} className="text-[#8cb4f5] font-medium">
           {tok}
         </span>
       );
     } else if (/^(0x[0-9a-fA-F]+|\d+)$/.test(tok)) {
       out.push(
-        <span key={idx} className="text-amber-300/90">
+        <span key={idx} className="text-[#e8b878]">
           {tok}
         </span>
       );
     } else if (/^#[a-zA-Z]+/.test(tok.trim())) {
       out.push(
-        <span key={idx} className="text-violet-300">
+        <span key={idx} className="text-[#d4a5e8]">
           {tok}
         </span>
       );
@@ -53,7 +54,7 @@ function highlightCppLine(line: string): React.ReactNode[] {
 
   if (commentPart) {
     out.push(
-      <span key="cmt" className="text-slate-500 italic">
+      <span key="cmt" className="text-[#7c776f] italic">
         {commentPart}
       </span>
     );
@@ -68,13 +69,13 @@ export function CodeViewer({
   snippet: SourceSnippet | null;
   verdict?: string;
 }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   if (!snippet) {
     return (
-      <div className="rounded-lg border border-slate-800/80 bg-[#060a13] p-4 font-mono text-xs text-slate-500">
-        Baseline source file not mounted locally (configure <code className="text-slate-300">ohos_source_root</code> in{' '}
-        <code className="text-slate-300">config.yaml</code> to inspect live C/C++ lines).
+      <div className="rounded-lg border border-[#e2ddd3] bg-[#faf9f5] p-4 font-mono text-xs text-[#78716c]">
+        {t('sourceNotMounted')}
       </div>
     );
   }
@@ -89,47 +90,47 @@ export function CodeViewer({
   };
 
   return (
-    <div className="overflow-hidden rounded-lg border border-slate-800/90 bg-[#050810]">
-      <div className="flex items-center justify-between border-b border-slate-800/80 bg-[#090f1d] px-3 py-2">
+    <div className="overflow-hidden rounded-lg border border-[#2e2c28] bg-[#1b1a18] shadow-xs">
+      <div className="flex items-center justify-between border-b border-[#2e2c28] bg-[#24221f] px-3.5 py-2">
         <div className="flex items-center gap-2 min-w-0">
-          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-teal-400" />
-          <span className="truncate font-mono text-[11.5px] text-slate-200">{snippet.rel_path}</span>
-          <span className="rounded bg-teal-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-teal-300">
+          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#d6cec0]" />
+          <span className="truncate font-mono text-[11.5px] text-[#f2eee7]">{snippet.rel_path}</span>
+          <span className="rounded bg-[#b83b24]/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
             L{snippet.trigger_line}
           </span>
         </div>
         <button
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded border border-slate-700/70 bg-slate-900/80 px-2 py-1 font-mono text-[10px] text-slate-300 hover:border-teal-400/50 hover:text-teal-200 transition"
+          className="inline-flex items-center gap-1 rounded border border-[#3e3b35] bg-[#1b1a18] px-2.5 py-1 font-mono text-[10px] text-[#e2dcd0] hover:border-[#6e685d] transition"
         >
-          {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-          {copied ? 'COPIED' : 'COPY L1'}
+          {copied ? <Check className="h-3 w-3 text-[#6ee7b7]" /> : <Copy className="h-3 w-3" />}
+          {copied ? t('copied') : t('copyL1')}
         </button>
       </div>
-      <div className="max-h-[360px] overflow-auto py-1.5 font-mono text-[11.5px] leading-[1.6]">
+      <div className="max-h-[360px] overflow-auto py-2 font-mono text-[11.5px] leading-[1.65]">
         {snippet.lines.map((row) => (
           <div
             key={row.num}
-            className={`flex px-2 ${
+            className={`flex px-2.5 ${
               row.is_trigger
                 ? isKilled
-                  ? 'bg-rose-500/16 border-l-2 border-rose-400'
-                  : 'bg-emerald-500/16 border-l-2 border-emerald-400 shadow-[inset_0_0_24px_rgba(52,211,153,0.08)]'
-                : 'border-l-2 border-transparent hover:bg-slate-800/35'
+                  ? 'bg-[#b83b24]/25 border-l-2 border-[#e0634c]'
+                  : 'bg-[#157a54]/28 border-l-2 border-[#4ade80]'
+                : 'border-l-2 border-transparent hover:bg-white/[0.03]'
             }`}
           >
             <span
               className={`w-12 shrink-0 select-none pr-3 text-right ${
                 row.is_trigger
                   ? isKilled
-                    ? 'font-bold text-rose-300'
-                    : 'font-bold text-emerald-300'
-                  : 'text-slate-600'
+                    ? 'font-bold text-[#fca5a5]'
+                    : 'font-bold text-[#86efac]'
+                  : 'text-[#6c675e]'
               }`}
             >
               {row.num}
             </span>
-            <pre className="whitespace-pre text-slate-200/95">{highlightCppLine(row.text)}</pre>
+            <pre className="whitespace-pre text-[#ece8df]">{highlightCppLine(row.text)}</pre>
           </div>
         ))}
       </div>

@@ -8,6 +8,8 @@ import type {
   NodeDetail,
   NodesResponse,
   OverviewData,
+  PlatformStatus,
+  SettingsData,
   TelemetryPoint,
   TraceDetail,
   TraceSummary,
@@ -82,6 +84,21 @@ export const api = {
     }
     return resp.json() as Promise<{ job_id: string; status: string }>;
   },
+  getSettings: () => fetchJson<SettingsData>('/api/settings'),
+  saveSettings: async (payload: Record<string, unknown>) => {
+    const resp = await fetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      throw new Error(await resp.text());
+    }
+    return resp.json() as Promise<{ saved: boolean; settings: SettingsData }>;
+  },
+  platformStatus: () => fetchJson<PlatformStatus>('/api/platform/status'),
+  findingMarkdownUrl: (ws: string, findingId: string) =>
+    `/api/findings/${encodeURIComponent(findingId)}/markdown?ws=${encodeURIComponent(ws)}`,
 };
 
 export function fmtUsd(v: number | undefined | null): string {

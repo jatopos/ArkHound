@@ -3,28 +3,24 @@ import React from 'react';
 export function VerdictBadge({ verdict }: { verdict: string }) {
   const v = (verdict || 'PENDING').toUpperCase();
   const styles: Record<string, string> = {
-    SURVIVED: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35 shadow-[0_0_12px_rgba(52,211,153,0.16)]',
-    KILLED_FP: 'bg-rose-500/15 text-rose-300 border-rose-400/35',
-    NEEDS_CONTEXT: 'bg-amber-500/15 text-amber-300 border-amber-400/35',
-    PENDING: 'bg-slate-500/15 text-slate-300 border-slate-500/35',
+    SURVIVED: 'bg-[#e8f5ee] text-[#156a49] border-[#b7dfc8]',
+    KILLED_FP: 'bg-[#fbece8] text-[#a6341f] border-[#ecc3b8]',
+    NEEDS_CONTEXT: 'bg-[#fdf4e3] text-[#945611] border-[#ecd5a7]',
+    PENDING: 'bg-[#f1efe9] text-[#57534e] border-[#dcd7cb]',
+  };
+  const dot: Record<string, string> = {
+    SURVIVED: 'bg-[#157a54]',
+    KILLED_FP: 'bg-[#b83b24]',
+    NEEDS_CONTEXT: 'bg-[#b45309]',
+    PENDING: 'bg-[#8c857b]',
   };
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[10.5px] font-semibold tracking-wider uppercase ${
+      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[10.5px] font-semibold tracking-wide uppercase ${
         styles[v] || styles.PENDING
       }`}
     >
-      <span
-        className={`h-1.5 w-1.5 rounded-full ${
-          v === 'SURVIVED'
-            ? 'bg-emerald-400'
-            : v === 'KILLED_FP'
-            ? 'bg-rose-400'
-            : v === 'NEEDS_CONTEXT'
-            ? 'bg-amber-400'
-            : 'bg-slate-400'
-        }`}
-      />
+      <span className={`h-1.5 w-1.5 rounded-full ${dot[v] || dot.PENDING}`} />
       {v}
     </span>
   );
@@ -33,14 +29,14 @@ export function VerdictBadge({ verdict }: { verdict: string }) {
 export function SeverityBadge({ severity }: { severity: string }) {
   const s = (severity || 'MEDIUM').toUpperCase();
   const styles: Record<string, string> = {
-    CRITICAL: 'bg-rose-500/20 text-rose-200 border-rose-500/50',
-    HIGH: 'bg-amber-500/20 text-amber-200 border-amber-500/45',
-    MEDIUM: 'bg-sky-500/15 text-sky-200 border-sky-400/35',
-    LOW: 'bg-slate-600/20 text-slate-300 border-slate-500/35',
+    CRITICAL: 'bg-[#b83b24] text-white border-[#992d19]',
+    HIGH: 'bg-[#fbece8] text-[#9f2e1a] border-[#e6b8ab]',
+    MEDIUM: 'bg-[#eef2fb] text-[#1e40af] border-[#c7d4f2]',
+    LOW: 'bg-[#f1efe9] text-[#57534e] border-[#d9d3c6]',
   };
   return (
     <span
-      className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wider uppercase ${
+      className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wider uppercase ${
         styles[s] || styles.MEDIUM
       }`}
     >
@@ -52,16 +48,16 @@ export function SeverityBadge({ severity }: { severity: string }) {
 export function NodeStatusBadge({ status }: { status: string }) {
   const s = (status || 'UNVISITED').toUpperCase();
   const styles: Record<string, string> = {
-    CONFIRMED: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35',
-    CANDIDATE: 'bg-amber-500/15 text-amber-300 border-amber-400/35',
-    FALSIFIED: 'bg-rose-500/15 text-rose-300 border-rose-400/30',
-    AUDITED_CLEAN: 'bg-teal-500/10 text-teal-300/80 border-teal-500/25',
-    TRIAGED: 'bg-sky-500/10 text-sky-300 border-sky-400/25',
-    UNVISITED: 'bg-slate-700/25 text-slate-400 border-slate-600/30',
+    CONFIRMED: 'bg-[#e8f5ee] text-[#156a49] border-[#b7dfc8]',
+    CANDIDATE: 'bg-[#fdf4e3] text-[#945611] border-[#ecd5a7]',
+    FALSIFIED: 'bg-[#fbece8] text-[#a6341f] border-[#ecc3b8]',
+    AUDITED_CLEAN: 'bg-[#edf5f5] text-[#285e61] border-[#c2dddd]',
+    TRIAGED: 'bg-[#eef2fb] text-[#1e40af] border-[#c7d4f2]',
+    UNVISITED: 'bg-[#f4f2ec] text-[#78716c] border-[#e2ddd3]',
   };
   return (
     <span
-      className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide uppercase ${
+      className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase ${
         styles[s] || styles.UNVISITED
       }`}
     >
@@ -72,16 +68,16 @@ export function NodeStatusBadge({ status }: { status: string }) {
 
 export function ArchetypePill({ archetype }: { archetype: string }) {
   const map: Record<string, string> = {
-    SA_IPC: 'text-teal-300 border-teal-400/30 bg-teal-500/10',
-    ENGINE_SUBDIR: 'text-indigo-300 border-indigo-400/30 bg-indigo-500/10',
-    NATIVE_SINK: 'text-amber-300 border-amber-400/30 bg-amber-500/10',
-    DSOFTBUS_NET: 'text-sky-300 border-sky-400/30 bg-sky-500/10',
-    MEDIA_PARSER: 'text-fuchsia-300 border-fuchsia-400/30 bg-fuchsia-500/10',
+    SA_IPC: 'bg-[#eef2fb] text-[#1e3a8a] border-[#ccd6ef]',
+    ENGINE_SUBDIR: 'bg-[#f3eef9] text-[#5b21b6] border-[#d8c7ee]',
+    NATIVE_SINK: 'bg-[#fdf4e3] text-[#8a4d0e] border-[#ead2a2]',
+    DSOFTBUS_NET: 'bg-[#eaf5f5] text-[#115e59] border-[#bce0de]',
+    MEDIA_PARSER: 'bg-[#faedf3] text-[#831843] border-[#e8bfd0]',
   };
   return (
     <span
       className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-        map[archetype] || 'text-slate-300 border-slate-600/40 bg-slate-800/60'
+        map[archetype] || 'bg-[#f1efe9] text-[#57534e] border-[#dcd7cb]'
       }`}
     >
       {archetype || 'UNKNOWN'}
