@@ -1033,6 +1033,16 @@ class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
                 # 3rd duplicate in same (file, cwe) cluster must be capped out
                 self.assertNotIn("daemon_auth3", [r["finding_id"] for r in ranked])
 
+                # Soft file-repeat decay must keep a strong 2nd finding in same file ahead of a weak sibling file
+                ranked_sd = rank_onsite_candidates(
+                    [
+                        {"finding_id": "strong_f1", "file_path": "containers_vector.cpp", "trigger_line": 117, "cwe_id": "CWE-190", "severity_est": "HIGH", "confidence": 0.90},
+                        {"finding_id": "strong_f2", "file_path": "containers_vector.cpp", "trigger_line": 673, "cwe_id": "CWE-787", "severity_est": "HIGH", "confidence": 0.82},
+                        {"finding_id": "weak_other", "file_path": "containers_list.cpp", "trigger_line": 71, "cwe_id": "CWE-755", "severity_est": "MEDIUM", "confidence": 0.62},
+                    ]
+                )
+                self.assertEqual([r["finding_id"] for r in ranked_sd], ["strong_f1", "strong_f2", "weak_other"])
+
                 # 7. Deterministic `if (...) {` -> inner memory-sink +1 snap (prevents 1-line L1 misses like regexp:954->955)
                 (repo_root / "ecmascript" / "base" / "snap_test.cpp").write_text(
                     "void f(char *q, char c) {\n    if (q != nullptr) {\n        *q++ = c;\n    }\n}\n",

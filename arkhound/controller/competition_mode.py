@@ -67,8 +67,12 @@ LOW_SIGNAL_SMELL_CWES: frozenset[str] = frozenset(
         "CWE-248",
         "CWE-401",
         "CWE-457",
+        "CWE-561",
         "CWE-664",
         "CWE-668",
+        "CWE-697",
+        "CWE-710",
+        "CWE-762",
         "CWE-770",
         "CWE-772",
         "CWE-775",
@@ -118,19 +122,21 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
     elif cwe in LOW_SIGNAL_SMELL_CWES:
         score -= 0.25
 
-    # Server-side trust-boundary boost: privileged services/ server code outranks client-side SDK/framework code
+    # Server-side trust-boundary boost: privileged services/ server code outranks client/wrapper boilerplate
     if (
         fp_lower.startswith("services/")
         or "/services/" in fp_lower
         or "/server/" in fp_lower
         or fp_lower.endswith(("_service.cpp", "_server.cpp"))
     ):
-        score += 0.12
+        score += 0.08
+    elif any(tok in fp_lower for tok in ("interfaces/kits/cj/", "interfaces/kits/ani/", "frameworks/js/")):
+        score -= 0.10
     elif (
-        fp_lower.startswith(("framework/", "frameworks/", "interfaces/"))
-        or any(tok in fp_lower for tok in ("/framework/", "/frameworks/", "/interfaces/"))
+        fp_lower.startswith(("framework/", "frameworks/"))
+        or any(tok in fp_lower for tok in ("/framework/", "/frameworks/"))
     ) and not any(k in fp_lower for k in ("_service.", "_server.", "_listen.")):
-        score -= 0.06
+        score -= 0.05
     # Deprioritize LiteOS-M / mini-system microcontroller paths and internal ArkTools/GC test hooks
     if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/")):
         score -= 0.22
@@ -164,6 +170,7 @@ def rank_onsite_candidates(
     pool: list[dict[str, Any]] = []
     seen_locs: list[tuple[str, int]] = []
     cluster_cnt: dict[tuple[str, str], int] = {}
+    file_cnt: dict[str, int] = {}
 
     for p_score, _, _, f in scored:
         fp = str(f["file_path"])
@@ -175,46 +182,23 @@ def rank_onsite_candidates(
         if cluster_cnt.get(ck, 0) >= max_per_cluster:
             continue
         cluster_cnt[ck] = cluster_cnt.get(ck, 0) + 1
+        # Soft File-Repeat Decay (-0.03 per extra finding in same file): preserves cross-file diversity
+        # among tied scores WITHOUT letting weak 0.70 findings jump ahead of strong 1.02 high-signal hits.
+        rep = file_cnt.get(fp, 0)
+        file_cnt[fp] = rep + 1
         item = dict(f)
-        item["_onsite_score"] = p_score
+        item["_onsite_score"] = round(p_score - 0.03 * rep, 4)
         pool.append(item)
 
-    # File-Diversity Round-Robin: spread first-wave shots across distinct files (for solid candidates >= 0.55)
-    # so one noisy file (e.g. buffer.cpp) never burns 5/12 attempts while sibling files go untested.
-    selected: list[dict[str, Any]] = []
-    by_file: dict[str, list[dict[str, Any]]] = {}
-    file_order: list[str] = []
-    low_tail: list[dict[str, Any]] = []
-    for item in pool:
-        if float(item["_onsite_score"]) < 0.55:
-            low_tail.append(item)
-            continue
-        fp = str(item["file_path"])
-        if fp not in by_file:
-            by_file[fp] = []
-            file_order.append(fp)
-        by_file[fp].append(item)
-
-    round_idx = 0
-    while len(selected) < max_total:
-        added = False
-        for fp in file_order:
-            items = by_file[fp]
-            if round_idx < len(items):
-                selected.append(items[round_idx])
-                added = True
-                if len(selected) >= max_total:
-                    break
-        if not added:
-            break
-        round_idx += 1
-
-    for item in low_tail:
-        if len(selected) >= max_total:
-            break
-        selected.append(item)
-
-    return selected
+    pool.sort(
+        key=lambda x: (
+            float(x["_onsite_score"]),
+            float(x.get("confidence") or 0.0),
+            SEV_TIE_RANK.get(str(x.get("severity_est") or "").upper(), 0),
+        ),
+        reverse=True,
+    )
+    return pool[:max_total]
 
 
 def _format_l1_path(target: RepoTarget, rel_file: str, line_no: int) -> str:
@@ -418,7 +402,7 @@ class CompetitionOrchestrator:
         min_priority: float = 20.0,
         dry_run: bool = True,
         variant_hunt: bool = False,
-        run_hunters: bool = True,
+        run_hunters: bool = False,
         max_l1_submissions: int = 12,
     ) -> dict[str, Any]:
         """Run end-to-end Preflight -> Map -> Repo Hunters + Audit/Falsify -> Precision-Ranked L1 -> Lazy L2/L3."""
@@ -675,7 +659,7 @@ class CompetitionOrchestrator:
         min_priority: float = 25.0,
         dry_run: bool = True,
         variant_hunt: bool = False,
-        run_hunters: bool = True,
+        run_hunters: bool = False,
         include_solved: bool = False,
         max_challenges: int | None = None,
     ) -> dict[str, Any]:

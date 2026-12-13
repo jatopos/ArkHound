@@ -278,9 +278,10 @@ def build_falsifier_task(
         )
     elif archetype == "NATIVE_SINK":
         step2 = (
-            "2. Check callers and surrounding code to confirm the function is reachable live code (not dead code/tests)\n"
-            "   and that the exact memory/null-deref/lifecycle defect is NOT prevented by a guard (note: native SDK/library\n"
-            "   functions are valid audit targets even when not an SA IPC stub)."
+            "2. Check callers and surrounding code to confirm ALL THREE of:\n"
+            "   (a) the function is reachable live code via a public native SDK/C-API, IPC service, or external untrusted data/file/network input (not dead code, tests, or internal-only init helpers),\n"
+            "   (b) the exact memory/null-deref/UAF/OOB/race/injection defect is NOT prevented by an upstream guard, and\n"
+            "   (c) it causes a concrete crash, memory corruption, or security violation — REJECT as `KILLED_FP` any shadowed/unused variable (`CWE-561`/`710`), minor error-path resource/memory leak (`CWE-401`/`775`), single-threaded UI/init-once flag 'race', or speculative static smell that cannot crash or cross a trust boundary! DO keep real unchecked `new (std::nothrow)` dereferences, concrete OOB/UAF/double-free, and real multi-threaded Lock-Delta races as `SURVIVED`."
         )
     else:
         step2 = (
