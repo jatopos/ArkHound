@@ -115,8 +115,9 @@ def _score_code_block(body: str, func_names: list[str]) -> tuple[float, list[str
         score += 32.0
 
     has_loop = bool(re.search(r"\b(?:for|while)\s*\(", body))
+    # Require >= 2 occurrences (1 for the function header itself + >= 1 actual recursive call in body)
     is_recursive = any(
-        bool(re.search(rf"\b{re.escape(fn.split('::')[-1])}\s*\(", body))
+        len(re.findall(rf"\b{re.escape(fn.split('::')[-1])}\s*\(", body)) >= 2
         for fn in func_names
         if len(fn.split("::")[-1]) >= 4
     )
@@ -212,13 +213,12 @@ def analyze_engine_subdir(
         is_header = src_file.suffix.lower() in {".h", ".hpp"}
         funcs = _extract_functions(text, is_header=is_header)
 
-        # Skip pure declaration-only headers that contain almost no executable function bodies
+        # Skip pure declaration / trivial static-table headers that contain almost no executable function logic
         func_body_lines = sum(el - sl + 1 for sl, el, _ in funcs)
-        if is_header and func_body_lines < 8:
-            # Keep headers that define substantial inline/macro logic (e.g. >50 lines with pointers/casts/loops)
+        if is_header and func_body_lines < 15:
+            # Keep headers that define substantial inline/macro logic (e.g. >= 50 lines with pointers/casts/loops)
             if total_lines < 50 or not (
-                PARSER_BUFFER_RE.search(text)
-                or RAW_PTR_ACCESS_RE.search(text)
+                RAW_PTR_ACCESS_RE.search(text)
                 or ARITH_CAST_RE.search(text)
                 or TYPE_CAST_DEREF_RE.search(text)
             ):

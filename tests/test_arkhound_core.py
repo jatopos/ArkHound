@@ -1229,6 +1229,21 @@ class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
                 picked = diversify_frontier([*stub_nodes, core_node], max_nodes=6, per_file_decay=6.0)
                 self.assertIn("core-1", [n.node_id for n in picked])
                 self.assertEqual(picked[0].node_id, "stub-0")
+
+                # 10. Engine parser must not treat a function's own header as recursion (requires >= 2 occurrences)
+                from arkhound.infra.trust_slam.engine_parser import _score_code_block
+
+                non_rec_score, non_rec_sigs = _score_code_block(
+                    "static Span<int> GetTable() {\n    static const int T[] = {1, 2};\n    return Span<int>(T);\n}\n",
+                    ["GetTable"],
+                )
+                self.assertNotIn("vm_parser_buffer_or_recursion_ops", non_rec_sigs)
+                rec_score, rec_sigs = _score_code_block(
+                    "void ParseArray(const char *p) {\n    if (*p == '[') ParseArray(p + 1);\n}\n",
+                    ["ParseArray"],
+                )
+                self.assertIn("vm_parser_buffer_or_recursion_ops", rec_sigs)
+                self.assertGreater(rec_score, non_rec_score)
             finally:
                 db.close()
 
