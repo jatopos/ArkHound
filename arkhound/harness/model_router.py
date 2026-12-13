@@ -169,6 +169,14 @@ class VOIModelRouter:
                 )
             except (BudgetExceededError, RuntimeError):
                 raise
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code if exc.response is not None else 0
+                if status in {401, 402, 403}:
+                    raise BudgetExceededError(
+                        f"Tier {tier} ({tier_cfg.model}) halted cleanly on HTTP {status}: {exc}"
+                    ) from exc
+                last_exc = exc
+                await asyncio.sleep(min(20.0, 2.0 * (2**attempt)))
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
                 await asyncio.sleep(min(20.0, 2.0 * (2**attempt)))
