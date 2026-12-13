@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import random
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -47,6 +48,23 @@ class VOIModelRouter:
         self.db = db
         self._key_cycles: dict[int, itertools.cycle[str]] = {}
         self._client: Any = None
+        self._pace_lock: asyncio.Lock | None = None
+        self._last_dispatch_ts: float = 0.0
+        self._rate_limit_until: float = 0.0
+
+    def _get_pace_lock(self) -> asyncio.Lock:
+        if self._pace_lock is None:
+            self._pace_lock = asyncio.Lock()
+        return self._pace_lock
+
+    async def _wait_pacing_slot(self, min_interval_s: float = 0.25) -> None:
+        """Stagger concurrent dispatches and honor shared 429 cooldowns to avoid thundering-herd rate limits."""
+        async with self._get_pace_lock():
+            now = time.monotonic()
+            target_ts = max(self._rate_limit_until, self._last_dispatch_ts + min_interval_s)
+            if target_ts > now:
+                await asyncio.sleep(target_ts - now)
+            self._last_dispatch_ts = time.monotonic()
 
     def _get_client(self) -> Any:
         if self._client is None:
@@ -125,8 +143,12 @@ class VOIModelRouter:
 
         tier_cfg = self.cfg.get_tier_config(tier)
         last_exc: Exception | None = None
+        rate_limit_hits = 0
+        max_rate_limit_retries = 6
+        error_attempts = 0
 
-        for attempt in range(max_retries):
+        while error_attempts < max_retries:
+            await self._wait_pacing_slot()
             api_key = self._next_api_key(tier, tier_cfg)
             t0 = time.perf_counter()
             try:
@@ -190,7 +212,24 @@ class VOIModelRouter:
                         f"Tier {tier} ({tier_cfg.model}) halted cleanly on HTTP {status}: {exc}"
                     ) from exc
                 last_exc = exc
-                await asyncio.sleep(min(20.0, 2.0 * (2**attempt)))
+                if status in {429, 503, 529} and rate_limit_hits < max_rate_limit_retries:
+                    rate_limit_hits += 1
+                    retry_after = 0.0
+                    headers = getattr(resp_obj, "headers", None)
+                    if headers is not None:
+                        ra_raw = headers.get("retry-after") or headers.get("Retry-After")
+                        try:
+                            retry_after = float(ra_raw) if ra_raw else 0.0
+                        except ValueError:
+                            retry_after = 0.0
+                    backoff = max(retry_after, min(25.0, 1.5 * (1.8 ** (rate_limit_hits - 1)))) + random.uniform(
+                        0.3, 1.2
+                    )
+                    self._rate_limit_until = max(self._rate_limit_until, time.monotonic() + min(backoff, 4.0))
+                    await asyncio.sleep(backoff)
+                    continue
+                error_attempts += 1
+                await asyncio.sleep(min(20.0, 2.0 * (2 ** (error_attempts - 1))))
 
         raise RuntimeError(f"Tier {tier} ({tier_cfg.model}) failed after {max_retries} attempts: {last_exc}")
 
