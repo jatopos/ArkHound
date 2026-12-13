@@ -240,6 +240,11 @@ arkhound -c config.yaml bisect \
 arkhound -c config.yaml portfolio --max-per-repo 3
 arkhound -c config.yaml sanitize -o ./exports
 arkhound -c config.yaml stats --benchmark ./nday_ground_truth.json -o ./stats_report.md --html ./dashboard.html
+
+# 8) 启动 Cybernetic Observatory 交互式 Web 控制台（feat/web-ui 分支）
+pip install -e ".[web]"
+cd frontend && pnpm install && pnpm build && cd ..
+arkhound -c config.yaml ui --host 127.0.0.1 --port 8765
 ```
 
 ---

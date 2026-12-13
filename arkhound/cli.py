@@ -455,6 +455,22 @@ def _cmd_stats(args: argparse.Namespace) -> int:
         db.close()
 
 
+def _cmd_ui(args: argparse.Namespace) -> int:
+    try:
+        from arkhound.web import run_server
+    except ImportError as exc:
+        print(
+            "Web UI dependencies missing. Install with: pip install -e '.[web]'",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from exc
+
+    cfg_path = Path(args.config).resolve() if args.config else None
+    print(f"ArkHound Cybernetic Observatory listening at http://{args.host}:{args.port}")
+    run_server(config_path=cfg_path, host=args.host, port=args.port)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="arkhound",
@@ -595,6 +611,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_stats.add_argument("-o", "--output", default=None, help="Optional Markdown output path")
     p_stats.add_argument("--html", default=None, help="Optional single-file HTML dashboard output path")
     p_stats.set_defaults(func=_cmd_stats)
+
+    p_ui = sub.add_parser("ui", help="Launch the ArkHound Cybernetic Observatory web frontend & API server")
+    p_ui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_ui.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    p_ui.set_defaults(func=_cmd_ui)
 
     return parser
 

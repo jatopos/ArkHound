@@ -25,3 +25,8 @@ ohos_src/
 Thumbs.db
 .vscode/
 .idea/
+
+# Frontend build & deps
+node_modules/
+frontend/dist/
+frontend/.vite/
