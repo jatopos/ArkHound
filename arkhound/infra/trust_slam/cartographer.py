@@ -100,6 +100,25 @@ class TrustSlamCartographer:
                 archetype="ENGINE_SUBDIR",
                 exclude_symbols=seen_eng,
             ):
+                # Merge into containing ENGINE_SUBDIR window instead of creating a duplicate overlapping node
+                containing = next(
+                    (
+                        w
+                        for w in nodes
+                        if w.file_path == entry.file_path
+                        and w.start_line <= entry.start_line
+                        and w.end_line >= entry.end_line
+                    ),
+                    None,
+                )
+                if containing is not None:
+                    existing_sigs = list(containing.auth_summary.get("risk_signals") or [])
+                    for sig in entry.risk_signals:
+                        if sig not in existing_sigs:
+                            existing_sigs.append(sig)
+                    containing.auth_summary["risk_signals"] = existing_sigs
+                    containing.priority_score = max(containing.priority_score, round(entry.score_bonus, 2))
+                    continue
                 node_id = f"{target.name}::ENGINE_SINK::{entry.file_path}::{entry.symbol}:{entry.start_line}"
                 nodes.append(
                     SurfaceNode(

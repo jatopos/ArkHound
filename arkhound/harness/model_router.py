@@ -414,12 +414,20 @@ class VOIModelRouter:
                     "cache_control": {"type": "ephemeral"},
                 }
             )
+        ant_messages = self._to_anthropic_messages(messages)
+        # Rolling multi-turn prompt cache breakpoint on the latest user turn so turns 1..k-1 stay KV-cached
+        for msg in reversed(ant_messages):
+            if msg.get("role") == "user":
+                content = msg.get("content")
+                if isinstance(content, list) and content and isinstance(content[-1], dict):
+                    content[-1] = {**content[-1], "cache_control": {"type": "ephemeral"}}
+                break
         payload: dict[str, Any] = {
             "model": tier_cfg.model,
             "max_tokens": tier_cfg.max_tokens,
             "temperature": tier_cfg.temperature,
             "system": system_blocks,
-            "messages": self._to_anthropic_messages(messages),
+            "messages": ant_messages,
         }
         if tier_cfg.thinking == "disabled":
             payload["thinking"] = {"type": "disabled"}
