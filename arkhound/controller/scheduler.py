@@ -207,8 +207,8 @@ class CyberneticScheduler:
         # Cohesive ENGINE_SUBDIR windows go directly to focused multi-bug DeepAudit -> independent Falsifier
         if is_engine_window and (node.end_line - node.start_line) >= 60:
             skip_triage = True
-        # When Tier-1 and Tier-2 use the exact same model (e.g., deepseek-flash onsite), skip redundant per-node triage
-        if self.cfg.tier1.model == self.cfg.tier2.model:
+        # When Tier-1 and Tier-2 use the exact same model and reasoning mode, skip redundant per-node triage
+        if self.cfg.tier1.model == self.cfg.tier2.model and self.cfg.tier1.thinking == self.cfg.tier2.thinking:
             skip_triage = True
 
         if not skip_triage:
@@ -277,12 +277,14 @@ class CyberneticScheduler:
         deduped: list[FindingRecord] = []
         seen_loc: set[tuple[str, int]] = set()
         for c in sorted(candidates, key=lambda x: x.confidence, reverse=True):
+            if onsite and c.confidence < 0.50:
+                continue
             loc = (c.file_path, c.trigger_line)
             if loc in seen_loc:
                 continue
             seen_loc.add(loc)
             deduped.append(c)
-        candidates = deduped[:6] if onsite else deduped
+        candidates = deduped[:4] if onsite else deduped
 
         # Stage 3: Tier-3 Cold-Start Independent Falsifier
         self.db.update_node_status(node.node_id, "CANDIDATE", assigned_tier=3)

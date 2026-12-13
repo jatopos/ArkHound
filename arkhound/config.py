@@ -32,6 +32,7 @@ class ModelTierConfig:
     max_tokens: int = 4096
     temperature: float = 0.1
     timeout_s: float = 120.0
+    thinking: str = "auto"  # auto | enabled | disabled (Anthropic reasoning-model control)
 
     def resolve_api_keys(self) -> list[str]:
         keys: list[str] = []
@@ -174,6 +175,7 @@ def _parse_tier(raw: dict[str, Any] | None, fallback: ModelTierConfig) -> ModelT
         max_tokens=int(raw.get("max_tokens", fallback.max_tokens)),
         temperature=float(raw.get("temperature", fallback.temperature)),
         timeout_s=float(raw.get("timeout_s", fallback.timeout_s)),
+        thinking=str(raw.get("thinking", fallback.thinking)).strip().lower() or "auto",
     )
 
 

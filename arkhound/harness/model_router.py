@@ -421,6 +421,8 @@ class VOIModelRouter:
             "system": system_blocks,
             "messages": self._to_anthropic_messages(messages),
         }
+        if tier_cfg.thinking == "disabled":
+            payload["thinking"] = {"type": "disabled"}
         if tools:
             ant_tools = self._to_anthropic_tools(tools)
             if ant_tools:
