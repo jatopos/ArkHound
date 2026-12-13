@@ -201,7 +201,7 @@ class WorkerRunner:
         tools = RepoReadOnlyTools(repo_root, release_tag=self.cfg.resolve_baseline_ref(repo))
         turn_cap = max_turns or self.cfg.budget.max_worker_turns
         tier_cfg = self.cfg.get_tier_config(tier)
-        use_native_tools = allow_tools and tier_cfg.provider == "openai_compat"
+        use_native_tools = allow_tools and tier_cfg.provider in {"openai_compat", "anthropic"}
         sys_prompt = (
             ZERO_TOOL_SYSTEM_PROMPT
             if not allow_tools
@@ -245,17 +245,28 @@ class WorkerRunner:
 
         for turn in range(1, turn_cap + 1):
             turns_used = turn
-            active_tools = OPENAI_TOOL_SCHEMAS if (use_native_tools and turn < turn_cap) else None
-            resp = await self.router.complete(
-                tier=tier,
-                system_prompt=sys_prompt,
-                cached_prefix=cached_prefix,
-                messages=messages,
-                worker_session=session_id,
-                pattern=pattern,
-                repo=repo,
-                tools=active_tools,
-            )
+            if use_native_tools and turn < turn_cap:
+                active_tools: list[dict[str, Any]] | None = OPENAI_TOOL_SCHEMAS
+                active_tool_choice: str | None = None
+            elif use_native_tools and tier_cfg.provider == "anthropic" and tool_calls_count > 0:
+                active_tools = OPENAI_TOOL_SCHEMAS
+                active_tool_choice = "none"
+            else:
+                active_tools = None
+                active_tool_choice = None
+            complete_kwargs: dict[str, Any] = {
+                "tier": tier,
+                "system_prompt": sys_prompt,
+                "cached_prefix": cached_prefix,
+                "messages": messages,
+                "worker_session": session_id,
+                "pattern": pattern,
+                "repo": repo,
+                "tools": active_tools,
+            }
+            if active_tool_choice is not None:
+                complete_kwargs["tool_choice"] = active_tool_choice
+            resp = await self.router.complete(**complete_kwargs)
             session_cost += resp.cost_usd
             final_text = resp.text
 
@@ -430,16 +441,19 @@ class WorkerRunner:
                     ),
                 }
             )
-            rec_resp = await self.router.complete(
-                tier=tier,
-                system_prompt=ZERO_TOOL_SYSTEM_PROMPT,
-                cached_prefix=cached_prefix,
-                messages=messages,
-                worker_session=session_id,
-                pattern=pattern,
-                repo=repo,
-                tools=None,
-            )
+            rec_kwargs: dict[str, Any] = {
+                "tier": tier,
+                "system_prompt": ZERO_TOOL_SYSTEM_PROMPT,
+                "cached_prefix": cached_prefix,
+                "messages": messages,
+                "worker_session": session_id,
+                "pattern": pattern,
+                "repo": repo,
+                "tools": OPENAI_TOOL_SCHEMAS if (use_native_tools and tier_cfg.provider == "anthropic" and tool_calls_count > 0) else None,
+            }
+            if rec_kwargs["tools"] is not None:
+                rec_kwargs["tool_choice"] = "none"
+            rec_resp = await self.router.complete(**rec_kwargs)
             session_cost += rec_resp.cost_usd
             self._append_jsonl(
                 log_path,

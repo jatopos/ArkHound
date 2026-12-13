@@ -115,6 +115,7 @@ class VOIModelRouter:
         pattern: str,
         repo: str,
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
         max_retries: int = 3,
     ) -> LLMResponse:
         if self.db.get_total_spend_usd() >= self.cfg.budget.max_total_usd:
@@ -131,8 +132,14 @@ class VOIModelRouter:
             try:
                 parsed_tools: list[dict[str, Any]] = []
                 if tier_cfg.provider == "anthropic":
-                    text, in_tok, cache_tok, out_tok = await self._call_anthropic(
-                        tier_cfg, api_key, system_prompt, cached_prefix, messages
+                    text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_anthropic(
+                        tier_cfg,
+                        api_key,
+                        system_prompt,
+                        cached_prefix,
+                        messages,
+                        tools=tools,
+                        tool_choice=tool_choice,
                     )
                 elif tier_cfg.provider == "gemini":
                     text, in_tok, cache_tok, out_tok = await self._call_gemini(
@@ -140,7 +147,13 @@ class VOIModelRouter:
                     )
                 else:
                     text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_openai_compat(
-                        tier_cfg, api_key, system_prompt, cached_prefix, messages, tools=tools
+                        tier_cfg,
+                        api_key,
+                        system_prompt,
+                        cached_prefix,
+                        messages,
+                        tools=tools,
+                        tool_choice=tool_choice,
                     )
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 cost = self.compute_cost(tier_cfg, in_tok, cache_tok, out_tok)
@@ -169,15 +182,13 @@ class VOIModelRouter:
                 )
             except (BudgetExceededError, RuntimeError):
                 raise
-            except httpx.HTTPStatusError as exc:
-                status = exc.response.status_code if exc.response is not None else 0
+            except Exception as exc:  # noqa: BLE001
+                resp_obj = getattr(exc, "response", None)
+                status = int(getattr(resp_obj, "status_code", 0) or 0)
                 if status in {401, 402, 403}:
                     raise BudgetExceededError(
                         f"Tier {tier} ({tier_cfg.model}) halted cleanly on HTTP {status}: {exc}"
                     ) from exc
-                last_exc = exc
-                await asyncio.sleep(min(20.0, 2.0 * (2**attempt)))
-            except Exception as exc:  # noqa: BLE001
                 last_exc = exc
                 await asyncio.sleep(min(20.0, 2.0 * (2**attempt)))
 
@@ -192,6 +203,7 @@ class VOIModelRouter:
         messages: list[dict[str, Any]],
         *,
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
     ) -> tuple[str, int, int, int, list[dict[str, Any]]]:
         url = f"{tier_cfg.base_url.rstrip('/')}/chat/completions"
         full_system = system_prompt if not cached_prefix else f"{system_prompt}\n\n{cached_prefix}"
@@ -203,7 +215,7 @@ class VOIModelRouter:
         }
         if tools:
             payload["tools"] = tools
-            payload["tool_choice"] = "auto"
+            payload["tool_choice"] = tool_choice or "auto"
         resp = await self._get_client().post(
             url,
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -244,14 +256,115 @@ class VOIModelRouter:
         cache_tok = int(details.get("cached_tokens", usage.get("prompt_cache_hit_tokens", 0)))
         return text, in_tok, cache_tok, out_tok, parsed_tools
 
+    @staticmethod
+    def _to_anthropic_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Convert OpenAI function tool schemas into Anthropic Messages API tool schemas."""
+        out: list[dict[str, Any]] = []
+        for tool in tools:
+            if "input_schema" in tool and "name" in tool:
+                out.append(tool)
+                continue
+            fn = tool.get("function") or {}
+            name = str(fn.get("name") or "").strip()
+            if not name:
+                continue
+            out.append(
+                {
+                    "name": name,
+                    "description": str(fn.get("description") or ""),
+                    "input_schema": fn.get("parameters") or {"type": "object", "properties": {}},
+                }
+            )
+        return out
+
+    @staticmethod
+    def _to_anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Translate OpenAI-format message history (including tool calls/results) into alternating Anthropic blocks."""
+        out: list[dict[str, Any]] = []
+
+        def _append_blocks(role: str, blocks: list[dict[str, Any]]) -> None:
+            if not blocks:
+                return
+            if out and out[-1]["role"] == role:
+                existing = out[-1]["content"]
+                if isinstance(existing, str):
+                    out[-1]["content"] = [{"type": "text", "text": existing}, *blocks]
+                else:
+                    existing.extend(blocks)
+            else:
+                out.append({"role": role, "content": list(blocks)})
+
+        for msg in messages:
+            role = str(msg.get("role") or "user")
+            if role == "tool":
+                _append_blocks(
+                    "user",
+                    [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": str(msg.get("tool_call_id") or ""),
+                            "content": str(msg.get("content") or ""),
+                        }
+                    ],
+                )
+                continue
+
+            if role == "assistant":
+                blocks: list[dict[str, Any]] = []
+                text_content = msg.get("content")
+                if isinstance(text_content, list):
+                    blocks.extend(text_content)
+                elif isinstance(text_content, str) and text_content.strip():
+                    blocks.append({"type": "text", "text": text_content})
+                for tc in msg.get("tool_calls") or []:
+                    fn = tc.get("function") or {}
+                    name = str(tc.get("name") or fn.get("name") or "").strip()
+                    if not name:
+                        continue
+                    raw_args = tc.get("args") if isinstance(tc.get("args"), dict) else fn.get("arguments", {})
+                    if isinstance(raw_args, str):
+                        try:
+                            args_obj = json.loads(raw_args) if raw_args.strip() else {}
+                        except json.JSONDecodeError:
+                            args_obj = {}
+                    elif isinstance(raw_args, dict):
+                        args_obj = raw_args
+                    else:
+                        args_obj = {}
+                    blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": str(tc.get("id") or f"call_{len(blocks)}"),
+                            "name": name,
+                            "input": args_obj if isinstance(args_obj, dict) else {},
+                        }
+                    )
+                if not blocks:
+                    blocks.append({"type": "text", "text": "(empty)"})
+                _append_blocks("assistant", blocks)
+                continue
+
+            content = msg.get("content")
+            if isinstance(content, list):
+                _append_blocks("user", content)
+            else:
+                txt = str(content or "")
+                if txt:
+                    _append_blocks("user", [{"type": "text", "text": txt}])
+
+        return out
+
     async def _call_anthropic(
         self,
         tier_cfg: ModelTierConfig,
         api_key: str,
         system_prompt: str,
         cached_prefix: str,
-        messages: list[dict[str, str]],
-    ) -> tuple[str, int, int, int]:
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
+    ) -> tuple[str, int, int, int, list[dict[str, Any]]]:
         url = f"{tier_cfg.base_url.rstrip('/')}/v1/messages"
         system_blocks: list[dict[str, Any]] = [{"type": "text", "text": system_prompt}]
         if cached_prefix:
@@ -262,13 +375,21 @@ class VOIModelRouter:
                     "cache_control": {"type": "ephemeral"},
                 }
             )
-        payload = {
+        payload: dict[str, Any] = {
             "model": tier_cfg.model,
             "max_tokens": tier_cfg.max_tokens,
             "temperature": tier_cfg.temperature,
             "system": system_blocks,
-            "messages": messages,
+            "messages": self._to_anthropic_messages(messages),
         }
+        if tools:
+            ant_tools = self._to_anthropic_tools(tools)
+            if ant_tools:
+                payload["tools"] = ant_tools
+                if tool_choice == "none":
+                    payload["tool_choice"] = {"type": "none"}
+                else:
+                    payload["tool_choice"] = {"type": "auto"}
         resp = await self._get_client().post(
             url,
             headers={
@@ -281,13 +402,36 @@ class VOIModelRouter:
         )
         resp.raise_for_status()
         data = resp.json()
-        parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
-        text = "\n".join(parts)
+        blocks = data.get("content") or []
+        parts = [str(b.get("text") or "") for b in blocks if b.get("type") == "text"]
+        text = "\n".join(p for p in parts if p)
+        parsed_tools: list[dict[str, Any]] = []
+        for b in blocks:
+            if b.get("type") != "tool_use" or not b.get("name"):
+                continue
+            tc_id = str(b.get("id") or f"call_{len(parsed_tools)}")
+            t_name = str(b["name"])
+            t_args = b.get("input") if isinstance(b.get("input"), dict) else {}
+            parsed_tools.append(
+                {
+                    "id": tc_id,
+                    "name": t_name,
+                    "args": t_args,
+                    "raw": {
+                        "id": tc_id,
+                        "type": "function",
+                        "function": {
+                            "name": t_name,
+                            "arguments": json.dumps(t_args, ensure_ascii=False),
+                        },
+                    },
+                }
+            )
         usage = data.get("usage") or {}
         cache_tok = int(usage.get("cache_read_input_tokens", 0))
         in_tok = int(usage.get("input_tokens", 0)) + cache_tok + int(usage.get("cache_creation_input_tokens", 0))
         out_tok = int(usage.get("output_tokens", 0))
-        return text, in_tok, cache_tok, out_tok
+        return text, in_tok, cache_tok, out_tok, parsed_tools
 
     async def _call_gemini(
         self,

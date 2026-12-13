@@ -819,6 +819,128 @@ class TestWorkerRunnerAndWatchdog(unittest.TestCase):
                 self.assertIsNotNone(cp)
                 self.assertEqual(cp["state"], "COMPLETED")
                 self.assertEqual(cp["restarts"], 1)
+
+                # Verify Anthropic native tool schema + alternating message translation + HTTP 402 fail-fast
+                from arkhound.harness.model_router import BudgetExceededError, VOIModelRouter
+                from arkhound.harness.tools import OPENAI_TOOL_SCHEMAS
+
+                ant_tools = VOIModelRouter._to_anthropic_tools(OPENAI_TOOL_SCHEMAS)
+                self.assertEqual(len(ant_tools), len(OPENAI_TOOL_SCHEMAS))
+                self.assertEqual(ant_tools[0]["name"], "read_lines")
+                self.assertIn("input_schema", ant_tools[0])
+
+                oai_msgs = [
+                    {"role": "user", "content": "Audit sample.cpp"},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_a",
+                                "type": "function",
+                                "function": {"name": "read_lines", "arguments": '{"file_path":"sample.cpp","start_line":1,"end_line":3}'},
+                            },
+                            {
+                                "id": "call_b",
+                                "type": "function",
+                                "function": {"name": "find_callers", "arguments": '{"symbol":"Demo"}'},
+                            },
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "call_a", "content": "1: int Demo() {}"},
+                    {"role": "tool", "tool_call_id": "call_b", "content": "[NO CALLERS]"},
+                    {"role": "user", "content": "[FINAL TURN] Output JSON."},
+                ]
+                ant_msgs = VOIModelRouter._to_anthropic_messages(oai_msgs)
+                self.assertEqual([m["role"] for m in ant_msgs], ["user", "assistant", "user"])
+                self.assertEqual([b["type"] for b in ant_msgs[1]["content"]], ["tool_use", "tool_use"])
+                self.assertEqual([b["type"] for b in ant_msgs[2]["content"]], ["tool_result", "tool_result", "text"])
+
+                # Verify WorkerRunner uses native tools + tool_choice="none" on final turn for provider="anthropic"
+                cfg.tier1.provider = "anthropic"
+                seen_calls: list[dict] = []
+                ant_replies = iter(
+                    [
+                        LLMResponse(
+                            text="",
+                            model_tier=1,
+                            model_name="mock-ant",
+                            input_tokens=100,
+                            cached_tokens=0,
+                            output_tokens=20,
+                            cost_usd=0.0001,
+                            latency_ms=5,
+                            tool_calls=[
+                                {
+                                    "id": "call_ant_1",
+                                    "name": "read_lines",
+                                    "args": {"file_path": "sample.cpp", "start_line": 1, "end_line": 3},
+                                    "raw": {"id": "call_ant_1", "type": "function", "function": {"name": "read_lines", "arguments": '{"file_path":"sample.cpp","start_line":1,"end_line":3}'}},
+                                }
+                            ],
+                        ),
+                        LLMResponse(
+                            text='```json\n{"verdict": "CLEAN", "confidence": 0.99, "findings": []}\n```',
+                            model_tier=1,
+                            model_name="mock-ant",
+                            input_tokens=150,
+                            cached_tokens=0,
+                            output_tokens=20,
+                            cost_usd=0.0001,
+                            latency_ms=5,
+                        ),
+                    ]
+                )
+
+                class _AntCaptureRouter:
+                    async def complete(self, **kwargs):  # type: ignore[no-untyped-def]
+                        seen_calls.append(kwargs)
+                        return next(ant_replies)
+
+                ant_runner = WorkerRunner(cfg, db, _AntCaptureRouter())  # type: ignore[arg-type]
+                ares = asyncio.run(
+                    ant_runner.run(
+                        repo="demo_repo",
+                        repo_root=repo_dir,
+                        pattern="triage",
+                        tier=1,
+                        task_prompt="Audit Demo() via Anthropic native tools",
+                        max_turns=2,
+                    )
+                )
+                self.assertEqual(ares.tool_calls_count, 1)
+                self.assertIsNotNone(seen_calls[0]["tools"])
+                self.assertEqual(seen_calls[1].get("tool_choice"), "none")
+
+                # Verify HTTP 402 fails fast as BudgetExceededError without retrying
+                router = VOIModelRouter(cfg, db)
+                router._next_api_key = lambda tier, tier_cfg: "dummy-key"  # type: ignore[method-assign]
+                call_count = {"n": 0}
+
+                class _Fake402Error(Exception):
+                    class _Resp:
+                        status_code = 402
+
+                    response = _Resp()
+
+                async def _fail_402(*args, **kwargs):  # type: ignore[no-untyped-def]
+                    call_count["n"] += 1
+                    raise _Fake402Error("Payment Required")
+
+                router._call_anthropic = _fail_402  # type: ignore[method-assign]
+                with self.assertRaises(BudgetExceededError):
+                    asyncio.run(
+                        router.complete(
+                            tier=1,
+                            system_prompt="sys",
+                            cached_prefix="",
+                            messages=[{"role": "user", "content": "hi"}],
+                            worker_session="s",
+                            pattern="triage",
+                            repo="demo_repo",
+                        )
+                    )
+                self.assertEqual(call_count["n"], 1)
             finally:
                 db.close()
 
