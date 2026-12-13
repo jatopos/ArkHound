@@ -122,12 +122,15 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
     elif cwe in LOW_SIGNAL_SMELL_CWES:
         score -= 0.25
 
-    # General trust-boundary prior: privileged server/service code slightly ahead of non-standard mini/debug paths
+    # General trust-boundary prior: privileged server/service code slightly ahead of client-side or mini/debug paths
     if (
-        fp_lower.startswith("services/")
-        or "/services/" in fp_lower
-        or "/server/" in fp_lower
-        or fp_lower.endswith(("_service.cpp", "_server.cpp"))
+        (
+            fp_lower.startswith("services/")
+            or "/services/" in fp_lower
+            or "/server/" in fp_lower
+            or fp_lower.endswith(("_service.cpp", "_server.cpp"))
+        )
+        and "/client/" not in fp_lower
     ):
         score += 0.08
     if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/", "_debug.")):

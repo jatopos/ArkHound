@@ -1257,14 +1257,15 @@ class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
                 filtered = filter_unsubmitted_locations(wave_findings, line_tolerance=3)
                 self.assertEqual([f["finding_id"] for f in filtered], ["fresh_1", "fresh_2"])
 
-                # 12. Primary SA_IPC/NATIVE_SINK findings outrank tied HOT_SVC fallback findings
+                # 12. Primary SA_IPC/NATIVE_SINK findings outrank tied HOT_SVC fallback findings, and server outranks /client/
                 ranked_fb = rank_onsite_candidates(
                     [
                         {"finding_id": "fb", "node_id": "repo::HOT_SVC::services/a.cpp::f:1", "file_path": "services/a.cpp", "trigger_line": 10, "cwe_id": "CWE-476", "severity_est": "HIGH", "confidence": 0.90},
-                        {"finding_id": "pri", "node_id": "repo::NATIVE_SINK::interfaces/b.cpp::g:1", "file_path": "interfaces/b.cpp", "trigger_line": 20, "cwe_id": "CWE-476", "severity_est": "HIGH", "confidence": 0.90},
+                        {"finding_id": "cli", "node_id": "repo::NATIVE_SINK::services/x/client/c.cpp::h:1", "file_path": "services/x/client/c.cpp", "trigger_line": 15, "cwe_id": "CWE-476", "severity_est": "HIGH", "confidence": 0.90},
+                        {"finding_id": "srv", "node_id": "repo::NATIVE_SINK::services/x/server/s.cpp::g:1", "file_path": "services/x/server/s.cpp", "trigger_line": 20, "cwe_id": "CWE-476", "severity_est": "HIGH", "confidence": 0.90},
                     ]
                 )
-                self.assertEqual(ranked_fb[0]["finding_id"], "pri")
+                self.assertEqual([r["finding_id"] for r in ranked_fb], ["srv", "cli", "fb"])
             finally:
                 db.close()
 
