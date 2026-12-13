@@ -312,8 +312,8 @@ below and eliminate false positives, nonexistent flaws, or Trap answers.
 3. Check for hidden guards: null checks, caller-side permission checks, wrapper validation, safe integer bounds,
    sanitizers, locks, or early returns that invalidate the claim.
 4. Decide strictly among three verdicts:
-   - `KILLED_FP`: Found a concrete guard, unreachable dead code, or mistaken assumption.
-   - `SURVIVED`: Attempted disproof failed; the defect and root cause are verified in baseline source.
+   - `KILLED_FP`: Found a concrete guard, unreachable dead code, or mistaken assumption with no real defect in this function.
+   - `SURVIVED`: Attempted disproof failed; a concrete reachable defect is verified in baseline source. (Note: if the initial candidate misstated the direction/CWE — e.g., write-side OOB instead of read-side OOB, or pointed to an adjacent line in the same function — do NOT discard a genuine reachable defect as `KILLED_FP`; mark it `SURVIVED` and correct `verified_trigger_line`, `verified_cwe_id`, and `refined_root_predicate`!)
    - `NEEDS_CONTEXT`: External component/header outside this repo is required to decide.
 
 Return ONLY one ```json``` block:

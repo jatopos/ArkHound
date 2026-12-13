@@ -251,7 +251,7 @@ class CyberneticScheduler:
         if not skip_tier2:
             self.db.update_node_status(node.node_id, "TRIAGED", assigned_tier=2)
             prior_evidence = self.db.get_evidence_for_node(node.node_id)
-            deep_turns = min(6, self.cfg.budget.max_worker_turns) if onsite else self.cfg.budget.max_worker_turns
+            deep_turns = min(10, self.cfg.budget.max_worker_turns) if onsite else self.cfg.budget.max_worker_turns
             deep_res = await self.runner.run(
                 repo=node.repo,
                 repo_root=repo_root,
@@ -292,7 +292,7 @@ class CyberneticScheduler:
         survived: list[FindingRecord] = []
         git_root = self.cfg.resolve_git_repo_path(node.repo)
         git_engine = SemBisectEngine(git_root)
-        falsify_turns = min(5, self.cfg.budget.max_worker_turns) if onsite else min(8, self.cfg.budget.max_worker_turns)
+        falsify_turns = min(8, self.cfg.budget.max_worker_turns) if onsite else min(10, self.cfg.budget.max_worker_turns)
         kept_ids: set[str] = set()
 
         for finding in candidates:
@@ -607,7 +607,7 @@ class CyberneticScheduler:
         # Cold-Start Independent Adversarial Falsifier (parallel, bounded by max_concurrency)
         sem = asyncio.Semaphore(max(1, self.cfg.budget.max_concurrency))
         git_engine = SemBisectEngine(git_root)
-        falsify_turns = min(5, self.cfg.budget.max_worker_turns) if mode == "onsite" else min(8, self.cfg.budget.max_worker_turns)
+        falsify_turns = min(8, self.cfg.budget.max_worker_turns) if mode == "onsite" else min(10, self.cfg.budget.max_worker_turns)
         survived_by_node: dict[str, list[FindingRecord]] = {node.node_id: [] for _, _, node in active_hunters}
         kept_ids_by_node: dict[str, set[str]] = {node.node_id: set() for _, _, node in active_hunters}
 
