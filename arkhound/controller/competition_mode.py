@@ -412,11 +412,17 @@ class CompetitionOrchestrator:
             self.cfg.repos.append(target)
 
         challenge_state: dict[str, Any] | None = None
+        had_unsolved_initially = True
+        eff_max_l1 = max_l1_submissions
         if not dry_run:
             challenge_state = await self.platform.get_challenge_status(game_id, challenge_id)
             ok, reason = self.platform.check_challenge_state_guards(challenge_state, level=1)
             if not ok:
                 raise SubmissionGuardError(f"Aborted before audit: {reason}")
+            tracks_list = challenge_state.get("tracks") or []
+            had_unsolved_initially = _count_unsolved_tracks(challenge_state) > 0
+            if tracks_list:
+                eff_max_l1 = max(max_l1_submissions, min(36, 4 * len(tracks_list)))
 
         mapped_nodes = self.cartographer.map_repository(target)
 
@@ -463,7 +469,7 @@ class CompetitionOrchestrator:
         if not dry_run:
             raw_survived = [f for f in raw_survived if int(f.get("submit_attempts") or 0) == 0]
 
-        survived = rank_onsite_candidates(raw_survived, max_per_cluster=2, max_total=max_l1_submissions)
+        survived = rank_onsite_candidates(raw_survived, max_per_cluster=2, max_total=eff_max_l1)
         submissions: list[dict[str, Any]] = []
         hit_tracks: set[str] = set()
         hit_locs: list[tuple[str, int]] = []
@@ -527,11 +533,11 @@ class CompetitionOrchestrator:
                     l2_solved = lvls.get(2) == "Solved"
                     l3_solved = lvls.get(3) == "Solved"
 
-                    # On-demand lazy L2 SemBisect-Blame ONLY after L1 hit a valid Track!
+                    # On-demand lazy L2 SemBisect-Blame ONLY when L1 hit a valid Track AND L2 is NOT already solved!
                     l2_candidates: list[str] = []
                     if finding.get("intro_commit"):
                         l2_candidates.append(str(finding["intro_commit"]))
-                    if not l2_candidates or not l2_solved:
+                    if not l2_solved:
                         f_obj = FindingRecord(
                             finding_id=fid,
                             node_id=str(finding["node_id"]),
@@ -602,11 +608,12 @@ class CompetitionOrchestrator:
                                 track_report["l3"] = cwe_cand
                                 break
 
-                    # Stop early if all tracks of this challenge are now solved!
-                    ch_now = await self.platform.get_challenge_status(game_id, challenge_id)
-                    if _count_unsolved_tracks(ch_now) == 0 and len(ch_now.get("tracks") or []) > 0:
-                        submissions.append(track_report)
-                        break
+                    # Stop early if this challenge started with unsolved tracks and all tracks are now solved!
+                    if had_unsolved_initially:
+                        ch_now = await self.platform.get_challenge_status(game_id, challenge_id)
+                        if _count_unsolved_tracks(ch_now) == 0 and len(ch_now.get("tracks") or []) > 0:
+                            submissions.append(track_report)
+                            break
                 else:
                     if finding.get("intro_commit"):
                         track_report["results"].append(

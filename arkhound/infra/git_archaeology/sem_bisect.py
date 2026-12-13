@@ -11,11 +11,12 @@ Upgraded engineering guarantees:
 from __future__ import annotations
 
 import asyncio
+import logging
+import os
 import re
 import subprocess
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -88,6 +89,7 @@ class SemBisectEngine:
 
     def __init__(self, repo_path: str | Path) -> None:
         self.repo_path = Path(repo_path)
+        self._is_partial_clone_cached: bool | None = None
 
     def _run_git(
         self,
@@ -97,6 +99,8 @@ class SemBisectEngine:
         timeout_s: float = 15.0,
     ) -> subprocess.CompletedProcess[str]:
         cmd = ["git", "-C", str(self.repo_path), *args]
+        env = dict(os.environ)
+        env["GIT_TERMINAL_PROMPT"] = "0"
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -104,6 +108,7 @@ class SemBisectEngine:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=env,
         )
         try:
             stdout, stderr = proc.communicate(timeout=timeout_s)
@@ -133,6 +138,14 @@ class SemBisectEngine:
         """Detect shallow git clones where L2 blame/bisect history would silently fail."""
         proc = self._run_git(["rev-parse", "--is-shallow-repository"], check=False, timeout_s=5.0)
         return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+
+    def is_blobless_partial_clone(self) -> bool:
+        """Detect `blob:none` promisor partial clones so we avoid 100s+ serial network blob fetches."""
+        if self._is_partial_clone_cached is not None:
+            return self._is_partial_clone_cached
+        proc = self._run_git(["config", "--get", "remote.origin.partialclonefilter"], check=False, timeout_s=3.0)
+        self._is_partial_clone_cached = proc.returncode == 0 and "blob:none" in proc.stdout.lower()
+        return self._is_partial_clone_cached
 
     def is_ancestor(self, commit_sha: str, target_ref: str) -> bool:
         """Deterministic `git merge-base --is-ancestor` check."""
@@ -211,7 +224,25 @@ class SemBisectEngine:
                 file_path,
             ],
             check=False,
+            timeout_s=12.0,
         )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            # Fast tree-only fallback for blobless partial clones when `--follow` times out fetching remote blobs
+            proc = self._run_git(
+                [
+                    "log",
+                    "--no-renames",
+                    "--no-merges",
+                    f"--max-count={max_commits}",
+                    "--name-status",
+                    "--format=__COMMIT__%x1f%H%x1f%s%x1f%ai",
+                    ref,
+                    "--",
+                    file_path,
+                ],
+                check=False,
+                timeout_s=10.0,
+            )
         mapping: dict[str, CommitRecord] = {}
         cur_sha = ""
         cur_subj = ""
@@ -430,7 +461,9 @@ class SemBisectEngine:
         return records
 
     def _is_formatting_only_commit(self, sha: str, file_path: str) -> bool:
-        """Filter commits whose diff disappears under `-w` (single-subprocess root-safe check)."""
+        """Filter commits whose diff disappears under `-w` (skipped on blobless partial clones to avoid serial promisor fetches)."""
+        if self.is_blobless_partial_clone():
+            return False
         proc = self._run_git(
             ["diff-tree", "--root", "-p", "-M", "-w", "--ignore-blank-lines", sha, "--", file_path],
             check=False,
