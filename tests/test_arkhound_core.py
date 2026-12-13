@@ -1244,6 +1244,18 @@ class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
                 )
                 self.assertIn("vm_parser_buffer_or_recursion_ops", rec_sigs)
                 self.assertGreater(rec_score, non_rec_score)
+
+                # 11. Cross-wave submission dedup skips new finding_ids landing on an already-submitted file:line
+                from arkhound.controller.competition_mode import filter_unsubmitted_locations
+
+                wave_findings = [
+                    {"finding_id": "old_1", "file_path": "a.cpp", "trigger_line": 100, "submit_attempts": 1},
+                    {"finding_id": "dup_new", "file_path": "a.cpp", "trigger_line": 102, "submit_attempts": 0},
+                    {"finding_id": "fresh_1", "file_path": "a.cpp", "trigger_line": 140, "submit_attempts": 0},
+                    {"finding_id": "fresh_2", "file_path": "b.cpp", "trigger_line": 100, "submit_attempts": 0},
+                ]
+                filtered = filter_unsubmitted_locations(wave_findings, line_tolerance=3)
+                self.assertEqual([f["finding_id"] for f in filtered], ["fresh_1", "fresh_2"])
             finally:
                 db.close()
 

@@ -190,6 +190,29 @@ def rank_onsite_candidates(
     return pool[:max_total]
 
 
+def filter_unsubmitted_locations(
+    findings: list[dict[str, Any]],
+    *,
+    line_tolerance: int = 3,
+) -> list[dict[str, Any]]:
+    """Skip findings already submitted in earlier waves (by finding_id OR overlapping file:line location)."""
+    prior_locs = [
+        (str(f["file_path"]), int(f["trigger_line"]))
+        for f in findings
+        if int(f.get("submit_attempts") or 0) > 0
+    ]
+    out: list[dict[str, Any]] = []
+    for f in findings:
+        if int(f.get("submit_attempts") or 0) > 0:
+            continue
+        fp = str(f["file_path"])
+        ln = int(f["trigger_line"])
+        if any(pfp == fp and abs(pln - ln) <= line_tolerance for pfp, pln in prior_locs):
+            continue
+        out.append(f)
+    return out
+
+
 def _format_l1_path(target: RepoTarget, rel_file: str, line_no: int) -> str:
     cleaned_file = rel_file.replace("\\", "/").lstrip("/")
     prefix = target.l1_path_prefix.replace("\\", "/").strip("/")
@@ -457,9 +480,9 @@ class CompetitionOrchestrator:
         if target.subdir:
             prefix = target.subdir.replace("\\", "/").strip("/") + "/"
             raw_survived = [f for f in raw_survived if str(f["file_path"]).startswith(prefix)]
-        # In live multi-wave runs, skip findings already submitted in earlier waves so we never burn wrong-attempt budget
+        # In live multi-wave runs, skip findings already submitted in earlier waves (including new finding_ids at the same file:line)
         if not dry_run:
-            raw_survived = [f for f in raw_survived if int(f.get("submit_attempts") or 0) == 0]
+            raw_survived = filter_unsubmitted_locations(raw_survived, line_tolerance=3)
 
         survived = rank_onsite_candidates(raw_survived, max_per_cluster=2, max_total=eff_max_l1)
         submissions: list[dict[str, Any]] = []
