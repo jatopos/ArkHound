@@ -126,15 +126,27 @@ def _cmd_compete(args: argparse.Namespace) -> int:
         print("Error: --game-id is required (or set platform.game_id in config.yaml).", file=sys.stderr)
         db.close()
         return 2
+    from arkhound.controller.competition_mode import _infer_repo_target
+
     target = next(
         (r for r in cfg.repos if r.name == args.repo and (not args.subdir or r.subdir == args.subdir)),
-        RepoTarget(
-            name=args.repo,
-            rel_path=args.repo,
-            archetype=args.archetype,
-            subdir=args.subdir,
-        ),
+        None,
     )
+    if target is None:
+        inferred = _infer_repo_target(cfg, {"title": args.subdir or args.repo, "repository": args.repo})
+        if inferred is not None:
+            if args.archetype:
+                inferred.archetype = args.archetype
+            if args.subdir:
+                inferred.subdir = args.subdir
+            target = inferred
+        else:
+            target = RepoTarget(
+                name=args.repo,
+                rel_path=args.repo,
+                archetype=args.archetype,
+                subdir=args.subdir,
+            )
 
     async def _run() -> None:
         router = VOIModelRouter(cfg, db)

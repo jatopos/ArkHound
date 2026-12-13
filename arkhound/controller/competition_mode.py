@@ -630,6 +630,11 @@ class CompetitionOrchestrator:
             except SubmissionGuardError as exc:
                 logger.warning("Submission guard halted track %s: %s", fid, exc)
                 track_report["blocked_reason"] = str(exc)
+                submissions.append(track_report)
+                err_low = str(exc).lower()
+                if "cooldown" in err_low or "locked" in err_low:
+                    break
+                continue
 
             submissions.append(track_report)
 

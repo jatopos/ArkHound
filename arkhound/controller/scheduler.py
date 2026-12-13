@@ -28,6 +28,22 @@ from arkhound.infra.git_archaeology import AdvisoryMirror, BisectResult, SemBise
 logger = logging.getLogger(__name__)
 
 
+def diversify_frontier(nodes: list[SurfaceNode], *, max_nodes: int | None, per_file_decay: float = 6.0) -> list[SurfaceNode]:
+    """Active SLAM spatial diversity: apply gentle per-file repeat decay so one boilerplate file cannot starve sibling files."""
+    if not nodes:
+        return []
+    file_counts: dict[str, int] = {}
+    scored: list[tuple[float, float, int, SurfaceNode]] = []
+    for idx, node in enumerate(nodes):
+        seen = file_counts.get(node.file_path, 0)
+        file_counts[node.file_path] = seen + 1
+        eff_score = node.priority_score - per_file_decay * seen
+        scored.append((eff_score, node.priority_score, -idx, node))
+    scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
+    ordered = [t[3] for t in scored]
+    return ordered[:max_nodes] if max_nodes is not None else ordered
+
+
 class CyberneticScheduler:
     """Closed-loop controller driving coverage frontier to zero with continuous async concurrency."""
 
@@ -438,12 +454,15 @@ class CyberneticScheduler:
         variant_hunt: bool = False,
     ) -> dict[str, Any]:
         """Drive the Active SLAM frontier via a continuous asyncio.Queue worker pool (zero batch barriers)."""
+        fetch_limit = (max_nodes * 3) if (max_nodes is not None and mode == "onsite") else max_nodes
         frontier = self.db.fetch_frontier_queue(
             status="UNVISITED",
             repo=repo_filter,
-            limit=max_nodes,
+            limit=fetch_limit,
             min_priority=min_priority,
         )
+        if mode == "onsite" and max_nodes is not None and len(frontier) > max_nodes:
+            frontier = diversify_frontier(frontier, max_nodes=max_nodes, per_file_decay=6.0)
         if not frontier:
             return {
                 "processed_nodes": 0,

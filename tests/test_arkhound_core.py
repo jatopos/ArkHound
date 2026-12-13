@@ -1196,6 +1196,39 @@ class TestAdvisoryMirrorL1CalibrationAndVariantHunt(unittest.TestCase):
                 self.assertIsNotNone(v_salv)
                 self.assertEqual(v_salv["verdict"], "CANDIDATE")
                 self.assertEqual(len(v_salv["findings"]), 1)
+
+                # 9. Active SLAM per-file frontier decay prevents one boilerplate stub file from starving sibling files
+                from arkhound.controller.scheduler import diversify_frontier
+                from arkhound.controller.state_db import SurfaceNode
+
+                stub_nodes = [
+                    SurfaceNode(
+                        node_id=f"stub-{i}",
+                        repo="demo",
+                        module_group="ipc",
+                        archetype="SA_IPC",
+                        file_path="ipc_stub.c",
+                        start_line=i * 10,
+                        end_line=i * 10 + 9,
+                        symbol=f"Handle{i}",
+                        priority_score=100.0,
+                    )
+                    for i in range(10)
+                ]
+                core_node = SurfaceNode(
+                    node_id="core-1",
+                    repo="demo",
+                    module_group="core",
+                    archetype="NATIVE_SINK",
+                    file_path="x509_parser.c",
+                    start_line=10,
+                    end_line=90,
+                    symbol="ParseCert",
+                    priority_score=75.0,
+                )
+                picked = diversify_frontier([*stub_nodes, core_node], max_nodes=6, per_file_decay=6.0)
+                self.assertIn("core-1", [n.node_id for n in picked])
+                self.assertEqual(picked[0].node_id, "stub-0")
             finally:
                 db.close()
 
