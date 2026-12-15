@@ -10,6 +10,8 @@ import type {
   ExploredLevelCandidate,
   FindingDetail,
   FindingItem,
+  GlobalChatMessage,
+  GlobalChatSession,
   GraphData,
   HealthInfo,
   LiveContestOverview,
@@ -75,6 +77,28 @@ export const api = {
   dashboard: () => fetchJson<DashboardData>('/api/dashboard'),
   activity: (limit = 40) => fetchJson<{ events: ActivityEvent[] }>('/api/activity', { limit }),
   workspaces: () => fetchJson<{ workspaces: WorkspaceSummary[] }>('/api/workspaces'),
+
+  // Global Agent Commander Chat
+  chats: () => fetchJson<{ chats: GlobalChatSession[] }>('/api/chats'),
+  createChat: (title?: string) => postJson<{ chat: GlobalChatSession }>('/api/chats', { title }),
+  getChat: (chatId: string) =>
+    fetchJson<{ chat: GlobalChatSession; messages: GlobalChatMessage[] }>(`/api/chats/${encodeURIComponent(chatId)}`),
+  updateChat: async (chatId: string, payload: { title?: string; pinned?: boolean }) => {
+    const resp = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) throw new Error(await resp.text());
+    return resp.json() as Promise<{ chat: GlobalChatSession }>;
+  },
+  deleteChat: async (chatId: string) => {
+    const resp = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' });
+    if (!resp.ok) throw new Error(await resp.text());
+    return resp.json() as Promise<{ deleted: boolean; chat_id: string }>;
+  },
+  clearChat: (chatId: string) =>
+    postJson<{ cleared: boolean; chat_id: string }>(`/api/chats/${encodeURIComponent(chatId)}/clear`),
 
   // Tasks
   tasks: () => fetchJson<{ tasks: CombatTask[] }>('/api/tasks'),

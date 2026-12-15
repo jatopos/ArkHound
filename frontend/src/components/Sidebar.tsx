@@ -4,6 +4,7 @@ import {
   FolderGit2,
   LayoutDashboard,
   ListTodo,
+  MessageSquare,
   Plus,
   Settings,
   Swords,
@@ -39,6 +40,12 @@ export function Sidebar({ activeTab, onSelectTab, health, dashboard, onNewTask }
       label: t('navDashboard'),
       sub: t('navDashboardSub'),
       icon: <LayoutDashboard className="h-4 w-4" />,
+    },
+    {
+      id: 'chat',
+      label: t('navChat'),
+      sub: t('navChatSub'),
+      icon: <MessageSquare className="h-4 w-4" />,
     },
     {
       id: 'tasks',

@@ -10,6 +10,7 @@ import type {
   ViewTab,
   WorkspaceSummary,
 } from './types';
+import { ChatView } from './components/ChatView';
 import { ContestArenaView } from './components/ContestArenaView';
 import { DashboardView } from './components/DashboardView';
 import { FindingsWorkbench } from './components/FindingsWorkbench';
@@ -26,6 +27,7 @@ export function App() {
     const p = new URLSearchParams(window.location.search).get('tab');
     if (
       p === 'dashboard' ||
+      p === 'chat' ||
       p === 'tasks' ||
       p === 'contest' ||
       p === 'repos' ||
@@ -42,6 +44,7 @@ export function App() {
   const [tasks, setTasks] = useState<CombatTask[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [activeWs, setActiveWs] = useState<string>('');
+  const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<CombatTask | null>(null);
   const [contestSubTab, setContestSubTab] = useState<'challenges' | 'approvals'>('challenges');
 
@@ -174,6 +177,7 @@ export function App() {
 
   const tabMeta: Record<ViewTab, { title: string; subtitle: string }> = {
     dashboard: { title: t('dashTitle'), subtitle: t('dashDesc') },
+    chat: { title: t('chatTitle'), subtitle: t('chatDesc') },
     tasks: { title: t('tasksTitle'), subtitle: t('tasksDesc') },
     contest: { title: t('contestTitle'), subtitle: t('contestDesc') },
     repos: { title: t('reposTitle'), subtitle: t('reposDesc') },
@@ -270,6 +274,17 @@ export function App() {
               }
               onGoSettings={() => handleSelectTab('settings')}
             />
+          ) : activeTab === 'chat' ? (
+            <ChatView
+              dashboard={dashboard}
+              onOpenTask={openTaskRoomByWs}
+              onOpenFinding={(wsId, findingId) => {
+                setActiveWs(wsId);
+                setFocusedFindingId(findingId);
+                handleSelectTab('findings');
+              }}
+              onRefresh={reloadAll}
+            />
           ) : activeTab === 'tasks' ? (
             <TasksView
               tasks={tasks}
@@ -301,7 +316,11 @@ export function App() {
               ws={activeWs}
               workspaces={workspaces}
               tasks={tasks}
-              onChangeWs={setActiveWs}
+              initialFindingId={focusedFindingId}
+              onChangeWs={(nextWs) => {
+                setFocusedFindingId(null);
+                setActiveWs(nextWs);
+              }}
               onLaunchBisect={(f) => handleLaunchBisect(f.ws_id || activeWs, f)}
               onApprovalEnqueued={reloadAll}
             />

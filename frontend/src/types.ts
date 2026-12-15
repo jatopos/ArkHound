@@ -1,4 +1,4 @@
-export type ViewTab = 'dashboard' | 'tasks' | 'contest' | 'repos' | 'findings' | 'settings';
+export type ViewTab = 'dashboard' | 'chat' | 'tasks' | 'contest' | 'repos' | 'findings' | 'settings';
 
 export interface HealthInfo {
   status: string;
@@ -66,6 +66,31 @@ export interface MainSessionMessage {
   cost_usd?: number;
   latency_ms?: number;
   tokens?: { input: number; cached: number; output: number };
+}
+
+export interface GlobalChatUiAction {
+  type: 'open_task' | 'open_finding' | 'refresh' | string;
+  label?: string;
+  task_id?: string;
+  ws_id?: string;
+  seq_no?: number | null;
+  finding_id?: string;
+}
+
+export interface GlobalChatSession {
+  chat_id: string;
+  title: string;
+  auto_titled?: boolean;
+  pinned?: boolean;
+  created_at: number;
+  updated_at: number;
+  message_count: number;
+  preview?: string;
+}
+
+export interface GlobalChatMessage extends MainSessionMessage {
+  ui_actions?: GlobalChatUiAction[];
+  task_refs?: string[];
 }
 
 export interface MainSessionBrief {

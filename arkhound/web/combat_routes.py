@@ -60,6 +60,7 @@ from arkhound.web.finding_i18n import (
     resolve_localized_finding,
     translate_findings_to_zh,
 )
+from arkhound.web.global_chat import GlobalChatStore, run_global_chat_turn_stream
 from arkhound.web.main_session import (
     build_coordinator_brief,
     clear_session_messages,
@@ -190,6 +191,20 @@ class TranslateFindingsRequest(BaseModel):
     finding_ids: list[str] | None = None
     force: bool = False
     max_items: int = Field(default=20, ge=1, le=50)
+
+
+class GlobalChatCreateRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+
+
+class GlobalChatUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    pinned: bool | None = None
+
+
+class GlobalChatMessageRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=8000)
+    tier: int = Field(default=2, ge=1, le=3)
 
 
 class LiveTaskProcess:
@@ -3593,3 +3608,78 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             detail=f"host={host} · cookie={req.cookie_name}",
         )
         return {"saved": True, "host": host, "cookie_jar_exists": cookie_path.is_file()}
+
+    # ------------------------------------------------------------------
+    # 7. Global Agent Commander Chat (全局总控对话)
+    # ------------------------------------------------------------------
+    chat_store = GlobalChatStore(runtime.runs_dir.parent / ".arkhound_chats")
+
+    @app.get("/api/chats")
+    def api_list_chats() -> dict[str, Any]:
+        return {"chats": chat_store.list_chats()}
+
+    @app.post("/api/chats")
+    def api_create_chat(req: GlobalChatCreateRequest | None = None) -> dict[str, Any]:
+        rec = chat_store.create_chat(title=req.title if req else None)
+        return {"chat": rec}
+
+    @app.get("/api/chats/{chat_id}")
+    def api_get_chat(chat_id: str) -> dict[str, Any]:
+        try:
+            rec = chat_store.get_chat(chat_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not rec:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+        return {"chat": rec, "messages": chat_store.read_messages(chat_id)}
+
+    @app.patch("/api/chats/{chat_id}")
+    def api_update_chat(chat_id: str, req: GlobalChatUpdateRequest) -> dict[str, Any]:
+        rec = chat_store.update_chat(chat_id, title=req.title, pinned=req.pinned)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+        return {"chat": rec}
+
+    @app.delete("/api/chats/{chat_id}")
+    def api_delete_chat(chat_id: str) -> dict[str, Any]:
+        try:
+            ok = chat_store.delete_chat(chat_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not ok:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+        return {"deleted": True, "chat_id": chat_id}
+
+    @app.post("/api/chats/{chat_id}/clear")
+    def api_clear_chat(chat_id: str) -> dict[str, Any]:
+        if not chat_store.clear_messages(chat_id):
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+        return {"cleared": True, "chat_id": chat_id}
+
+    @app.post("/api/chats/{chat_id}/stream")
+    async def api_stream_chat_message(chat_id: str, req: GlobalChatMessageRequest) -> StreamingResponse:
+        rec = chat_store.get_chat(chat_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Chat session not found.")
+        cfg = _active_cfg()
+
+        async def _events() -> AsyncIterator[str]:
+            try:
+                async for ev in run_global_chat_turn_stream(
+                    app,
+                    runtime,
+                    cfg,
+                    chat_store,
+                    chat_id=chat_id,
+                    user_message=req.message,
+                    tier=req.tier,
+                ):
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            except Exception as exc:
+                yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
