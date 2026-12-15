@@ -77,6 +77,26 @@ export const api = {
   tasks: () => fetchJson<{ tasks: CombatTask[] }>('/api/tasks'),
   taskMission: (ws: string, taskId?: string) =>
     fetchJson<TaskMissionData>('/api/tasks/mission', { ws, task_id: taskId }),
+  submitCandidateDirect: (payload: {
+    ws_id: string;
+    finding_id: string;
+    game_id: number;
+    challenge_id: number;
+    level: number;
+    answer?: string;
+    track_id?: string | null;
+  }) =>
+    postJson<{
+      ok: boolean;
+      submission_id: string;
+      level: number;
+      answer: string;
+      status_label: string;
+      track_id?: string | null;
+      ban_detected?: boolean;
+      response?: Record<string, unknown>;
+      error?: string;
+    }>('/api/tasks/submit-candidate', payload),
   taskMainSession: (ws: string, taskId?: string) =>
     fetchJson<MainSessionData>('/api/tasks/main-session', { ws, task_id: taskId }),
   sendMainSessionMessage: (payload: { ws_id: string; task_id?: string; message: string; tier?: number }) =>

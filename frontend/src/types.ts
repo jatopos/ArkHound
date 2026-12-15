@@ -161,6 +161,23 @@ export interface SubmissionsResponse {
   submissions: SubmissionRecord[];
 }
 
+export interface SubmittableCandidate {
+  rank: number;
+  finding_id: string;
+  node_id: string;
+  repo: string;
+  title: string;
+  severity_est: string;
+  confidence: number;
+  onsite_score: number;
+  l1: string;
+  l2: string | null;
+  l3: string | null;
+  platform_track: string | null;
+  submit_attempts: number;
+  falsify_reason: string;
+}
+
 export interface TaskMissionWorker {
   session_id: string;
   pattern: string;
@@ -195,6 +212,13 @@ export interface TaskMissionData {
   task_id: string | null;
   status: string;
   is_running: boolean;
+  task_meta?: {
+    kind: string;
+    repo: string;
+    game_id: number | null;
+    challenge_id: number | null;
+    auto_submit: boolean;
+  };
   stages: {
     mapping: {
       status: string;
@@ -227,6 +251,7 @@ export interface TaskMissionData {
     };
   };
   workers: TaskMissionWorker[];
+  submittable_candidates?: SubmittableCandidate[];
   submissions?: SubmissionRecord[];
   events: TaskMissionEvent[];
   raw_log_stats: {

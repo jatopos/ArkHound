@@ -516,8 +516,8 @@ export function ContestArenaView({
                 [
                   ['ALL', isZh ? '全部' : 'All'],
                   ['ACCEPTED', isZh ? '命中通过' : 'Accepted'],
-                  ['BLOCKED', isZh ? '风控/未命中' : 'Blocked / Wrong'],
-                  ['DRY_RUN', isZh ? '安全预演' : 'Dry-Run'],
+                  ['BLOCKED', isZh ? '受阻/未命中' : 'Blocked / Wrong'],
+                  ['DRY_RUN', isZh ? '待人工提交' : 'Manual Queue'],
                 ] as const
               ).map(([k, lbl]) => (
                 <button

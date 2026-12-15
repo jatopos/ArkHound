@@ -44,7 +44,6 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
   const [gameId, setGameId] = useState(2);
   const [challengeId, setChallengeId] = useState(141);
   const [live, setLive] = useState(false);
-  const [allowCooldown, setAllowCooldown] = useState(true);
 
   // Shared budget
   const [title, setTitle] = useState('');
@@ -66,7 +65,6 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
     setGameId(preset?.game_id ?? 2);
     setChallengeId(preset?.challenge_id ?? 141);
     setLive(Boolean(preset?.live));
-    setAllowCooldown(preset?.allow_cooldown ?? true);
 
     // Fetch live contests silently for convenient game_id dropdown
     api
@@ -108,7 +106,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
         payload.kind = contestScope === 'all' ? 'compete_all' : 'compete';
         payload.game_id = gameId;
         payload.live = live;
-        payload.allow_cooldown = allowCooldown;
+        payload.allow_cooldown = live;
         if (contestScope === 'single') {
           payload.challenge_id = challengeId;
           payload.repo = repo;
@@ -363,7 +361,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
               )}
 
               <div>
-                <div className="mb-1 font-medium text-[#57534e]">{isZh ? '提交模式' : 'Submission Mode'}</div>
+                <div className="mb-1 font-medium text-[#57534e]">{isZh ? '提交方式' : 'Submission Mode'}</div>
                 <div className="grid grid-cols-2 rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 text-[11px]">
                   <button
                     type="button"
@@ -372,7 +370,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
                       !live ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
                     }`}
                   >
-                    {isZh ? '安全预演 (Dry-Run)' : 'Safe Dry-Run'}
+                    {isZh ? '人工提交' : 'Manual Submit'}
                   </button>
                   <button
                     type="button"
@@ -381,33 +379,19 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
                       live ? 'bg-[#b83b24] text-white shadow-2xs' : 'text-[#78716c]'
                     }`}
                   >
-                    {isZh ? '实战自动提交 (Live)' : 'Live Auto-Submit'}
+                    {isZh ? '自动提交' : 'Auto Submit'}
                   </button>
                 </div>
+                <div className="mt-1.5 text-[11px] text-[#78716c]">
+                  {live
+                    ? isZh
+                      ? '自动按优先级依次提交；如触发平台冷却将自动等待至冷却结束再继续提交（遇到封禁/锁定立即止损）。'
+                      : 'Submits ranked findings automatically; waits out platform cooldown and resumes (halts on ban/lock).'
+                    : isZh
+                    ? '仅执行审计与证伪，任务完成后在作战室展示「可提交候选列表」，由你人工挑选一键提交。'
+                    : 'Audits and falsifies only; displays the ranked Submittable Candidates list upon completion for 1-click manual submit.'}
+                </div>
               </div>
-
-              {live && (
-                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-[#e6e2d8] bg-[#faf8f4] px-3 py-2.5 text-[11.5px] text-[#44403c]">
-                  <input
-                    type="checkbox"
-                    checked={allowCooldown}
-                    onChange={(e) => setAllowCooldown(e.target.checked)}
-                    className="mt-0.5 accent-[#18181b]"
-                  />
-                  <div>
-                    <div className="font-semibold text-[#18181b]">
-                      {isZh
-                        ? '取消防冷却提前拦截，进入冷却后自动等待并继续提交'
-                        : 'Disable pre-cooldown stop; wait out cooldown and resume automatically'}
-                    </div>
-                    <div className="mt-0.5 text-[10.5px] text-[#78716c]">
-                      {isZh
-                        ? '不再在 wrongCount=N-1 时提前中止；如触发平台冷却将自动等待至冷却结束再续交（遇到封禁/锁定仍立即止损）。'
-                        : 'Uses remaining quota and sleeps until cooldownUntil expires before resuming (still halts immediately on ban/lock).'}
-                    </div>
-                  </div>
-                </label>
-              )}
             </div>
           )}
 

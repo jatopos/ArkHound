@@ -48,7 +48,7 @@ function statusMeta(status: string, isZh: boolean): { label: string; cls: string
       };
     case 'DRY_RUN':
       return {
-        label: isZh ? '安全预演' : 'Dry-Run',
+        label: isZh ? '待人工提交' : 'Manual Ready',
         cls: 'border-[#c7d4f2] bg-[#eef2fb] text-[#1e40af]',
         rail: 'border-l-[#1e40af]',
       };
@@ -119,12 +119,12 @@ export function SubmissionRecordsList({ records, compact = false, onOpenFinding,
                 <span className="rounded border border-[#e6e2d8] bg-[#faf8f4] px-1.5 py-0.5 font-mono text-[10px] text-[#57534e]">
                   {rec.source === 'approval_gate'
                     ? isZh
-                      ? '审批闸门'
-                      : 'Approval Gate'
+                      ? '人工提交'
+                      : 'Manual Submit'
                     : rec.dry_run
                     ? isZh
-                      ? '自动预演'
-                      : 'Auto Dry-Run'
+                      ? '人工模式候选'
+                      : 'Manual Candidate'
                     : isZh
                     ? '自动提交'
                     : 'Auto Submit'}

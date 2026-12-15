@@ -39,7 +39,7 @@ from arkhound.adapters.platform_client import (
 )
 from arkhound.adapters.report_packager import ComplianceViolationError, ReportPackager
 from arkhound.config import load_config
-from arkhound.controller.competition_mode import _infer_repo_target
+from arkhound.controller.competition_mode import _infer_repo_target, rank_onsite_candidates
 from arkhound.controller.observer import Observer, extract_json_payload
 from arkhound.controller.state_db import FindingRecord, StateDB
 from arkhound.harness.model_router import VOIModelRouter
@@ -113,6 +113,16 @@ class MainSessionMessageRequest(BaseModel):
     task_id: str | None = None
     message: str = Field(..., min_length=1, max_length=8000)
     tier: int = Field(default=2, ge=1, le=3)
+
+
+class DirectSubmitCandidateRequest(BaseModel):
+    ws_id: str = Field(..., min_length=1, max_length=200)
+    finding_id: str = Field(..., min_length=1, max_length=100)
+    game_id: int
+    challenge_id: int
+    level: int = Field(..., ge=1, le=3)
+    answer: str | None = Field(default=None, max_length=300)
+    track_id: str | None = None
 
 
 class LiveTaskProcess:
@@ -242,8 +252,8 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             if req.archetype:
                 cmd += ["--archetype", req.archetype]
             if req.live:
-                cmd.append("--live")
-            if req.allow_cooldown:
+                cmd += ["--live", "--allow-cooldown"]
+            elif req.allow_cooldown:
                 cmd.append("--allow-cooldown")
         elif req.kind == "compete_all":
             if req.game_id is None:
@@ -262,8 +272,8 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             if req.max_challenges:
                 cmd += ["--max-challenges", str(req.max_challenges)]
             if req.live:
-                cmd.append("--live")
-            if req.allow_cooldown:
+                cmd += ["--live", "--allow-cooldown"]
+            elif req.allow_cooldown:
                 cmd.append("--allow-cooldown")
         elif req.kind == "bisect":
             if not req.repo or not req.file_path or not req.line or not req.predicate:
@@ -807,6 +817,99 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
         }
         return {"summary": summary, "submissions": sliced}
 
+    @app.post("/api/tasks/submit-candidate")
+    async def api_submit_candidate_direct(req: DirectSubmitCandidateRequest) -> dict[str, Any]:
+        """Manually submit a single SURVIVED finding (L1/L2/L3) directly from the task's
+        Submittable Candidates list, recording the receipt into console submission history.
+        """
+        ws_info = runtime.get_workspace(req.ws_id)
+        cfg = _active_cfg()
+        db = StateDB(ws_info.db_path)
+        client = CompetitionPlatformClient(cfg, db)
+        try:
+            matches = [f for f in db.list_findings() if f["finding_id"] == req.finding_id]
+            if not matches:
+                raise HTTPException(status_code=404, detail=f"Finding {req.finding_id} not found.")
+            f = matches[0]
+            if req.answer and req.answer.strip():
+                answer = req.answer.strip()
+            elif req.level == 1:
+                answer = f"{str(f['file_path']).replace(chr(92), '/').lstrip('/')}:{int(f['trigger_line'])}"
+            elif req.level == 2:
+                if not f.get("intro_commit"):
+                    raise HTTPException(status_code=400, detail="Finding has no L2 intro_commit yet; run SemBisect first.")
+                answer = str(f["intro_commit"]).strip()
+            else:
+                if not f.get("cwe_id"):
+                    raise HTTPException(status_code=400, detail="Finding has no L3 CWE ID.")
+                answer = str(f["cwe_id"]).strip().upper()
+
+            apr = ops.enqueue_approval(
+                ws_id=ws_info.ws_id,
+                finding_id=req.finding_id,
+                repo=str(f["repo"]),
+                game_id=req.game_id,
+                challenge_id=req.challenge_id,
+                level=req.level,
+                answer=answer,
+                title=str(f["title"]),
+                cwe_id=f.get("cwe_id"),
+                confidence=float(f.get("confidence") or 0.5),
+                track_id=req.track_id or f.get("platform_track"),
+            )
+            try:
+                res = await client.submit_level(
+                    game_id=req.game_id,
+                    challenge_id=req.challenge_id,
+                    finding_id=req.finding_id,
+                    level=req.level,
+                    answer=answer,
+                    track_id_override=req.track_id or f.get("platform_track"),
+                    dry_run=False,
+                    poll=True,
+                )
+                polled = res.get("polledStatus") if isinstance(res.get("polledStatus"), dict) else {}
+                st_label = str(polled.get("status") or res.get("message") or "Submitted")
+                ret_track = res.get("trackId") or res.get("activeTrackId") or polled.get("trackId") or polled.get("activeTrackId")
+                ops.decide_approval(apr["approval_id"], status="SUBMITTED", response=res)
+                ops.log_activity(
+                    category="submission",
+                    severity="ok" if st_label in {"Accepted", "FlagSubmitted"} else "warn",
+                    title=f"人工提交 #{req.challenge_id} L{req.level} · {st_label}",
+                    detail=f"{answer}" + (f" · track={ret_track}" if ret_track else ""),
+                    ref_id=apr["approval_id"],
+                )
+                return {
+                    "ok": True,
+                    "submission_id": apr["approval_id"],
+                    "level": req.level,
+                    "answer": answer,
+                    "status_label": st_label,
+                    "track_id": str(ret_track) if ret_track else (req.track_id or f.get("platform_track")),
+                    "ban_detected": bool(res.get("banDetected")),
+                    "response": res,
+                }
+            except SubmissionGuardError as exc:
+                ops.decide_approval(apr["approval_id"], status="FAILED", response={"error": str(exc)})
+                ops.log_activity(
+                    category="submission",
+                    severity="warn",
+                    title=f"人工提交受阻 #{req.challenge_id} L{req.level}",
+                    detail=str(exc)[:180],
+                    ref_id=apr["approval_id"],
+                )
+                return {
+                    "ok": False,
+                    "submission_id": apr["approval_id"],
+                    "level": req.level,
+                    "answer": answer,
+                    "status_label": "Blocked",
+                    "error": str(exc),
+                }
+        finally:
+            await client.aclose()
+            db.close()
+
     @app.get("/api/tasks/main-session")
     def api_get_main_session(
         ws: str = Query(...),
@@ -1185,7 +1288,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                         "kind": "submission",
                         "severity": "info" if is_dry else "ok",
                         "ts": fin_ts + 0.1 + idx_s * 0.01,
-                        "title": f"{'预演校验候选 (Dry-Run)' if is_dry else '已执行平台提交'} · {l3 or 'Candidate'}",
+                        "title": f"{'已生成可提交候选（人工模式）' if is_dry else '已自动提交平台'} · {l3 or 'Candidate'}",
                         "subtitle": f"L1: {l1}" + (f" · L2: {str(sub.get('l2'))[:12]}" if sub.get("l2") else ""),
                         "detail": f"onsite_score={sub.get('onsite_score')}" if sub.get("onsite_score") is not None else "",
                         "finding_id": fid,
@@ -1241,11 +1344,48 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
 
         task_submissions = _collect_task_submissions(ws_info.ws_id, ws_dir, task_rec, result_summary=result_summary)
 
+        # Build ranked Submittable Candidates list from all SURVIVED findings in this task
+        survived_rows = [f for f in findings if f["falsify_verdict"] == "SURVIVED"]
+        ranked_survived = rank_onsite_candidates(survived_rows, max_per_cluster=3, max_total=30)
+        submittable_candidates: list[dict[str, Any]] = []
+        for idx_c, f in enumerate(ranked_survived, start=1):
+            rel_fp = str(f.get("file_path") or "").replace("\\", "/").lstrip("/")
+            trig = int(f.get("trigger_line") or 0)
+            submittable_candidates.append(
+                {
+                    "rank": idx_c,
+                    "finding_id": f["finding_id"],
+                    "node_id": f["node_id"],
+                    "repo": f["repo"],
+                    "title": f["title"],
+                    "severity_est": f.get("severity_est") or "MEDIUM",
+                    "confidence": float(f.get("confidence") or 0.0),
+                    "onsite_score": float(f.get("_onsite_score") or 0.0),
+                    "l1": f"{rel_fp}:{trig}" if rel_fp and trig > 0 else "",
+                    "l2": f.get("intro_commit"),
+                    "l3": f.get("cwe_id"),
+                    "platform_track": f.get("platform_track"),
+                    "submit_attempts": int(f.get("submit_attempts") or 0),
+                    "falsify_reason": str(f.get("falsify_reason") or "")[:180],
+                }
+            )
+
+        cfg_now = _active_cfg()
+        bound_game_id = cfg_dict.get("game_id") or (result_summary.get("game_id") if isinstance(result_summary, dict) else None) or cfg_now.platform.game_id
+        bound_challenge_id = cfg_dict.get("challenge_id") or (result_summary.get("challenge_id") if isinstance(result_summary, dict) else None)
+
         return {
             "ws_id": ws_info.ws_id,
             "task_id": task_rec["task_id"] if task_rec else task_id,
             "status": "running" if is_running else (task_rec["status"] if task_rec else "completed"),
             "is_running": is_running,
+            "task_meta": {
+                "kind": task_rec["kind"] if task_rec else "audit",
+                "repo": (task_rec.get("repo") if task_rec else None) or (repos[0] if repos else ""),
+                "game_id": int(bound_game_id) if bound_game_id is not None else None,
+                "challenge_id": int(bound_challenge_id) if bound_challenge_id is not None else None,
+                "auto_submit": bool(cfg_dict.get("live")),
+            },
             "stages": {
                 "mapping": {
                     "status": stage_map_status,
@@ -1278,6 +1418,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 },
             },
             "workers": workers,
+            "submittable_candidates": submittable_candidates,
             "submissions": task_submissions,
             "events": events[:80],
             "raw_log_stats": {
