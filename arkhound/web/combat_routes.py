@@ -48,6 +48,10 @@ from arkhound.harness.model_router import VOIModelRouter
 from arkhound.harness.patterns import build_falsifier_task
 from arkhound.harness.runner import WorkerRunner
 from arkhound.infra.git_archaeology.advisory_mirror import AdvisoryMirror
+from arkhound.infra.git_archaeology.git_hydrator import (
+    hydrate_repo_git,
+    resolve_existing_git_repo,
+)
 from arkhound.infra.l2_l3_explorer import (
     explore_l2_round,
     explore_l3_round,
@@ -177,6 +181,12 @@ class RepoManageRequest(BaseModel):
     archetype: str = Field(default="SA_IPC", max_length=40)
     subdir: str | None = Field(default=None, max_length=300)
     baseline_ref: str | None = Field(default=None, max_length=120)
+
+
+class HydrateRepoGitRequest(BaseModel):
+    repo: str = Field(..., min_length=1, max_length=160)
+    remote_url: str | None = Field(default=None, max_length=500)
+    force: bool = False
 
 
 class DiscoverModelsRequest(BaseModel):
@@ -2927,6 +2937,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             seen.add(r.name)
             p = cfg.resolve_repo_path(r.name)
             exists = p.exists()
+            git_p, git_source = resolve_existing_git_repo(cfg, r.name)
             cov = cov_by_repo.get(r.name, {})
             items.append(
                 {
@@ -2937,7 +2948,9 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "baseline_ref": r.baseline_ref or cfg.release_tag,
                     "registered": True,
                     "source_exists": exists,
-                    "git_head": _git_short_head(p) if exists else None,
+                    "has_git": git_p is not None,
+                    "git_source": git_source,
+                    "git_head": _git_short_head(git_p) if git_p else None,
                     "nodes_total": int(cov.get("total", 0)),
                     "nodes_covered": int(cov.get("covered", 0)),
                     "pre_auth_nodes": int(cov.get("pre_auth_nodes", 0)),
@@ -2965,6 +2978,8 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                                 "baseline_ref": cfg.release_tag,
                                 "registered": False,
                                 "source_exists": True,
+                                "has_git": True,
+                                "git_source": "inline",
                                 "git_head": _git_short_head(d),
                                 "nodes_total": int(cov.get("total", 0)),
                                 "nodes_covered": int(cov.get("covered", 0)),
@@ -3209,6 +3224,62 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
         ops.log_activity(category="repos", severity="info", title=msg, detail=str(existing.get("ohos_source_root") or ""), ref_id=name)
         refreshed = api_repos(ws=ws)
         return {**refreshed, "ok": True, "message": msg}
+
+    @app.post("/api/repos/hydrate-git")
+    async def api_hydrate_repo_git(
+        req: HydrateRepoGitRequest,
+        ws: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Manually hydrate full `.git` history for a gitless tarball repo into `.arkhound_git_cache/`."""
+        cfg = _active_cfg()
+        repo_name = req.repo.strip()
+        rel_path = None
+        for r in cfg.repos:
+            if r.name == repo_name:
+                rel_path = r.rel_path
+                break
+
+        res = await asyncio.to_thread(
+            hydrate_repo_git,
+            cfg,
+            repo_name,
+            rel_path=rel_path,
+            remote_url=req.remote_url,
+            force=req.force,
+        )
+
+        # Persist git_repo_path into config.yaml when the repo is registered & hydrated into cache
+        if res.ok and res.git_repo_path and res.source_kind == "hydrated_cache":
+            target_cfg = runtime.config_path
+            if target_cfg and target_cfg.is_file() and target_cfg.name != "config.example.yaml":
+                try:
+                    existing = yaml.safe_load(target_cfg.read_text(encoding="utf-8")) or {}
+                    updated = False
+                    for r in existing.get("repos") or []:
+                        if isinstance(r, dict) and str(r.get("name") or "") == repo_name:
+                            r["git_repo_path"] = res.git_repo_path
+                            updated = True
+                            break
+                    if updated:
+                        tmp_cfg = target_cfg.with_suffix(".yaml.tmp")
+                        tmp_cfg.write_text(
+                            yaml.safe_dump(existing, allow_unicode=True, sort_keys=False),
+                            encoding="utf-8",
+                        )
+                        tmp_cfg.replace(target_cfg)
+                        runtime.cfg = runtime._try_load_config(target_cfg)
+                except Exception:
+                    pass
+
+        ops.log_activity(
+            category="repos",
+            severity="ok" if res.ok else "warn",
+            title=f"补齐 .git 历史：{repo_name}" if res.ok else f"补齐 .git 失败：{repo_name}",
+            detail=f"head={res.git_head} ({res.source_kind}, {res.elapsed_s:.1f}s)" if res.ok else (res.error or ""),
+            ref_id=repo_name,
+        )
+        refreshed = api_repos(ws=ws)
+        return {**refreshed, "hydrate": res.to_dict(), "ok": res.ok, "error": res.error}
 
     @app.get("/api/repos/{repo_name}/subdirs")
     def api_repo_subdirs(repo_name: str) -> dict[str, Any]:

@@ -23,7 +23,7 @@ from arkhound.controller.observer import extract_json_payload
 from arkhound.eval import evaluate_nday_benchmark, render_stats_html, render_stats_markdown
 from arkhound.harness import VOIModelRouter
 from arkhound.harness.patterns import build_sem_bisect_prompt
-from arkhound.infra.git_archaeology import AdvisoryMirror, SemBisectEngine
+from arkhound.infra.git_archaeology import AdvisoryMirror, SemBisectEngine, ensure_git_repo_ready
 from arkhound.infra.trust_slam import TrustSlamCartographer
 
 
@@ -305,7 +305,10 @@ def _cmd_platform(args: argparse.Namespace) -> int:
 def _cmd_bisect(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     db = StateDB(cfg.db_path)
-    repo_root = Path(args.repo_path) if args.repo_path else cfg.resolve_repo_path(args.repo)
+    if args.repo_path:
+        repo_root = Path(args.repo_path)
+    else:
+        repo_root = ensure_git_repo_ready(cfg, args.repo) or cfg.resolve_git_repo_path(args.repo)
     engine = SemBisectEngine(repo_root)
 
     async def _run() -> None:

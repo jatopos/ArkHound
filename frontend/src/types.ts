@@ -546,6 +546,8 @@ export interface RepoAsset {
   baseline_ref: string;
   registered?: boolean;
   source_exists: boolean;
+  has_git?: boolean;
+  git_source?: 'inline' | 'hydrated_cache' | 'missing' | string;
   git_head: string | null;
   nodes_total: number;
   nodes_covered: number;

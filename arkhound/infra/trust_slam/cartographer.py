@@ -393,9 +393,13 @@ class TrustSlamCartographer:
         head_ref: str = "HEAD",
     ) -> list[SurfaceNode]:
         """Incremental PR-Delta CI mode: isolate only trust-boundary nodes touched by a git diff."""
-        repo_root = self.cfg.resolve_repo_path(target.name)
+        from arkhound.infra.git_archaeology.git_hydrator import ensure_git_repo_ready
+
+        git_root = ensure_git_repo_ready(self.cfg, target.name, rel_path=target.rel_path) or self.cfg.resolve_repo_path(
+            target.name
+        )
         proc = subprocess.run(
-            ["git", "-C", str(repo_root), "diff", "--unified=0", f"{base_ref}..{head_ref}"],
+            ["git", "-C", str(git_root), "diff", "--unified=0", f"{base_ref}..{head_ref}"],
             capture_output=True,
             text=True,
             encoding="utf-8",

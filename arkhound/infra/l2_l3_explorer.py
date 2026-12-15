@@ -33,6 +33,7 @@ from arkhound.config import AppConfig
 from arkhound.controller.observer import extract_json_payload
 from arkhound.controller.state_db import FindingRecord, StateDB
 from arkhound.harness.model_router import VOIModelRouter
+from arkhound.infra.git_archaeology.git_hydrator import async_ensure_git_repo_ready
 from arkhound.infra.git_archaeology.sem_bisect import SHA40_RE, SemBisectEngine
 
 logger = logging.getLogger(__name__)
@@ -587,8 +588,8 @@ async def explore_l2_round(
     ]
     next_round = int(entry.get("l2_rounds") or 0) + 1
 
-    git_root = cfg.resolve_git_repo_path(repo)
-    if not (git_root / ".git").exists():
+    git_root = await async_ensure_git_repo_ready(cfg, repo)
+    if git_root is None or not (git_root / ".git").exists():
         return {
             "finding_id": fid,
             "level": 2,
@@ -597,7 +598,7 @@ async def explore_l2_round(
             "all_candidates": existing_list,
             "exhausted": True,
             "cost_usd": 0.0,
-            "note": f"仓库 {repo} 本地未找到 .git 历史目录（{git_root}）",
+            "note": f"仓库 {repo} 本地未找到 .git 历史且自动拉取失败，请检查网络或在「代码仓资产」手动指定远端地址补齐。",
         }
 
     engine = SemBisectEngine(git_root)

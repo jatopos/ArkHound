@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  DownloadCloud,
   FolderPlus,
+  GitBranch,
   GitCompare,
   Layers,
   Loader2,
@@ -182,6 +184,33 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
           ? `重新解析完成，共扫描 ${res.discovered_count} 个代码仓`
           : `Rescanned ${res.discovered_count} repos`,
       });
+    } catch (err) {
+      setStatusMsg({ ok: false, text: String(err) });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleHydrateGit = async (r: RepoAsset) => {
+    if (busyKey) return;
+    setBusyKey(`git-${r.name}`);
+    setStatusMsg(null);
+    try {
+      const res = await api.hydrateRepoGit({ repo: r.name }, ws || undefined);
+      applyPayload(res);
+      if (res.ok) {
+        setStatusMsg({
+          ok: true,
+          text: isZh
+            ? `已为 ${r.name} 补齐 .git 历史（HEAD: ${res.hydrate.git_head || 'OK'}，耗时 ${res.hydrate.elapsed_s}s），现已支持 SemBisect L2 与 PR-Delta`
+            : `Hydrated .git for ${r.name} (HEAD: ${res.hydrate.git_head}, ${res.hydrate.elapsed_s}s)`,
+        });
+      } else {
+        setStatusMsg({
+          ok: false,
+          text: isZh ? `补齐 .git 失败（${r.name}）：${res.error || '未知错误'}` : `Failed: ${res.error}`,
+        });
+      }
     } catch (err) {
       setStatusMsg({ ok: false, text: String(err) });
     } finally {
@@ -619,11 +648,54 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                       {r.source_exists ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
                       {r.source_exists ? (isZh ? '源码就绪' : 'Source OK') : isZh ? '本地缺失' : 'Missing'}
                     </span>
-                    {r.git_head && (
-                      <span className="rounded border border-[#e6e2d8] bg-[#faf8f4] px-1.5 py-0.5 text-[#57534e]">
-                        git:{r.git_head}
+                    {r.git_head ? (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${
+                          r.git_source === 'hydrated_cache'
+                            ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
+                            : 'border-[#e6e2d8] bg-[#faf8f4] text-[#57534e]'
+                        }`}
+                        title={
+                          r.git_source === 'hydrated_cache'
+                            ? isZh
+                              ? '已通过 .arkhound_git_cache 自动/手动补齐完整 Git 历史'
+                              : 'Hydrated in .arkhound_git_cache'
+                            : undefined
+                        }
+                      >
+                        <GitBranch className="h-2.5 w-2.5" />
+                        {r.git_source === 'hydrated_cache'
+                          ? isZh
+                            ? `git缓存:${r.git_head}`
+                            : `cache:${r.git_head}`
+                          : `git:${r.git_head}`}
                       </span>
-                    )}
+                    ) : r.source_exists ? (
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void handleHydrateGit(r)}
+                        title={
+                          isZh
+                            ? '该源码目录无 .git（如全量 tar.gz 包）；点击立即拉取该仓完整 .git 历史到缓存，或触发 L2/PR-Delta 时自动补齐'
+                            : 'No .git history in source dir; click to hydrate into cache'
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-[#ecd5a7] bg-[#fdf4e3] px-1.5 py-0.5 text-[10px] font-semibold text-[#945611] hover:border-[#945611] disabled:opacity-50"
+                      >
+                        {busyKey === `git-${r.name}` ? (
+                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                        ) : (
+                          <DownloadCloud className="h-2.5 w-2.5" />
+                        )}
+                        {busyKey === `git-${r.name}`
+                          ? isZh
+                            ? '正在拉取 .git...'
+                            : 'Hydrating...'
+                          : isZh
+                          ? '无 .git · 补齐历史'
+                          : 'Hydrate .git'}
+                      </button>
+                    ) : null}
                     {r.baseline_ref && (
                       <span className="truncate max-w-[140px] rounded border border-[#e6e2d8] bg-white px-1.5 py-0.5 text-[#78716c]">
                         {r.baseline_ref}

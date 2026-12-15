@@ -23,7 +23,12 @@ from arkhound.harness.patterns import (
     build_triage_task,
 )
 from arkhound.harness.runner import WorkerRunner
-from arkhound.infra.git_archaeology import AdvisoryMirror, BisectResult, SemBisectEngine
+from arkhound.infra.git_archaeology import (
+    AdvisoryMirror,
+    BisectResult,
+    SemBisectEngine,
+    async_ensure_git_repo_ready,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,8 +103,8 @@ class CyberneticScheduler:
 
     async def bisect_finding_full(self, finding: FindingRecord, *, symbol_hint: str | None = None) -> BisectResult | None:
         """On-demand lazy O(log k) SemBisect-Blame returning full BisectResult (introducing + blame anchor + exposure hint)."""
-        git_root = self.cfg.resolve_git_repo_path(finding.repo)
-        if not (git_root / ".git").exists():
+        git_root = await async_ensure_git_repo_ready(self.cfg, finding.repo)
+        if git_root is None or not (git_root / ".git").exists():
             return None
         git_engine = SemBisectEngine(git_root)
         baseline_ref = self.cfg.resolve_baseline_ref(finding.repo)
@@ -410,6 +415,12 @@ class CyberneticScheduler:
                     )
                     finding.upstream_status = up_res.status
 
+                if run_bisect:
+                    if not (git_root / ".git").exists():
+                        hydrated = await async_ensure_git_repo_ready(self.cfg, node.repo)
+                        if hydrated is not None:
+                            git_root = hydrated
+                            git_engine = SemBisectEngine(git_root)
                 if run_bisect and (git_root / ".git").exists():
                     bisect_res = await git_engine.semantic_bisect(
                         ref=baseline_ref,

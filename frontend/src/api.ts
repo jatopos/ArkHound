@@ -355,6 +355,29 @@ export const api = {
     fetchJson<{ repo: string; exists: boolean; subdirs: string[] }>(
       `/api/repos/${encodeURIComponent(repo)}/subdirs`
     ),
+  hydrateRepoGit: (
+    payload: { repo: string; remote_url?: string; force?: boolean },
+    ws?: string
+  ) =>
+    postJson<{
+      ok: boolean;
+      error?: string | null;
+      hydrate: {
+        ok: boolean;
+        repo: string;
+        git_repo_path: string | null;
+        git_head: string | null;
+        remote_url: string | null;
+        already_present: boolean;
+        source_kind: string;
+        elapsed_s: number;
+        error?: string | null;
+      };
+      ohos_source_root: string;
+      sepolicy_exists: boolean;
+      profiles?: SourceProfile[];
+      repos: RepoAsset[];
+    }>('/api/repos/hydrate-git', payload, ws ? { ws } : undefined),
 
   // Settings & Diagnostics
   getSettings: () => fetchJson<SettingsData>('/api/settings'),

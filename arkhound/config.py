@@ -140,7 +140,20 @@ class AppConfig:
         for repo in self.repos:
             if repo.name == repo_name and repo.git_repo_path:
                 return Path(repo.git_repo_path)
-        return self.resolve_repo_path(repo_name)
+        src_path = self.resolve_repo_path(repo_name)
+        if (src_path / ".git").exists():
+            return src_path
+        # Check shared hydrated .git cache when tarball source has no inline .git
+        env_cache = os.environ.get("ARKHOUND_GIT_CACHE_DIR", "").strip()
+        if env_cache:
+            cache_root = Path(env_cache).expanduser().resolve()
+        else:
+            ws = self.workspace_root.resolve()
+            cache_root = (ws.parent.parent / ".arkhound_git_cache") if ws.parent.name == "runs" else (ws / ".arkhound_git_cache")
+        cached = cache_root / repo_name
+        if (cached / ".git").exists():
+            return cached
+        return src_path
 
     def resolve_baseline_ref(self, repo_name: str) -> str:
         for repo in self.repos:

@@ -228,19 +228,20 @@ GLOBAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "manage_repos",
-            "description": "管理代码仓与源码路径：列举某仓库子目录(list_subdirs)、添加/移除代码仓(add_repo/remove_repo)、切换源码根目录(switch_source_root)。",
+            "description": "管理代码仓与源码路径：列举某仓库子目录(list_subdirs)、添加/移除代码仓(add_repo/remove_repo)、切换源码根目录(switch_source_root)、手动补齐 .git 历史(hydrate_git)。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list_subdirs", "add_repo", "remove_repo", "switch_source_root"],
+                        "enum": ["list_subdirs", "add_repo", "remove_repo", "switch_source_root", "hydrate_git"],
                     },
-                    "repo": {"type": "string", "description": "仓库名（list_subdirs / add_repo / remove_repo 必填）"},
+                    "repo": {"type": "string", "description": "仓库名（list_subdirs / add_repo / remove_repo / hydrate_git 必填）"},
                     "rel_path": {"type": "string", "description": "add_repo 可选相对路径"},
                     "archetype": {"type": "string", "description": "add_repo 可选原型（SA_IPC / ENGINE_SUBDIR / NATIVE_SINK / DSOFTBUS_NET）"},
                     "ohos_source_root": {"type": "string", "description": "switch_source_root 必填：本地源码根目录绝对路径"},
                     "label": {"type": "string", "description": "switch_source_root 可选配置名称"},
+                    "remote_url": {"type": "string", "description": "hydrate_git 可选：自定义 Git 远端地址"},
                 },
                 "required": ["action"],
             },
@@ -893,6 +894,14 @@ async def _execute_global_tool(
                 r = await client.post(
                     "/api/repos/source-root",
                     json={"ohos_source_root": root_path, "label": args.get("label")},
+                )
+                ui_actions.append({"type": "refresh"})
+                return _compact_json(r.json() if r.status_code == 200 else {"error": r.text}), ui_actions
+            if action == "hydrate_git":
+                repo = str(args.get("repo") or "").strip()
+                r = await client.post(
+                    "/api/repos/hydrate-git",
+                    json={"repo": repo, "remote_url": args.get("remote_url")},
                 )
                 ui_actions.append({"type": "refresh"})
                 return _compact_json(r.json() if r.status_code == 200 else {"error": r.text}), ui_actions
