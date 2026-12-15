@@ -156,7 +156,7 @@ def build_coordinator_brief(
             if r["repo"]
         ]
         tel = conn.execute(
-            "SELECT COUNT(*) AS calls, COALESCE(SUM(cost_usd), 0.0) AS spend FROM telemetry"
+            "SELECT COUNT(*) AS calls, COALESCE(SUM(cost_usd), 0.0) AS spend FROM llm_telemetry"
         ).fetchone()
         findings = [
             dict(r)
@@ -289,7 +289,7 @@ def _dispatch_db_tool(db_path: Path, name: str, args: dict[str, Any]) -> str:
             ev_rows = conn.execute(
                 """
                 SELECT evidence_id, evidence_type, caller_context, raw_ref, structured_fact
-                FROM evidence
+                FROM evidence_ledger
                 WHERE node_id = ?
                 ORDER BY created_at DESC
                 LIMIT 12

@@ -208,6 +208,25 @@ class TestObservatoryWebAPI(unittest.TestCase):
         self.assertEqual(tasks_r.status_code, 200)
         self.assertGreaterEqual(len(tasks_r.json()["tasks"]), 2)
 
+        # Structured Mission Monitor & Per-Task Main Session endpoints
+        mission_r = self.client.get("/api/tasks/mission", params={"ws": "run_a"})
+        self.assertEqual(mission_r.status_code, 200)
+        m_data = mission_r.json()
+        self.assertEqual(m_data["stages"]["mapping"]["total_nodes"], 2)
+        self.assertEqual(m_data["stages"]["falsifying"]["survived"], 1)
+        self.assertGreaterEqual(len(m_data["workers"]), 1)
+        self.assertGreaterEqual(len(m_data["events"]), 1)
+
+        ms_r = self.client.get("/api/tasks/main-session", params={"ws": "run_a"})
+        self.assertEqual(ms_r.status_code, 200)
+        ms_data = ms_r.json()
+        self.assertEqual(ms_data["brief"]["survived_count"], 1)
+        self.assertEqual(ms_data["brief"]["total_calls"], 1)
+
+        from arkhound.web.main_session import _dispatch_db_tool
+        insp = _dispatch_db_tool(self.runs_dir / "run_a" / "arkhound.db", "inspect_finding", {"finding_id": "FND-TEST01"})
+        self.assertIn("Unlocked stream counter mutation", insp)
+
         repos_r = self.client.get("/api/repos", params={"ws": "run_a"})
         self.assertEqual(repos_r.status_code, 200)
 

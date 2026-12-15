@@ -676,7 +676,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd,
                     MIN(created_at) AS first_ts,
                     MAX(created_at) AS last_ts
-                FROM telemetry
+                FROM llm_telemetry
                 """
             ).fetchone()
             total_calls = int(tel_row["total_calls"] or 0)
