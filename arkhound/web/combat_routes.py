@@ -475,7 +475,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
     # ------------------------------------------------------------------
     @app.get("/api/tasks")
     def api_list_tasks() -> dict[str, Any]:
-        console_rows = ops.list_tasks(limit=60)
+        console_rows = ops.list_tasks(limit=500)
         seen_ws: set[str] = set()
         items: list[dict[str, Any]] = []
 
@@ -520,6 +520,13 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "metrics": {**c, "trace_count": traces},
                 }
             )
+
+        # Assign stable 1-based sequential numbers in chronological order (oldest = #1, newest = #N)
+        for seq_idx, item in enumerate(
+            sorted(items, key=lambda x: (float(x.get("created_at") or 0.0), str(x.get("task_id") or ""))),
+            start=1,
+        ):
+            item["seq_no"] = seq_idx
 
         items.sort(
             key=lambda x: (0 if x["status"] == "running" else 1, -float(x.get("created_at") or 0.0))

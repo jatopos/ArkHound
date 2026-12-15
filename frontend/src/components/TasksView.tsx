@@ -160,6 +160,11 @@ export function TasksView({
               </button>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
+                  {selectedTask.seq_no != null && (
+                    <span className="shrink-0 rounded bg-[#18181b] px-1.5 py-0.5 font-mono text-xs font-bold text-[#faf8f4]">
+                      #{selectedTask.seq_no}
+                    </span>
+                  )}
                   <h2 className="truncate font-editorial text-lg font-bold text-[#18181b]">
                     {selectedTask.title}
                   </h2>
@@ -363,7 +368,8 @@ export function TasksView({
           <table className="w-full text-left text-xs">
             <thead className="border-b border-[#e2ddd3] bg-[#faf8f4] font-mono text-[10px] text-[#78716c] uppercase">
               <tr>
-                <th className="px-4 py-2.5">{t('colTask')}</th>
+                <th className="w-16 px-4 py-2.5">{isZh ? '编号' : '#'}</th>
+                <th className="px-3 py-2.5">{t('colTask')}</th>
                 <th className="px-3 py-2.5">{t('colKind')}</th>
                 <th className="px-3 py-2.5">{t('colRepo')}</th>
                 <th className="px-3 py-2.5">{t('colStatus')}</th>
@@ -373,9 +379,14 @@ export function TasksView({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#ece8df]">
-              {filtered.map((tk) => (
+              {filtered.map((tk, idx) => (
                 <tr key={tk.task_id} className="hover:bg-[#faf8f4] transition">
-                  <td className="px-4 py-3">
+                  <td className="px-4 py-3 font-mono text-xs font-bold text-[#18181b]">
+                    <span className="inline-flex items-center justify-center rounded border border-[#dcd7cb] bg-[#f4f2ec] px-2 py-0.5">
+                      #{tk.seq_no ?? idx + 1}
+                    </span>
+                  </td>
+                  <td className="px-3 py-3">
                     <div className="font-semibold text-[#18181b]">{tk.title}</div>
                     <div className="font-mono text-[10px] text-[#8c857b]">
                       {tk.task_id} · {fmtAgo(tk.created_at)}

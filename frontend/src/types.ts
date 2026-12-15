@@ -286,6 +286,7 @@ export interface TaskMissionData {
 }
 
 export interface CombatTask {
+  seq_no?: number;
   task_id: string;
   title: string;
   kind: string;

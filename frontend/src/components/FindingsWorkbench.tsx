@@ -43,6 +43,7 @@ interface Props {
 }
 
 interface PickerTaskOption {
+  seq_no?: number;
   ws_id: string;
   title: string;
   repo: string;
@@ -209,6 +210,7 @@ export function FindingsWorkbench({
         const title = tk?.title ? cleanTaskTitle(tk.title, repo) : repo;
         const updatedAt = w.updated_at || tk?.created_at || 0;
         return {
+          seq_no: tk?.seq_no,
           ws_id: w.ws_id,
           title,
           repo,
@@ -247,7 +249,8 @@ export function FindingsWorkbench({
       if (onlyWithFindings && opt.archived && opt.ws_id !== ws) return false;
       if (pickerRepo && opt.repo !== pickerRepo) return false;
       if (kw) {
-        const hay = `${opt.title} ${opt.repo} ${opt.shortId} ${opt.ws_id}`.toLowerCase();
+        const seqStr = opt.seq_no != null ? `#${opt.seq_no} ${opt.seq_no}` : '';
+        const hay = `${seqStr} ${opt.title} ${opt.repo} ${opt.shortId} ${opt.ws_id}`.toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       return true;
@@ -603,6 +606,11 @@ export function FindingsWorkbench({
                 ) : activePickerOption ? (
                   <>
                     <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[#78716c]" />
+                    {activePickerOption.seq_no != null && (
+                      <span className="shrink-0 rounded bg-[#18181b] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#faf8f4]">
+                        #{activePickerOption.seq_no}
+                      </span>
+                    )}
                     <span className="truncate font-semibold">{activePickerOption.title}</span>
                     {activePickerOption.timeLabel && (
                       <span className="hidden shrink-0 font-mono text-[10.5px] text-[#8c857b] sm:inline">
@@ -673,7 +681,7 @@ export function FindingsWorkbench({
                           type="text"
                           value={pickerQuery}
                           onChange={(e) => setPickerQuery(e.target.value)}
-                          placeholder={isZh ? '搜索任务名或代码仓...' : 'Filter task or repo...'}
+                          placeholder={isZh ? '搜索编号 (#12)、任务名或代码仓...' : 'Filter #no, task, or repo...'}
                           className="w-full rounded border border-[#d6d0c4] bg-[#faf8f4] py-1 pl-7 pr-2 text-xs text-[#18181b] placeholder:text-[#a8a29e]"
                         />
                       </div>
@@ -748,6 +756,11 @@ export function FindingsWorkbench({
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
                                 {isCur && <Check className="h-3.5 w-3.5 shrink-0 text-[#156a49]" />}
+                                {opt.seq_no != null && (
+                                  <span className="shrink-0 rounded border border-[#dcd7cb] bg-[#f4f2ec] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#18181b]">
+                                    #{opt.seq_no}
+                                  </span>
+                                )}
                                 <span className="truncate text-xs font-semibold text-[#18181b]">
                                   {opt.title}
                                 </span>
