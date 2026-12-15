@@ -1,20 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { Play, X } from 'lucide-react';
+import { Code2, Play, Swords, X } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
-import type { CombatTask } from '../types';
+import type { CombatTask, ContestGame } from '../types';
 
 export interface TaskDraftPreset {
-  kind?: 'audit' | 'map' | 'pr_delta' | 'compete' | 'compete_all' | 'bisect';
+  modeType?: 'audit' | 'contest';
+  scope?: 'full' | 'pr_delta' | 'single' | 'all';
   repo?: string;
   subdir?: string;
   archetype?: string;
   game_id?: number;
   challenge_id?: number;
   live?: boolean;
-  file_path?: string;
-  line?: number;
-  predicate?: string;
   ws_id?: string;
   title?: string;
 }
@@ -28,44 +26,57 @@ interface Props {
 }
 
 export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props) {
-  const { t } = useI18n();
-  const [kind, setKind] = useState<'audit' | 'map' | 'pr_delta' | 'compete' | 'compete_all' | 'bisect'>('audit');
-  const [title, setTitle] = useState('');
+  const { lang, t } = useI18n();
+  const [modeType, setModeType] = useState<'audit' | 'contest'>('audit');
+
+  // Mode 1: Source Audit
+  const [auditScope, setAuditScope] = useState<'full' | 'pr_delta'>('full');
   const [repo, setRepo] = useState(repos[0] || 'account_os_account');
   const [subdir, setSubdir] = useState('');
-  const [mode, setMode] = useState<'onsite' | '0day'>('onsite');
-  const [maxNodes, setMaxNodes] = useState(30);
-  const [concurrency, setConcurrency] = useState(2);
-  const [minPriority, setMinPriority] = useState(25);
+  const [auditMode, setAuditMode] = useState<'onsite' | '0day'>('onsite');
   const [baseRef, setBaseRef] = useState('OpenHarmony-7.0-Release');
   const [headRef, setHeadRef] = useState('HEAD');
+
+  // Mode 2: Contest Arena
+  const [contestScope, setContestScope] = useState<'single' | 'all'>('single');
+  const [games, setGames] = useState<ContestGame[]>([]);
   const [gameId, setGameId] = useState(2);
   const [challengeId, setChallengeId] = useState(141);
   const [live, setLive] = useState(false);
-  const [filePath, setFilePath] = useState('');
-  const [line, setLine] = useState(1);
-  const [predicate, setPredicate] = useState('');
-  const [wsId, setWsId] = useState('');
+
+  // Shared budget
+  const [title, setTitle] = useState('');
+  const [maxNodes, setMaxNodes] = useState(30);
+  const [concurrency, setConcurrency] = useState(2);
+  const [minPriority, setMinPriority] = useState(25);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
-    setKind(preset?.kind || 'audit');
+    setModeType(preset?.modeType || 'audit');
+    setAuditScope(preset?.scope === 'pr_delta' ? 'pr_delta' : 'full');
+    setContestScope(preset?.scope === 'all' ? 'all' : 'single');
     setTitle(preset?.title || '');
     setRepo(preset?.repo || repos[0] || 'account_os_account');
     setSubdir(preset?.subdir || '');
     setGameId(preset?.game_id ?? 2);
     setChallengeId(preset?.challenge_id ?? 141);
     setLive(Boolean(preset?.live));
-    setFilePath(preset?.file_path || '');
-    setLine(preset?.line ?? 1);
-    setPredicate(preset?.predicate || '');
-    setWsId(preset?.ws_id || '');
+
+    // Fetch live contests silently for convenient game_id dropdown
+    api
+      .contestGames()
+      .then((res) => {
+        if (res.games?.length) setGames(res.games);
+      })
+      .catch(() => {});
   }, [open, preset, repos]);
 
   if (!open) return null;
+
+  const isZh = lang === 'zh';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,28 +84,35 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
     setError(null);
     try {
       const payload: Record<string, unknown> = {
-        kind,
         title,
-        repo,
-        subdir: subdir || undefined,
-        mode,
         max_nodes: maxNodes,
         concurrency,
         min_priority: minPriority,
-        ws_id: wsId || undefined,
+        ws_id: preset?.ws_id || undefined,
       };
-      if (kind === 'pr_delta') {
-        payload.base_ref = baseRef;
-        payload.head_ref = headRef;
-      } else if (kind === 'compete' || kind === 'compete_all') {
+
+      if (modeType === 'audit') {
+        payload.kind = 'audit';
+        payload.repo = repo;
+        payload.subdir = subdir || undefined;
+        payload.archetype = preset?.archetype || undefined;
+        payload.mode = auditMode;
+        if (auditScope === 'pr_delta') {
+          payload.base_ref = baseRef;
+          payload.head_ref = headRef;
+        }
+      } else {
+        payload.kind = contestScope === 'all' ? 'compete_all' : 'compete';
         payload.game_id = gameId;
-        if (kind === 'compete') payload.challenge_id = challengeId;
         payload.live = live;
-      } else if (kind === 'bisect') {
-        payload.file_path = filePath;
-        payload.line = line;
-        payload.predicate = predicate;
+        if (contestScope === 'single') {
+          payload.challenge_id = challengeId;
+          payload.repo = repo;
+          payload.subdir = subdir || undefined;
+          payload.archetype = preset?.archetype || undefined;
+        }
       }
+
       const task = await api.createTask(payload);
       onLaunched(task);
       onClose();
@@ -106,7 +124,10 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181b]/45 p-4 backdrop-blur-[1px]" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181b]/45 p-4 backdrop-blur-[1px]"
+      onClick={onClose}
+    >
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
@@ -124,146 +145,199 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
         </div>
 
         <div className="space-y-4 p-5 text-xs">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block">
-              <span className="font-medium text-[#57534e]">{t('modalKind')}</span>
-              <select
-                value={kind}
-                onChange={(e) => setKind(e.target.value as typeof kind)}
-                className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 font-mono text-xs text-[#18181b]"
-              >
-                <option value="audit">{t('kindAudit')}</option>
-                <option value="map">{t('kindMap')}</option>
-                <option value="pr_delta">{t('kindPrDelta')}</option>
-                <option value="compete">{t('kindCompete')}</option>
-                <option value="compete_all">{t('kindCompeteAll')}</option>
-                <option value="bisect">{t('kindBisect')}</option>
-              </select>
-            </label>
+          {/* 2 Clean Combat Mode Cards */}
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => setModeType('audit')}
+              className={`rounded-lg border p-3.5 text-left transition ${
+                modeType === 'audit'
+                  ? 'border-[#18181b] bg-[#faf8f4] ring-1 ring-[#18181b]'
+                  : 'border-[#e2ddd3] bg-white hover:border-[#bfb7a8]'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-semibold text-[#18181b]">
+                <Code2 className={`h-4 w-4 ${modeType === 'audit' ? 'text-[#1e40af]' : 'text-[#8c857b]'}`} />
+                <span>{isZh ? '源码审计' : 'Source Audit'}</span>
+              </div>
+              <div className="mt-1 text-[11px] text-[#78716c]">
+                {isZh ? '自动静态测绘 → 深审 → 冷启动证伪' : 'Auto TrustSLAM map → Deep Audit → Falsify'}
+              </div>
+            </button>
 
-            <label className="block">
-              <span className="font-medium text-[#57534e]">{t('modalTitleLabel')}</span>
-              <input
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Finals Audio Framework Audit"
-                className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 text-xs text-[#18181b]"
-              />
-            </label>
+            <button
+              type="button"
+              onClick={() => setModeType('contest')}
+              className={`rounded-lg border p-3.5 text-left transition ${
+                modeType === 'contest'
+                  ? 'border-[#18181b] bg-[#faf8f4] ring-1 ring-[#18181b]'
+                  : 'border-[#e2ddd3] bg-white hover:border-[#bfb7a8]'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-semibold text-[#18181b]">
+                <Swords className={`h-4 w-4 ${modeType === 'contest' ? 'text-[#b83b24]' : 'text-[#8c857b]'}`} />
+                <span>{isZh ? '赛题作战' : 'Contest Arena'}</span>
+              </div>
+              <div className="mt-1 text-[11px] text-[#78716c]">
+                {isZh ? '直连 CTF 平台单题出击或全场托管' : 'Live CTF single-challenge or full auto-solve'}
+              </div>
+            </button>
           </div>
 
-          {kind !== 'compete_all' && (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label className="block sm:col-span-2">
-                <span className="font-medium text-[#57534e]">{t('modalRepoLabel')}</span>
-                <input
-                  list="arkhound-repos-list"
-                  value={repo}
-                  onChange={(e) => setRepo(e.target.value)}
-                  required
-                  className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 font-mono text-xs text-[#18181b]"
-                />
-                <datalist id="arkhound-repos-list">
-                  {repos.map((r) => (
-                    <option key={r} value={r} />
-                  ))}
-                </datalist>
-              </label>
-              <label className="block">
-                <span className="font-medium text-[#57534e]">subdir (optional)</span>
-                <input
-                  value={subdir}
-                  onChange={(e) => setSubdir(e.target.value)}
-                  placeholder="ecmascript/regexp"
-                  className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 font-mono text-xs text-[#18181b]"
-                />
-              </label>
-            </div>
-          )}
-
-          {(kind === 'audit' || kind === 'compete' || kind === 'compete_all') && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {kind === 'audit' && (
-                <label className="block">
-                  <span className="font-medium text-[#57534e]">{t('modalModeLabel')}</span>
-                  <select
-                    value={mode}
-                    onChange={(e) => setMode(e.target.value as 'onsite' | '0day')}
-                    className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2 py-2 font-mono text-xs"
-                  >
-                    <option value="onsite">onsite</option>
-                    <option value="0day">0day</option>
-                  </select>
-                </label>
-              )}
-              <label className="block">
-                <span className="font-medium text-[#57534e]">{t('modalMaxNodes')}</span>
-                <input
-                  type="number"
-                  value={maxNodes}
-                  onChange={(e) => setMaxNodes(Number(e.target.value))}
-                  className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2 py-2 font-mono text-xs"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium text-[#57534e]">{t('modalConcurrency')}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={8}
-                  value={concurrency}
-                  onChange={(e) => setConcurrency(Number(e.target.value))}
-                  className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2 py-2 font-mono text-xs"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium text-[#57534e]">{t('modalMinPriority')}</span>
-                <input
-                  type="number"
-                  value={minPriority}
-                  onChange={(e) => setMinPriority(Number(e.target.value))}
-                  className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2 py-2 font-mono text-xs"
-                />
-              </label>
-            </div>
-          )}
-
-          {kind === 'pr_delta' && (
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block">
-                <span className="font-medium text-[#57534e]">base_ref</span>
-                <input
-                  value={baseRef}
-                  onChange={(e) => setBaseRef(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 font-mono text-xs"
-                />
-              </label>
-              <label className="block">
-                <span className="font-medium text-[#57534e]">head_ref</span>
-                <input
-                  value={headRef}
-                  onChange={(e) => setHeadRef(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 font-mono text-xs"
-                />
-              </label>
-            </div>
-          )}
-
-          {(kind === 'compete' || kind === 'compete_all') && (
-            <div className="space-y-3 rounded-lg border border-[#e6e2d8] bg-[#faf8f4] p-3">
-              <div className="grid grid-cols-2 gap-3">
-                <label className="block">
-                  <span className="font-medium text-[#57534e]">game_id</span>
+          {/* Mode A: Source Audit */}
+          {modeType === 'audit' ? (
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label className="block sm:col-span-2">
+                  <span className="font-medium text-[#57534e]">{t('modalRepoLabel')}</span>
                   <input
-                    type="number"
-                    value={gameId}
-                    onChange={(e) => setGameId(Number(e.target.value))}
-                    className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                    list="arkhound-repos-list"
+                    value={repo}
+                    onChange={(e) => setRepo(e.target.value)}
+                    required
+                    className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 font-mono text-xs text-[#18181b]"
                   />
                 </label>
-                {kind === 'compete' && (
+                <label className="block">
+                  <span className="font-medium text-[#57534e]">{isZh ? '子目录（可选）' : 'Subdir (opt)'}</span>
+                  <input
+                    value={subdir}
+                    onChange={(e) => setSubdir(e.target.value)}
+                    placeholder="ecmascript/regexp"
+                    className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 font-mono text-xs text-[#18181b]"
+                  />
+                </label>
+              </div>
+
+              {/* Scope & Intensity Segmented Pills */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 font-medium text-[#57534e]">{isZh ? '扫描范围' : 'Scope'}</div>
+                  <div className="grid grid-cols-2 rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setAuditScope('full')}
+                      className={`rounded py-1.5 font-medium transition ${
+                        auditScope === 'full' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+                      }`}
+                    >
+                      {isZh ? '完整代码仓' : 'Full Repo'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAuditScope('pr_delta')}
+                      className={`rounded py-1.5 font-medium transition ${
+                        auditScope === 'pr_delta' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+                      }`}
+                    >
+                      {isZh ? 'PR 增量变更' : 'PR-Delta'}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1 font-medium text-[#57534e]">{t('modalModeLabel')}</div>
+                  <div className="grid grid-cols-2 rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setAuditMode('onsite')}
+                      className={`rounded py-1.5 font-medium transition ${
+                        auditMode === 'onsite' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+                      }`}
+                    >
+                      {isZh ? '限时极速 (onsite)' : 'Fast (onsite)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAuditMode('0day')}
+                      className={`rounded py-1.5 font-medium transition ${
+                        auditMode === '0day' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+                      }`}
+                    >
+                      {isZh ? '0day 深挖' : 'Deep (0day)'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {auditScope === 'pr_delta' && (
+                <div className="grid grid-cols-2 gap-3 rounded-lg border border-[#e6e2d8] bg-[#faf8f4] p-3">
                   <label className="block">
-                    <span className="font-medium text-[#57534e]">challenge_id</span>
+                    <span className="font-mono text-[10.5px] text-[#78716c]">base_ref</span>
+                    <input
+                      value={baseRef}
+                      onChange={(e) => setBaseRef(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-mono text-[10.5px] text-[#78716c]">head_ref</span>
+                    <input
+                      value={headRef}
+                      onChange={(e) => setHeadRef(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Mode B: Contest Arena */
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="font-medium text-[#57534e]">{isZh ? '选择赛事 (game_id)' : 'Contest (game_id)'}</span>
+                  {games.length > 0 ? (
+                    <select
+                      value={gameId}
+                      onChange={(e) => setGameId(Number(e.target.value))}
+                      className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 text-xs text-[#18181b]"
+                    >
+                      {games.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          #{g.id} · {g.title}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="number"
+                      value={gameId}
+                      onChange={(e) => setGameId(Number(e.target.value))}
+                      className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 font-mono text-xs"
+                    />
+                  )}
+                </label>
+
+                <div>
+                  <div className="mb-1 font-medium text-[#57534e]">{isZh ? '作战范围' : 'Target'}</div>
+                  <div className="grid grid-cols-2 rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setContestScope('single')}
+                      className={`rounded py-1.5 font-medium transition ${
+                        contestScope === 'single' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+                      }`}
+                    >
+                      {isZh ? '指定单题' : 'Single'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setContestScope('all')}
+                      className={`rounded py-1.5 font-medium transition ${
+                        contestScope === 'all' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+                      }`}
+                    >
+                      {isZh ? '全场托管' : 'All Unsolved'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {contestScope === 'single' && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label className="block">
+                    <span className="font-mono text-[10.5px] text-[#78716c]">challenge_id</span>
                     <input
                       type="number"
                       value={challengeId}
@@ -271,55 +345,94 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
                       className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
                     />
                   </label>
-                )}
+                  <label className="block sm:col-span-2">
+                    <span className="font-mono text-[10.5px] text-[#78716c]">repo</span>
+                    <input
+                      list="arkhound-repos-list"
+                      value={repo}
+                      onChange={(e) => setRepo(e.target.value)}
+                      required
+                      className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div>
+                <div className="mb-1 font-medium text-[#57534e]">{isZh ? '提交模式' : 'Submission Mode'}</div>
+                <div className="grid grid-cols-2 rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setLive(false)}
+                    className={`rounded py-1.5 font-medium transition ${
+                      !live ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+                    }`}
+                  >
+                    {isZh ? '安全预演 (Dry-Run)' : 'Safe Dry-Run'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLive(true)}
+                    className={`rounded py-1.5 font-semibold transition ${
+                      live ? 'bg-[#b83b24] text-white shadow-2xs' : 'text-[#78716c]'
+                    }`}
+                  >
+                    {isZh ? '实战自动提交 (Live)' : 'Live Auto-Submit'}
+                  </button>
+                </div>
               </div>
-              <label className="flex items-center gap-2 cursor-pointer font-medium text-[#b83b24]">
-                <input
-                  type="checkbox"
-                  checked={live}
-                  onChange={(e) => setLive(e.target.checked)}
-                  className="accent-[#b83b24]"
-                />
-                <span>{t('modalLiveFlag')}</span>
-              </label>
             </div>
           )}
 
-          {kind === 'bisect' && (
-            <div className="space-y-2.5">
-              <div className="grid grid-cols-3 gap-2.5">
-                <label className="col-span-2 block">
-                  <span className="font-medium text-[#57534e]">file_path</span>
-                  <input
-                    value={filePath}
-                    onChange={(e) => setFilePath(e.target.value)}
-                    required
-                    className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
-                  />
-                </label>
-                <label className="block">
-                  <span className="font-medium text-[#57534e]">line</span>
-                  <input
-                    type="number"
-                    value={line}
-                    onChange={(e) => setLine(Number(e.target.value))}
-                    required
-                    className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
-                  />
-                </label>
-              </div>
-              <label className="block">
-                <span className="font-medium text-[#57534e]">root_predicate</span>
-                <textarea
-                  rows={2}
-                  value={predicate}
-                  onChange={(e) => setPredicate(e.target.value)}
-                  required
-                  className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
-                />
-              </label>
-            </div>
-          )}
+          {/* Shared Repo Autocomplete Datalist */}
+          <datalist id="arkhound-repos-list">
+            {repos.map((r) => (
+              <option key={r} value={r} />
+            ))}
+          </datalist>
+
+          {/* Shared Budget & Optional Title */}
+          <div className="grid grid-cols-3 gap-2.5 border-t border-[#ece8df] pt-3">
+            <label className="block">
+              <span className="text-[11px] text-[#78716c]">{t('modalMaxNodes')}</span>
+              <input
+                type="number"
+                value={maxNodes}
+                onChange={(e) => setMaxNodes(Number(e.target.value))}
+                className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="block">
+              <span className="text-[11px] text-[#78716c]">{t('modalConcurrency')}</span>
+              <input
+                type="number"
+                min={1}
+                max={8}
+                value={concurrency}
+                onChange={(e) => setConcurrency(Number(e.target.value))}
+                className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="block">
+              <span className="text-[11px] text-[#78716c]">{t('modalMinPriority')}</span>
+              <input
+                type="number"
+                value={minPriority}
+                onChange={(e) => setMinPriority(Number(e.target.value))}
+                className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="text-[11px] text-[#78716c]">{t('modalTitleLabel')}</span>
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={isZh ? '留空自动生成任务名' : 'Leave blank to auto-name'}
+              className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs"
+            />
+          </label>
 
           {error && (
             <div className="rounded-md border border-[#ecc3b8] bg-[#fbece8] px-3 py-2 font-mono text-[11px] text-[#a6341f]">

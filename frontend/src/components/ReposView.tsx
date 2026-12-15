@@ -9,10 +9,11 @@ import type { TaskDraftPreset } from './NewTaskModal';
 interface Props {
   ws: string;
   onLaunchTask: (preset: TaskDraftPreset) => void;
+  onDirectMap: (repo: string, archetype: string) => void;
   onBrowseSurface: (repo: string) => void;
 }
 
-export function ReposView({ ws, onLaunchTask, onBrowseSurface }: Props) {
+export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Props) {
   const { t } = useI18n();
   const [repos, setRepos] = useState<RepoAsset[]>([]);
   const [sourceRoot, setSourceRoot] = useState('');
@@ -98,7 +99,8 @@ export function ReposView({ ws, onLaunchTask, onBrowseSurface }: Props) {
                 <button
                   onClick={() =>
                     onLaunchTask({
-                      kind: 'audit',
+                      modeType: 'audit',
+                      scope: 'full',
                       repo: r.name,
                       subdir: r.subdir || undefined,
                       archetype: r.archetype,
@@ -110,14 +112,7 @@ export function ReposView({ ws, onLaunchTask, onBrowseSurface }: Props) {
                   <Play className="h-3 w-3" /> {t('btnAuditRepo')}
                 </button>
                 <button
-                  onClick={() =>
-                    onLaunchTask({
-                      kind: 'map',
-                      repo: r.name,
-                      archetype: r.archetype,
-                      title: `TrustSLAM Map · ${r.name}`,
-                    })
-                  }
+                  onClick={() => onDirectMap(r.name, r.archetype)}
                   className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#18181b] hover:border-[#18181b]"
                 >
                   <Map className="h-3 w-3 text-[#1e40af]" /> {t('btnStaticMap')}
@@ -125,8 +120,10 @@ export function ReposView({ ws, onLaunchTask, onBrowseSurface }: Props) {
                 <button
                   onClick={() =>
                     onLaunchTask({
-                      kind: 'pr_delta',
+                      modeType: 'audit',
+                      scope: 'pr_delta',
                       repo: r.name,
+                      archetype: r.archetype,
                       title: `PR-Delta · ${r.name}`,
                     })
                   }

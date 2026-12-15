@@ -186,6 +186,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 "audit",
                 "--repo",
                 req.repo,
+                "--auto-map",
                 "--mode",
                 req.mode,
                 "--max-nodes",
@@ -195,6 +196,10 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 "--concurrency",
                 str(req.concurrency),
             ]
+            if req.archetype:
+                cmd += ["--archetype", req.archetype]
+            if req.base_ref:
+                cmd += ["--pr-base", req.base_ref, "--pr-head", req.head_ref or "HEAD"]
         elif req.kind == "compete":
             if req.game_id is None or req.challenge_id is None or not req.repo:
                 raise HTTPException(status_code=400, detail="compete requires game_id, challenge_id, and repo.")

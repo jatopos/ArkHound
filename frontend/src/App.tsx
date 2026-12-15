@@ -133,16 +133,39 @@ export function App() {
     reloadAll();
   };
 
-  const handleLaunchBisect = (ws: string, finding: FindingItem) => {
-    openTaskModal({
-      kind: 'bisect',
-      repo: finding.repo,
-      file_path: finding.file_path,
-      line: finding.trigger_line,
-      predicate: finding.root_predicate || finding.root_cause.slice(0, 180),
-      ws_id: ws,
-      title: `SemBisect L2 · ${finding.file_path.split('/').slice(-1)[0]}:${finding.trigger_line}`,
-    });
+  const handleLaunchBisect = async (ws: string, finding: FindingItem) => {
+    try {
+      const task = await api.createTask({
+        kind: 'bisect',
+        repo: finding.repo,
+        file_path: finding.file_path,
+        line: finding.trigger_line,
+        predicate: finding.root_predicate || finding.root_cause.slice(0, 180),
+        ws_id: ws,
+        title: `SemBisect L2 · ${finding.file_path.split('/').slice(-1)[0]}:${finding.trigger_line}`,
+      });
+      reloadAll();
+      setSelectedTask(task);
+      handleSelectTab('tasks');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDirectMap = async (repo: string, archetype: string) => {
+    try {
+      const task = await api.createTask({
+        kind: 'map',
+        repo,
+        archetype,
+        title: `TrustSLAM Map · ${repo}`,
+      });
+      reloadAll();
+      setSelectedTask(task);
+      handleSelectTab('tasks');
+    } catch {
+      // ignore
+    }
   };
 
   const tabMeta: Record<ViewTab, { title: string; subtitle: string }> = {
@@ -163,7 +186,7 @@ export function App() {
         onSelectTab={handleSelectTab}
         health={health}
         dashboard={dashboard}
-        onNewTask={() => openTaskModal({ kind: 'audit' })}
+        onNewTask={() => openTaskModal({ modeType: 'audit', scope: 'full' })}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -216,7 +239,12 @@ export function App() {
           {activeTab === 'dashboard' ? (
             <DashboardView
               dashboard={dashboard}
-              onQuickTask={(kind) => openTaskModal({ kind })}
+              onQuickTask={(kind) =>
+                openTaskModal({
+                  modeType: 'audit',
+                  scope: kind === 'pr_delta' ? 'pr_delta' : 'full',
+                })
+              }
               onOpenTask={openTaskRoomByWs}
               onStopTask={handleStopTask}
               onJumpContest={(showApprovals) => {
@@ -229,7 +257,7 @@ export function App() {
               tasks={tasks}
               selectedTask={selectedTask}
               onSelectTask={setSelectedTask}
-              onNewTask={() => openTaskModal({ kind: 'audit' })}
+              onNewTask={() => openTaskModal({ modeType: 'audit', scope: 'full' })}
               onStopTask={handleStopTask}
               onSelectNode={(ws, nodeId) => setInspectedNode({ ws, nodeId })}
               onLaunchBisect={handleLaunchBisect}
@@ -246,6 +274,7 @@ export function App() {
             <ReposView
               ws={activeWs}
               onLaunchTask={(preset) => openTaskModal(preset)}
+              onDirectMap={handleDirectMap}
               onBrowseSurface={() => openTaskRoomByWs(activeWs)}
             />
           ) : activeTab === 'findings' ? (

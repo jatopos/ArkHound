@@ -84,6 +84,30 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         cfg.budget.max_concurrency = args.concurrency
     db = StateDB(cfg.db_path)
 
+    # Auto-map zero-token OH-TrustSLAM surface if requested or when PR-Delta scope is specified
+    if args.pr_base or args.auto_map:
+        carto = TrustSlamCartographer(cfg, db)
+        existing_cov = {r["repo"]: int(r["total"]) for r in db.get_coverage_summary()}
+        targets = [r for r in cfg.repos if not args.repo or r.name == args.repo]
+        if not targets and args.repo:
+            targets = [RepoTarget(name=args.repo, rel_path=args.repo, archetype=args.archetype)]
+        for target in targets:
+            if args.pr_base:
+                impacted = carto.map_pr_delta(target, base_ref=args.pr_base, head_ref=args.pr_head)
+                print(
+                    f"[OH-TrustSLAM PR-Delta] {target.name} ({args.pr_base}..{args.pr_head}): "
+                    f"mapped {len(impacted)} impacted trust-boundary nodes",
+                    flush=True,
+                )
+            elif existing_cov.get(target.name, 0) == 0:
+                nodes = carto.map_repository(target)
+                pre_auth = sum(1 for n in nodes if n.pre_auth_reads > 0)
+                print(
+                    f"[OH-TrustSLAM Auto-Map] {target.name} ({target.archetype}): "
+                    f"mapped {len(nodes)} entry nodes (pre_auth={pre_auth})",
+                    flush=True,
+                )
+
     async def _run() -> None:
         router = VOIModelRouter(cfg, db)
         scheduler = CyberneticScheduler(cfg, db, router)
@@ -494,6 +518,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_audit = sub.add_parser("audit", help="Run cybernetic VOI-Router + Independent Falsifier audit loop")
     p_audit.add_argument("--repo", default=None, help="Filter to a single repository name")
+    p_audit.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR"])
+    p_audit.add_argument("--auto-map", action="store_true", help="Automatically run zero-token OH-TrustSLAM mapping when workspace has no nodes")
+    p_audit.add_argument("--pr-base", default=None, help="Optional PR-Delta base git ref to restrict audit to changed trust boundaries")
+    p_audit.add_argument("--pr-head", default="HEAD", help="Optional PR-Delta head git ref (default: HEAD)")
     p_audit.add_argument("--max-nodes", type=int, default=None, help="Cap number of entry nodes processed")
     p_audit.add_argument("--min-priority", type=float, default=0.0, help="Minimum static priority score")
     p_audit.add_argument("--mode", default="0day", choices=["0day", "onsite"], help="0day deep mode or onsite high-speed batch mode")
