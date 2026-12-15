@@ -19,6 +19,7 @@ import {
 import { api, fmtUsd } from '../api';
 import { useI18n } from '../i18n';
 import type { MainSessionBrief, MainSessionMessage } from '../types';
+import { MarkdownContent } from './MarkdownContent';
 
 interface Props {
   ws: string;
@@ -555,9 +556,13 @@ export function MainSessionPanel({
                   />
                 )}
 
-                <div className="whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-[#1c1917]">
-                  {m.content}
-                </div>
+                {isUser ? (
+                  <div className="whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-[#1c1917]">
+                    {m.content}
+                  </div>
+                ) : (
+                  <MarkdownContent content={m.content} className="text-[12.5px]" />
+                )}
 
                 {!isUser && m.finding_refs && m.finding_refs.length > 0 && (
                   <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#ece8df] pt-2">

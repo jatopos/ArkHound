@@ -30,6 +30,7 @@ import type {
   GlobalChatUiAction,
   HealthInfo,
 } from '../types';
+import { MarkdownContent } from './MarkdownContent';
 
 interface Props {
   health: HealthInfo | null;
@@ -68,67 +69,6 @@ const TOOL_LABELS_ZH: Record<string, string> = {
 function toolDisplayName(name: string, isZh: boolean): string {
   if (!isZh) return name;
   return TOOL_LABELS_ZH[name] || name;
-}
-
-function renderFormattedText(text: string): React.ReactNode {
-  const blocks = text.split(/(```[\s\S]*?```)/g);
-  return blocks.map((blk, bIdx) => {
-    if (blk.startsWith('```') && blk.endsWith('```')) {
-      const inner = blk.slice(3, -3).replace(/^[a-zA-Z0-9_+-]*\n/, '');
-      return (
-        <pre
-          key={bIdx}
-          className="my-2 overflow-x-auto rounded-md border border-[#2e2c28] bg-[#1b1a18] p-3 font-mono text-[11.5px] leading-relaxed text-[#f2eee7]"
-        >
-          <code>{inner}</code>
-        </pre>
-      );
-    }
-    const lines = blk.split('\n');
-    return (
-      <div key={bIdx} className="space-y-1">
-        {lines.map((line, lIdx) => {
-          const trimmed = line.trim();
-          if (!trimmed) return <div key={lIdx} className="h-1" />;
-          const isHeading = /^#{1,3}\s+/.test(trimmed);
-          const cleanLine = isHeading ? trimmed.replace(/^#{1,3}\s+/, '') : line;
-          const parts = cleanLine.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
-          const rendered = parts.map((p, pIdx) => {
-            if (p.startsWith('`') && p.endsWith('`')) {
-              return (
-                <code
-                  key={pIdx}
-                  className="rounded bg-[#f0ede5] px-1 py-0.5 font-mono text-[11px] text-[#9a3412]"
-                >
-                  {p.slice(1, -1)}
-                </code>
-              );
-            }
-            if (p.startsWith('**') && p.endsWith('**')) {
-              return (
-                <strong key={pIdx} className="font-semibold text-[#18181b]">
-                  {p.slice(2, -2)}
-                </strong>
-              );
-            }
-            return <React.Fragment key={pIdx}>{p}</React.Fragment>;
-          });
-          if (isHeading) {
-            return (
-              <div key={lIdx} className="pt-1.5 text-[13px] font-bold text-[#18181b]">
-                {rendered}
-              </div>
-            );
-          }
-          return (
-            <div key={lIdx} className="text-[13px] leading-relaxed text-[#292524]">
-              {rendered}
-            </div>
-          );
-        })}
-      </div>
-    );
-  });
 }
 
 export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefresh }: Props) {
@@ -829,7 +769,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
 
                       {/* Main Answer Body */}
                       <div className="rounded-xl rounded-tl-xs border border-[#e6e2d8] bg-white px-4 py-3 shadow-2xs">
-                        {renderFormattedText(m.content)}
+                        <MarkdownContent content={m.content} />
 
                         {/* Interactive Action Chips */}
                         {actions.length > 0 && (
