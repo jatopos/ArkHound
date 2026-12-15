@@ -263,6 +263,7 @@ class CyberneticScheduler:
         skip_tier2 = onsite and bool(candidates) and triage_conf >= 0.78
         if not skip_tier2:
             self.db.update_node_status(node.node_id, "TRIAGED", assigned_tier=2)
+            logger.info("[DEEP] %s:%s (P=%.1f)", Path(node.file_path).name, node.symbol, node.priority_score)
             prior_evidence = self.db.get_evidence_for_node(node.node_id)
             deep_turns = min(6, self.cfg.budget.max_worker_turns) if onsite else self.cfg.budget.max_worker_turns
             deep_res = await self.runner.run(
@@ -354,6 +355,15 @@ class CyberneticScheduler:
                 finding.remediation = str(parsed["remediation"])
             if parsed.get("confidence") is not None:
                 finding.confidence = float(parsed["confidence"])
+            logger.info(
+                "[FALSIFY] %s %s %s:%d -> %s (conf=%.2f)",
+                finding.finding_id,
+                finding.cwe_id or "CWE-?",
+                Path(finding.file_path).name,
+                finding.trigger_line,
+                verdict,
+                finding.confidence,
+            )
 
             if verdict == "SURVIVED":
                 baseline_ref = self.cfg.resolve_baseline_ref(node.repo)
@@ -548,6 +558,13 @@ class CyberneticScheduler:
             queue.put_nowait(item)
 
         worker_count = max(1, min(self.cfg.budget.max_concurrency, max(1, queue.qsize())))
+        logger.info(
+            "[AUDIT] Dispatched %d deep-audit nodes (%d batch-cleaned, mode=%s, workers=%d)",
+            queue.qsize(),
+            batch_cleaned,
+            mode,
+            worker_count,
+        )
 
         async def _worker() -> None:
             nonlocal processed, total_confirmed
@@ -570,6 +587,13 @@ class CyberneticScheduler:
                     processed += 1
                     total_confirmed += len(surv)
                     confirmed_records.extend(surv)
+                    logger.info(
+                        "[PROGRESS] %d/%d nodes | %d survived | $%.4f",
+                        processed,
+                        len(frontier),
+                        total_confirmed,
+                        self.db.get_total_spend_usd(),
+                    )
                 except BudgetExceededError:
                     logger.warning("Stopping audit pool cleanly: budget ceiling reached.")
                     self.db.update_node_status(node.node_id, "UNVISITED")
