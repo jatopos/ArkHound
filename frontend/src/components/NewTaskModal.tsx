@@ -13,6 +13,7 @@ export interface TaskDraftPreset {
   game_id?: number;
   challenge_id?: number;
   live?: boolean;
+  allow_cooldown?: boolean;
   ws_id?: string;
   title?: string;
 }
@@ -43,6 +44,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
   const [gameId, setGameId] = useState(2);
   const [challengeId, setChallengeId] = useState(141);
   const [live, setLive] = useState(false);
+  const [allowCooldown, setAllowCooldown] = useState(true);
 
   // Shared budget
   const [title, setTitle] = useState('');
@@ -64,6 +66,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
     setGameId(preset?.game_id ?? 2);
     setChallengeId(preset?.challenge_id ?? 141);
     setLive(Boolean(preset?.live));
+    setAllowCooldown(preset?.allow_cooldown ?? true);
 
     // Fetch live contests silently for convenient game_id dropdown
     api
@@ -105,6 +108,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
         payload.kind = contestScope === 'all' ? 'compete_all' : 'compete';
         payload.game_id = gameId;
         payload.live = live;
+        payload.allow_cooldown = allowCooldown;
         if (contestScope === 'single') {
           payload.challenge_id = challengeId;
           payload.repo = repo;
@@ -381,6 +385,29 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
                   </button>
                 </div>
               </div>
+
+              {live && (
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-[#e6e2d8] bg-[#faf8f4] px-3 py-2.5 text-[11.5px] text-[#44403c]">
+                  <input
+                    type="checkbox"
+                    checked={allowCooldown}
+                    onChange={(e) => setAllowCooldown(e.target.checked)}
+                    className="mt-0.5 accent-[#18181b]"
+                  />
+                  <div>
+                    <div className="font-semibold text-[#18181b]">
+                      {isZh
+                        ? '取消防冷却提前拦截，进入冷却后自动等待并继续提交'
+                        : 'Disable pre-cooldown stop; wait out cooldown and resume automatically'}
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] text-[#78716c]">
+                      {isZh
+                        ? '不再在 wrongCount=N-1 时提前中止；如触发平台冷却将自动等待至冷却结束再续交（遇到封禁/锁定仍立即止损）。'
+                        : 'Uses remaining quota and sleeps until cooldownUntil expires before resuming (still halts immediately on ban/lock).'}
+                    </div>
+                  </div>
+                </label>
+              )}
             </div>
           )}
 

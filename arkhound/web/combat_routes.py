@@ -1194,7 +1194,19 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
 
         for idx_e, ln in enumerate(clean_console_lines):
             low = ln.lower()
-            if "[error]" in low or "traceback" in low or "submissionguarderror" in low or ln.startswith("error:"):
+            if "[cooldown]" in low:
+                events.append(
+                    {
+                        "id": f"cd-{idx_e}",
+                        "kind": "submission",
+                        "severity": "warn",
+                        "ts": fin_ts + 0.15,
+                        "title": "冷却自动等待中",
+                        "subtitle": ln.split("[COOLDOWN]", 1)[-1].strip()[:180],
+                        "detail": "",
+                    }
+                )
+            elif "[error]" in low or "traceback" in low or "submissionguarderror" in low or ln.startswith("error:"):
                 events.append(
                     {
                         "id": f"err-{idx_e}",

@@ -17,12 +17,18 @@ Coordinates zero-human-intervention onsite runs:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 import time
 from pathlib import Path
 from typing import Any
 
-from arkhound.adapters.platform_client import CompetitionPlatformClient, SubmissionGuardError
+from arkhound.adapters.platform_client import (
+    CompetitionPlatformClient,
+    SubmissionGuardError,
+    _parse_timestamp_epoch,
+)
 from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.scheduler import CyberneticScheduler
 from arkhound.controller.state_db import FindingRecord, StateDB
@@ -423,6 +429,41 @@ class CompetitionOrchestrator:
     async def aclose(self) -> None:
         await self.platform.aclose()
 
+    async def _wait_for_cooldown_if_needed(
+        self,
+        game_id: int,
+        challenge_id: int,
+        *,
+        max_wait_s: int = 1800,
+    ) -> dict[str, Any]:
+        """Respect platform cooldown legitimately by sleeping until `cooldownUntil` passes.
+        Still halts immediately on Trap/Ban or ChallengeLock.
+        """
+        state = await self.platform.get_challenge_status(game_id, challenge_id)
+        cd = state.get("cooldown") if isinstance(state.get("cooldown"), dict) else {}
+        until_ts = _parse_timestamp_epoch(cd.get("cooldownUntil"))
+        now = time.time()
+        if until_ts is not None and until_ts > now:
+            wait_s = math.ceil(until_ts - now) + 2
+            if wait_s > max_wait_s:
+                raise SubmissionGuardError(
+                    f"Cooldown wait {wait_s}s exceeds safety cap ({max_wait_s}s) for challenge #{challenge_id}."
+                )
+            logger.info(
+                "[COOLDOWN] Challenge #%d cooling down; waiting %ds before resuming submission...",
+                challenge_id,
+                wait_s,
+            )
+            remaining = wait_s
+            while remaining > 0:
+                chunk = min(30, remaining)
+                await asyncio.sleep(chunk)
+                remaining -= chunk
+                if remaining > 0:
+                    logger.info("[COOLDOWN] Challenge #%d resuming in %ds...", challenge_id, remaining)
+            state = await self.platform.get_challenge_status(game_id, challenge_id)
+        return state
+
     async def solve_challenge(
         self,
         *,
@@ -446,7 +487,10 @@ class CompetitionOrchestrator:
         had_unsolved_initially = True
         eff_max_l1 = max_l1_submissions
         if not dry_run:
-            challenge_state = await self.platform.get_challenge_status(game_id, challenge_id)
+            if allow_cooldown:
+                challenge_state = await self._wait_for_cooldown_if_needed(game_id, challenge_id)
+            else:
+                challenge_state = await self.platform.get_challenge_status(game_id, challenge_id)
             ok, reason = self.platform.check_challenge_state_guards(challenge_state, level=1)
             if not ok:
                 raise SubmissionGuardError(f"Aborted before audit: {reason}")
@@ -511,23 +555,40 @@ class CompetitionOrchestrator:
             }
             try:
                 if not dry_run:
-                    live_ch = await self.platform.get_challenge_status(game_id, challenge_id)
-                    cd = live_ch.get("cooldown") or {}
-                    wc = int(cd.get("wrongCount") or 0)
-                    wl = int(cd.get("wrongAnswerLimit") or 10)
-                    if not allow_cooldown and wc >= max(1, wl - 1):
-                        track_report["blocked_reason"] = f"Anti-cooldown stop: wrongCount={wc}/{wl}"
-                        submissions.append(track_report)
-                        break
+                    if allow_cooldown:
+                        live_ch = await self._wait_for_cooldown_if_needed(game_id, challenge_id)
+                    else:
+                        live_ch = await self.platform.get_challenge_status(game_id, challenge_id)
+                        cd = live_ch.get("cooldown") or {}
+                        wc = int(cd.get("wrongCount") or 0)
+                        wl = int(cd.get("wrongAnswerLimit") or 10)
+                        if wc >= max(1, wl - 1):
+                            track_report["blocked_reason"] = f"Anti-cooldown stop: wrongCount={wc}/{wl}"
+                            submissions.append(track_report)
+                            break
 
-                r1 = await self.platform.submit_level(
-                    game_id=game_id,
-                    challenge_id=challenge_id,
-                    finding_id=fid,
-                    level=1,
-                    answer=l1_answer,
-                    dry_run=dry_run,
-                )
+                try:
+                    r1 = await self.platform.submit_level(
+                        game_id=game_id,
+                        challenge_id=challenge_id,
+                        finding_id=fid,
+                        level=1,
+                        answer=l1_answer,
+                        dry_run=dry_run,
+                    )
+                except SubmissionGuardError as cd_exc:
+                    if not dry_run and allow_cooldown and "cooldown" in str(cd_exc).lower():
+                        await self._wait_for_cooldown_if_needed(game_id, challenge_id)
+                        r1 = await self.platform.submit_level(
+                            game_id=game_id,
+                            challenge_id=challenge_id,
+                            finding_id=fid,
+                            level=1,
+                            answer=l1_answer,
+                            dry_run=dry_run,
+                        )
+                    else:
+                        raise
                 track_report["results"].append({"level": 1, "response": r1})
 
                 if not dry_run:
@@ -657,9 +718,14 @@ class CompetitionOrchestrator:
                         )
             except SubmissionGuardError as exc:
                 logger.warning("Submission guard halted track %s: %s", fid, exc)
+                err_low = str(exc).lower()
+                if not dry_run and allow_cooldown and "cooldown" in err_low and "exceeds safety cap" not in err_low:
+                    await self._wait_for_cooldown_if_needed(game_id, challenge_id)
+                    track_report["blocked_reason"] = f"Cooldown encountered (waited & continued): {exc}"
+                    submissions.append(track_report)
+                    continue
                 track_report["blocked_reason"] = str(exc)
                 submissions.append(track_report)
-                err_low = str(exc).lower()
                 if "cooldown" in err_low or "locked" in err_low:
                     break
                 continue
@@ -728,8 +794,12 @@ class CompetitionOrchestrator:
                     continue
                 ok, reason = self.platform.check_challenge_state_guards(st, level=1)
                 if not ok:
-                    skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": reason})
-                    continue
+                    if allow_cooldown and "cooldown" in reason.lower() and "locked" not in reason.lower() and "ban" not in reason.lower():
+                        # Queue cooling-down challenges after ready challenges so cooldown elapses naturally
+                        pass
+                    else:
+                        skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": reason})
+                        continue
 
             size_est = _estimate_target_size(self.cfg, target)
             # Highest Unsolved-Tracks-Per-File ROI first -> maximizes points per minute & minimizes tie-breaker elapsed time!

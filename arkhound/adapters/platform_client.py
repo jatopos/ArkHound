@@ -110,31 +110,35 @@ def encrypt_api_data(plain_text: str, public_key: str | None) -> str:
     return base64.b64encode(ephemeral_public + nonce + ciphertext).decode("ascii")
 
 
-def _parse_timestamp_is_future(raw: Any) -> bool:
-    """Return True if an ISO-8601 string or Unix epoch timestamp lies in the future."""
+def _parse_timestamp_epoch(raw: Any) -> float | None:
+    """Parse an ISO-8601 string or Unix epoch (sec or ms) into Unix epoch seconds."""
     if raw is None or raw == "":
-        return False
-    now = time.time()
+        return None
     if isinstance(raw, (int, float)):
         val = float(raw)
-        # Handle millisecond epochs gracefully
         if val > 1e12:
             val /= 1000.0
-        return val > now
+        return val
     if isinstance(raw, str):
         text = raw.strip()
         if not text:
-            return False
+            return None
         if text.endswith("Z"):
             text = text[:-1] + "+00:00"
         try:
             parsed = dt.datetime.fromisoformat(text)
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=dt.timezone.utc)
-            return parsed.timestamp() > now
+            return parsed.timestamp()
         except ValueError:
-            return False
-    return False
+            return None
+    return None
+
+
+def _parse_timestamp_is_future(raw: Any) -> bool:
+    """Return True if an ISO-8601 string or Unix epoch timestamp lies in the future."""
+    ts = _parse_timestamp_epoch(raw)
+    return ts is not None and ts > time.time()
 
 
 def compact_games(payload: Any) -> dict[str, Any]:
