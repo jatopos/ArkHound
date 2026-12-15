@@ -710,6 +710,17 @@ export interface ScoreBreakdown {
   total: number;
 }
 
+export interface ZhFindingTranslation {
+  title: string;
+  root_cause: string;
+  falsify_reason: string;
+  capability_edge?: {
+    requires?: string;
+    grants?: string;
+  };
+  remediation: string;
+}
+
 export interface FindingItem {
   finding_id: string;
   node_id: string;
@@ -740,6 +751,8 @@ export interface FindingItem {
   onsite_score?: number;
   onsite_decayed_score?: number;
   onsite_rank?: number | null;
+  zh_translation?: ZhFindingTranslation | null;
+  needs_zh_translation?: boolean;
 }
 
 export interface EvidenceItem {

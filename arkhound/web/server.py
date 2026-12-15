@@ -40,6 +40,7 @@ from arkhound.controller.competition_mode import (
 from arkhound.controller.impact_graph import PortfolioOptimizer, TrustChainAnalyzer
 from arkhound.controller.state_db import StateDB
 from arkhound.web.combat_routes import register_combat_routes
+from arkhound.web.finding_i18n import load_zh_cache, overlay_zh_cache, resolve_localized_finding
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -1131,12 +1132,14 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
                 params,
             ).fetchall()
 
+            zh_cache = load_zh_cache(info.db_path.parent)
             items: list[dict[str, Any]] = []
             for r in rows:
                 d = dict(r)
                 d["capability_edge"] = json.loads(d["capability_edge"] or "{}")
                 d["score_breakdown"] = _score_breakdown(d)
                 d["onsite_score"] = d["score_breakdown"]["total"]
+                overlay_zh_cache(d, zh_cache)
                 items.append(d)
 
             # Compute soft file-repeat decay on SURVIVED items matching v0.9.1 competition_mode
@@ -1207,6 +1210,7 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
             f = dict(row)
             f["capability_edge"] = json.loads(f["capability_edge"] or "{}")
             f["score_breakdown"] = _score_breakdown(f)
+            overlay_zh_cache(f, load_zh_cache(info.db_path.parent))
 
             node_row = conn.execute(
                 "SELECT * FROM surface_nodes WHERE node_id = ?", (f["node_id"],)
@@ -1692,7 +1696,11 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
             db.close()
 
     @app.get("/api/findings/{finding_id}/markdown")
-    def api_finding_markdown(finding_id: str, ws: str | None = Query(default=None)) -> PlainTextResponse:
+    def api_finding_markdown(
+        finding_id: str,
+        ws: str | None = Query(default=None),
+        lang: str = Query(default="zh", pattern="^(zh|en)$"),
+    ) -> PlainTextResponse:
         info = runtime.get_workspace(ws)
         conn = runtime._connect_ro(info.db_path)
         try:
@@ -1700,40 +1708,78 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
             if not row:
                 raise HTTPException(status_code=404, detail="Finding not found.")
             f = dict(row)
+            f["capability_edge"] = json.loads(f["capability_edge"] or "{}")
         finally:
             conn.close()
 
-        md = "\n".join(
-            [
-                f"# {f['title']}",
-                "",
-                f"- **Finding ID**: `{f['finding_id']}`",
-                f"- **Repository**: `{f['repo']}`",
-                f"- **Location (L1)**: `{f['file_path']}:{f['trigger_line']}`",
-                f"- **Intro Commit (L2)**: `{f.get('intro_commit') or 'N/A'}`",
-                f"- **CWE (L3)**: `{f.get('cwe_id') or 'N/A'}`",
-                f"- **Severity / Confidence**: `{f['severity_est']}` / `{float(f['confidence']):.2f}`",
-                f"- **Falsifier Verdict**: `{f['falsify_verdict']}`",
-                f"- **Upstream Status**: `{f['upstream_status']}`",
-                "",
-                "## Root Cause",
-                "",
-                str(f["root_cause"] or ""),
-                "",
-                "## Root Predicate",
-                "",
-                str(f.get("root_predicate") or "N/A"),
-                "",
-                "## Cold-Start Falsifier Review",
-                "",
-                str(f.get("falsify_reason") or "Pending"),
-                "",
-                "## Remediation",
-                "",
-                str(f.get("remediation") or "N/A"),
-                "",
-            ]
-        )
+        if lang == "zh":
+            f = resolve_localized_finding(f, info.db_path.parent)
+            cap = f.get("capability_edge") if isinstance(f.get("capability_edge"), dict) else {}
+            cap_lines = []
+            if cap.get("requires"):
+                cap_lines.append(f"- **触发条件**：{cap['requires']}")
+            if cap.get("grants"):
+                cap_lines.append(f"- **危害后果**：{cap['grants']}")
+            md = "\n".join(
+                [
+                    f"# {f['title']}",
+                    "",
+                    f"- **漏洞编号**：`{f['finding_id']}`",
+                    f"- **目标代码仓**：`{f['repo']}`",
+                    f"- **漏洞触发位置 (L1)**：`{f['file_path']}:{f['trigger_line']}`",
+                    f"- **引入 Commit (L2)**：`{f.get('intro_commit') or '尚未溯源'}`",
+                    f"- **漏洞类型 (L3)**：`{f.get('cwe_id') or '未分类'}`",
+                    f"- **危害等级 / 置信度**：`{f['severity_est']}` / `{float(f['confidence']):.2f}`",
+                    f"- **独立反证结论**：`{f['falsify_verdict']}`",
+                    f"- **上游状态**：`{f['upstream_status']}`",
+                    "",
+                    "## 漏洞根因分析",
+                    "",
+                    str(f["root_cause"] or "暂无根因描述"),
+                    "",
+                    "## 冷启动独立反证说明",
+                    "",
+                    str(f.get("falsify_reason") or "尚未执行反证核验"),
+                    "",
+                    *(["## 触发前提与安全影响", "", *cap_lines, ""] if cap_lines else []),
+                    "## 修复建议",
+                    "",
+                    str(f.get("remediation") or "暂无修复建议"),
+                    "",
+                ]
+            )
+        else:
+            md = "\n".join(
+                [
+                    f"# {f['title']}",
+                    "",
+                    f"- **Finding ID**: `{f['finding_id']}`",
+                    f"- **Repository**: `{f['repo']}`",
+                    f"- **Location (L1)**: `{f['file_path']}:{f['trigger_line']}`",
+                    f"- **Intro Commit (L2)**: `{f.get('intro_commit') or 'N/A'}`",
+                    f"- **CWE (L3)**: `{f.get('cwe_id') or 'N/A'}`",
+                    f"- **Severity / Confidence**: `{f['severity_est']}` / `{float(f['confidence']):.2f}`",
+                    f"- **Falsifier Verdict**: `{f['falsify_verdict']}`",
+                    f"- **Upstream Status**: `{f['upstream_status']}`",
+                    "",
+                    "## Root Cause",
+                    "",
+                    str(f["root_cause"] or ""),
+                    "",
+                    "## Root Predicate",
+                    "",
+                    str(f.get("root_predicate") or "N/A"),
+                    "",
+                    "## Cold-Start Falsifier Review",
+                    "",
+                    str(f.get("falsify_reason") or "Pending"),
+                    "",
+                    "## Remediation",
+                    "",
+                    str(f.get("remediation") or "N/A"),
+                    "",
+                ]
+            )
         return PlainTextResponse(
             content=md,
             media_type="text/markdown; charset=utf-8",

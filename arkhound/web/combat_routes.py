@@ -55,6 +55,11 @@ from arkhound.infra.l2_l3_explorer import (
     record_level_submission_outcome,
     record_track_levels,
 )
+from arkhound.web.finding_i18n import (
+    load_zh_cache,
+    resolve_localized_finding,
+    translate_findings_to_zh,
+)
 from arkhound.web.main_session import (
     build_coordinator_brief,
     clear_session_messages,
@@ -178,6 +183,13 @@ class DiscoverModelsRequest(BaseModel):
     base_url: str = Field(..., min_length=4, max_length=500)
     api_key: str | None = Field(default=None, max_length=512)
     api_key_env: str | None = Field(default=None, max_length=128)
+
+
+class TranslateFindingsRequest(BaseModel):
+    ws_id: str = Field(..., min_length=1, max_length=200)
+    finding_ids: list[str] | None = None
+    force: bool = False
+    max_items: int = Field(default=20, ge=1, le=50)
 
 
 class LiveTaskProcess:
@@ -2012,6 +2024,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
 
         # Build ranked Submittable Candidates list from all SURVIVED findings in this task
         exploration_state = load_exploration_state(ws_dir)
+        zh_cache = load_zh_cache(ws_dir)
         survived_rows = [f for f in findings if f["falsify_verdict"] == "SURVIVED"]
         ranked_survived = rank_onsite_candidates(survived_rows, max_per_cluster=5, max_total=100)
         submittable_candidates: list[dict[str, Any]] = []
@@ -2019,13 +2032,16 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             rel_fp = str(f.get("file_path") or "").replace("\\", "/").lstrip("/")
             trig = int(f.get("trigger_line") or 0)
             exp = exploration_state.get(f["finding_id"]) or {}
+            zh_tr = zh_cache.get(f["finding_id"]) or {}
+            title_display = str(zh_tr.get("title") or f["title"])
+            reason_display = str(zh_tr.get("falsify_reason") or f.get("falsify_reason") or "")[:180]
             submittable_candidates.append(
                 {
                     "rank": idx_c,
                     "finding_id": f["finding_id"],
                     "node_id": f["node_id"],
                     "repo": f["repo"],
-                    "title": f["title"],
+                    "title": title_display,
                     "severity_est": f.get("severity_est") or "MEDIUM",
                     "confidence": float(f.get("confidence") or 0.0),
                     "onsite_score": float(f.get("_onsite_score") or 0.0),
@@ -2034,7 +2050,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "l3": f.get("cwe_id"),
                     "platform_track": f.get("platform_track"),
                     "submit_attempts": int(f.get("submit_attempts") or 0),
-                    "falsify_reason": str(f.get("falsify_reason") or "")[:180],
+                    "falsify_reason": reason_display,
                     "l1_solved": bool(exp.get("l1_solved") or bool(f.get("platform_track"))),
                     "l2_solved": bool(exp.get("l2_solved") or False),
                     "l3_solved": bool(exp.get("l3_solved") or False),
@@ -3370,15 +3386,51 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             await router.aclose()
             db.close()
 
+    @app.post("/api/findings/translate-zh")
+    async def api_findings_translate_zh(req: TranslateFindingsRequest) -> dict[str, Any]:
+        """Translate existing English findings to Simplified Chinese and persist in workspace cache."""
+        info = runtime.get_workspace(req.ws_id)
+        cfg = _active_cfg()
+        db = StateDB(info.db_path)
+        try:
+            all_findings = db.list_findings()
+            if req.finding_ids:
+                want = set(req.finding_ids)
+                targets = [f for f in all_findings if f["finding_id"] in want]
+            else:
+                # Prioritize SURVIVED findings first
+                targets = sorted(
+                    all_findings,
+                    key=lambda x: (0 if x.get("falsify_verdict") == "SURVIVED" else 1, -float(x.get("confidence") or 0.0)),
+                )
+            res = await translate_findings_to_zh(
+                info.db_path.parent,
+                targets,
+                cfg,
+                db,
+                force=req.force,
+                max_items=req.max_items,
+            )
+            return {"ws_id": info.ws_id, **res}
+        finally:
+            db.close()
+
     @app.get("/api/findings/{finding_id}/bundle")
     def api_finding_bundle(finding_id: str, ws: str | None = Query(default=None)) -> Response:
         info = runtime.get_workspace(ws)
         cfg = _active_cfg()
         db = StateDB(info.db_path)
         try:
+            matches = [f for f in db.list_findings() if f["finding_id"] == finding_id]
+            localized_override = resolve_localized_finding(matches[0], info.db_path.parent) if matches else None
             packager = ReportPackager(cfg, db)
             with tempfile.TemporaryDirectory() as tmp:
-                zip_path = packager.export_finding_bundle(finding_id, Path(tmp), index=1)
+                zip_path = packager.export_finding_bundle(
+                    finding_id,
+                    Path(tmp),
+                    index=1,
+                    finding_override=localized_override,
+                )
                 data = zip_path.read_bytes()
             return Response(
                 content=data,

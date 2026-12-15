@@ -10,6 +10,15 @@ from arkhound.controller.state_db import FindingRecord, SurfaceNode
 
 SKILLS_DIR = Path(__file__).resolve().parent.parent.parent / "infra" / "skills"
 
+ZH_OUTPUT_RULE = (
+    "Language requirement: Write ALL human-readable descriptive fields "
+    "(`title`, `root_cause`, `reason`, `capability_edge.requires`, `capability_edge.grants`, "
+    "`remediation`, `rationale`, `patch_summary`, `regression_test_plan`) in concise, professional "
+    "**Simplified Chinese (简体中文)**. Keep code identifiers, file paths, C/C++ symbols, line numbers, "
+    "`CWE-NNN`, commit SHAs, and fixed enum tokens (`CLEAN`/`SUSPECT`/`CANDIDATE`/`SURVIVED`/`KILLED_FP`/"
+    "`NEEDS_CONTEXT`, `CRITICAL`/`HIGH`/`MEDIUM`/`LOW`) verbatim without translating them."
+)
+
 
 def _load_skill_text(archetype: str) -> str:
     if archetype == "SA_IPC":
@@ -72,6 +81,8 @@ For each node decide strictly:
 
 {joined}
 
+{ZH_OUTPUT_RULE}
+
 Return ONLY one ```json``` block listing EVERY `node_id`:
 ```json
 {{
@@ -80,7 +91,7 @@ Return ONLY one ```json``` block listing EVERY `node_id`:
       "node_id": "exact_node_id",
       "verdict": "CLEAN | SUSPECT",
       "confidence": 0.0,
-      "reason": "1-sentence grounded observation",
+      "reason": "1句基于源码的中文判断依据",
       "likely_line": 0,
       "likely_cwe": "CWE-476"
     }}
@@ -131,6 +142,7 @@ Target Entry Point:
 
 ### Instructions
 {focus_instr}
+- {ZH_OUTPUT_RULE}
 
 Return ONLY one ```json``` block:
 ```json
@@ -142,19 +154,19 @@ Return ONLY one ```json``` block:
   "caller_context": "normal_hap | shell | remote_peer | system_only",
   "auth_observed": ["function_name@line"],
   "dataflow_steps": ["concise source -> sink step with file:line"],
-  "uncertainties": ["explicit unresolved questions if any"],
+  "uncertainties": ["如有未决问题请用简体中文简述"],
   "findings": [
     {{
       "file_path": "relative/path.cpp",
       "trigger_line": 123,
-      "title": "concise title",
-      "root_cause": "root cause explanation",
+      "title": "简明中文漏洞标题（保留关键函数/类名）",
+      "root_cause": "简体中文根因分析（保留函数名、变量名与行号）",
       "root_predicate": "precise boolean condition describing the flaw for git bisect",
       "cwe_id": "CWE-862",
       "severity_est": "CRITICAL | HIGH | MEDIUM | LOW",
       "confidence": 0.75,
-      "capability_edge": {{"requires": "normal_hap", "grants": "privilege_or_impact"}},
-      "remediation": "concrete defensive code fix"
+      "capability_edge": {{"requires": "中文触发前提与调用者上下文", "grants": "中文安全边界突破与危害后果"}},
+      "remediation": "具体可落地的简体中文防御性修复建议"
     }}
   ]
 }}
@@ -221,6 +233,7 @@ Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{jso
 ### Instructions
 {deep_instr}
 - **L1 Trigger-Line Convention**: For memory/deref/OOB/crash bugs, set `trigger_line` to the exact faulting dereference/copy/cast/index statement (not an earlier allocation/declaration). For missing-check bugs (missing permission/null/lock/exception check), set `trigger_line` to the first unguarded sink line (or exact line where the missing check belongs).
+- {ZH_OUTPUT_RULE}
 
 Return ONLY one ```json``` block with the exact schema:
 ```json
@@ -237,14 +250,14 @@ Return ONLY one ```json``` block with the exact schema:
     {{
       "file_path": "relative/path.cpp",
       "trigger_line": 123,
-      "title": "concise vulnerability title",
-      "root_cause": "root cause mechanics",
+      "title": "简明中文漏洞标题（保留关键函数/类名）",
+      "root_cause": "简体中文漏洞根因与触发路径分析（保留准确代码符号与行号）",
       "root_predicate": "exact boolean statement of the defective code condition",
       "cwe_id": "CWE-787",
       "severity_est": "CRITICAL | HIGH | MEDIUM | LOW",
       "confidence": 0.85,
-      "capability_edge": {{"requires": "caller context", "grants": "security boundary impact"}},
-      "remediation": "minimal defensive C++ fix"
+      "capability_edge": {{"requires": "中文触发前提与调用方权限", "grants": "中文安全影响与危害后果"}},
+      "remediation": "最小化防御性 C++ 修复建议（简体中文）"
     }}
   ]
 }}
@@ -305,6 +318,7 @@ below and eliminate false positives, nonexistent flaws, or Trap answers.
    - `KILLED_FP`: Found a concrete guard, unreachable dead code, or mistaken assumption with no real defect in this function.
    - `SURVIVED`: Attempted disproof failed; a concrete reachable defect is verified in baseline source. (Note: if the initial candidate misstated the direction/CWE — e.g., write-side OOB instead of read-side OOB, or pointed to an adjacent line in the same function — do NOT discard a genuine reachable defect as `KILLED_FP`; mark it `SURVIVED` and correct `verified_trigger_line`, `verified_cwe_id`, and `refined_root_predicate`!)
    - `NEEDS_CONTEXT`: External component/header outside this repo is required to decide.
+5. {ZH_OUTPUT_RULE}
 
 Return ONLY one ```json``` block:
 ```json
@@ -314,10 +328,10 @@ Return ONLY one ```json``` block:
   "verified_trigger_line": {finding.trigger_line},
   "verified_cwe_id": "{finding.cwe_id or 'CWE-0'}",
   "verified_severity": "{finding.severity_est}",
-  "disproof_or_proof_evidence": ["file:line: exact factual observation"],
-  "reason": "concise justification",
+  "disproof_or_proof_evidence": ["file:line: 简体中文事实依据"],
+  "reason": "简洁专业的简体中文反证结论",
   "refined_root_predicate": "precise boolean condition of the flaw for git bisect",
-  "remediation": "minimal defensive C++ patch recommendation"
+  "remediation": "最小化防御性 C++ 修复建议（简体中文）"
 }}
 ```"""
 
@@ -366,11 +380,13 @@ Classify strictly by the **root cause** at `{finding.file_path}:{finding.trigger
 {code_slice}
 ```
 
+{ZH_OUTPUT_RULE}
+
 Return ONLY one ```json``` block:
 ```json
 {{
   "cwe_id": "CWE-862",
-  "rationale": "concise root-cause justification"
+  "rationale": "简洁的简体中文根因归类说明"
 }}
 ```"""
 
@@ -389,11 +405,13 @@ Design a minimal, idiomatic OpenHarmony C++ security patch for the confirmed wea
 {code_slice}
 ```
 
+{ZH_OUTPUT_RULE}
+
 Return ONLY one ```json``` block:
 ```json
 {{
-  "patch_summary": "what defensive check/fix is added",
+  "patch_summary": "简体中文说明新增的防御性校验与修复要点",
   "unified_diff_suggestion": "--- a/{finding.file_path}\\n+++ b/{finding.file_path}\\n...",
-  "regression_test_plan": "how an OpenHarmony XTS/GTest unit test verifies both the fix and normal behavior"
+  "regression_test_plan": "简体中文说明如何通过 OpenHarmony XTS/GTest 单测验证修复与正常路径"
 }}
 ```"""

@@ -29,6 +29,7 @@ import type {
   TraceDetail,
   TraceSummary,
   WorkspaceSummary,
+  ZhFindingTranslation,
 } from './types';
 
 async function fetchJson<T>(
@@ -208,10 +209,24 @@ export const api = {
       session_id: string;
       cost_usd: number;
     }>(`/api/findings/${encodeURIComponent(findingId)}/refalsify`, undefined, { ws }),
-  findingMarkdownUrl: (ws: string, findingId: string) =>
-    `/api/findings/${encodeURIComponent(findingId)}/markdown?ws=${encodeURIComponent(ws)}`,
+  findingMarkdownUrl: (ws: string, findingId: string, lang: 'zh' | 'en' = 'zh') =>
+    `/api/findings/${encodeURIComponent(findingId)}/markdown?ws=${encodeURIComponent(ws)}&lang=${lang}`,
   findingBundleUrl: (ws: string, findingId: string) =>
     `/api/findings/${encodeURIComponent(findingId)}/bundle?ws=${encodeURIComponent(ws)}`,
+  translateFindingsZh: (payload: {
+    ws_id: string;
+    finding_ids?: string[];
+    force?: boolean;
+    max_items?: number;
+  }) =>
+    postJson<{
+      ok: boolean;
+      ws_id: string;
+      translated_count: number;
+      cached_count: number;
+      skipped_chinese_count: number;
+      translations: Record<string, ZhFindingTranslation>;
+    }>('/api/findings/translate-zh', payload),
 
   // Contest Arena & Approval Gate
   contestLiveOverview: (opts?: {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Check,
@@ -6,6 +6,7 @@ import {
   Download,
   FileCode2,
   GitCommitHorizontal,
+  Languages,
   Loader2,
   Play,
   RefreshCw,
@@ -17,7 +18,13 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
-import type { AdvisoryCheckResult, FindingDetail, FindingItem, WorkspaceSummary } from '../types';
+import type {
+  AdvisoryCheckResult,
+  FindingDetail,
+  FindingItem,
+  WorkspaceSummary,
+  ZhFindingTranslation,
+} from '../types';
 import { CodeViewer } from './CodeViewer';
 
 interface Props {
@@ -121,6 +128,20 @@ export function FindingsWorkbench({
   const [checkingAdv, setCheckingAdv] = useState(false);
   const [actionToast, setActionToast] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Automatic Chinese localization cache for historical English findings
+  const [zhMap, setZhMap] = useState<Record<string, ZhFindingTranslation>>({});
+  const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
+  const [batchTranslating, setBatchTranslating] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const autoRequestedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    setZhMap({});
+    setTranslatingIds({});
+    setShowOriginal(false);
+    autoRequestedRef.current.clear();
+  }, [ws]);
+
   // Queue approval inline form
   const [showEnqueue, setShowEnqueue] = useState(false);
   const [enqGameId, setEnqGameId] = useState(2);
@@ -142,6 +163,15 @@ export function FindingsWorkbench({
       .findings(ws, { verdict, sort, q: q || undefined })
       .then((res) => {
         setItems(res.findings);
+        const seeded: Record<string, ZhFindingTranslation> = {};
+        for (const f of res.findings) {
+          if (f.zh_translation) {
+            seeded[f.finding_id] = f.zh_translation;
+          }
+        }
+        if (Object.keys(seeded).length > 0) {
+          setZhMap((prev) => ({ ...seeded, ...prev }));
+        }
         if (!selectedId && res.findings.length > 0) {
           setSelectedId(res.findings[0].finding_id);
         } else if (
@@ -170,6 +200,9 @@ export function FindingsWorkbench({
       .findingDetail(ws, fid)
       .then((d) => {
         setDetail(d);
+        if (d.finding.zh_translation) {
+          setZhMap((prev) => ({ ...prev, [d.finding.finding_id]: d.finding.zh_translation! }));
+        }
         setEnqAnswer(`${d.finding.file_path}:${d.finding.trigger_line}`);
         setEnqTrackId(d.finding.platform_track || '');
       })
@@ -186,6 +219,80 @@ export function FindingsWorkbench({
   }, [ws, selectedId]);
 
   const activeFinding = detail?.finding;
+
+  const requestZhTranslation = async (ids: string[], opts?: { force?: boolean; isBatch?: boolean }) => {
+    if (!ws || ids.length === 0) return;
+    const uniqueIds = Array.from(new Set(ids));
+    setTranslatingIds((prev) => {
+      const next = { ...prev };
+      uniqueIds.forEach((id) => {
+        next[id] = true;
+      });
+      return next;
+    });
+    if (opts?.isBatch) setBatchTranslating(true);
+    try {
+      const res = await api.translateFindingsZh({
+        ws_id: ws,
+        finding_ids: uniqueIds,
+        force: opts?.force,
+        max_items: Math.max(uniqueIds.length, 12),
+      });
+      if (res.translations && Object.keys(res.translations).length > 0) {
+        setZhMap((prev) => ({ ...prev, ...res.translations }));
+      }
+    } catch {
+      // Allow retry if network/model temporarily failed
+      uniqueIds.forEach((id) => autoRequestedRef.current.delete(`${ws}:${id}`));
+    } finally {
+      setTranslatingIds((prev) => {
+        const next = { ...prev };
+        uniqueIds.forEach((id) => {
+          delete next[id];
+        });
+        return next;
+      });
+      if (opts?.isBatch) setBatchTranslating(false);
+    }
+  };
+
+  // Auto-translate visible English findings in background when UI is in Chinese
+  useEffect(() => {
+    if (!isZh || !ws || items.length === 0) return;
+    const pending = items
+      .filter(
+        (f) =>
+          f.needs_zh_translation &&
+          !f.zh_translation &&
+          !zhMap[f.finding_id] &&
+          !autoRequestedRef.current.has(`${ws}:${f.finding_id}`)
+      )
+      .slice(0, 12);
+    if (pending.length === 0) return;
+
+    // Ensure currently selected finding is prioritized in the batch
+    const orderedIds = pending.map((f) => f.finding_id);
+    if (selectedId && orderedIds.includes(selectedId)) {
+      orderedIds.sort((a, b) => (a === selectedId ? -1 : b === selectedId ? 1 : 0));
+    }
+    orderedIds.forEach((id) => autoRequestedRef.current.add(`${ws}:${id}`));
+    void requestZhTranslation(orderedIds, { isBatch: orderedIds.length > 1 });
+  }, [isZh, ws, items, selectedId]);
+
+  // Also ensure active detail finding translates immediately even if outside first 12 list items
+  useEffect(() => {
+    if (!isZh || !ws || !activeFinding) return;
+    const fid = activeFinding.finding_id;
+    if (
+      activeFinding.needs_zh_translation &&
+      !activeFinding.zh_translation &&
+      !zhMap[fid] &&
+      !autoRequestedRef.current.has(`${ws}:${fid}`)
+    ) {
+      autoRequestedRef.current.add(`${ws}:${fid}`);
+      void requestZhTranslation([fid]);
+    }
+  }, [isZh, ws, activeFinding]);
 
   const handleCopy = (key: string, val: string) => {
     navigator.clipboard?.writeText(val).catch(() => {});
@@ -253,7 +360,29 @@ export function FindingsWorkbench({
     }
   };
 
-  const capEdge = parseCapabilityEdge(activeFinding?.capability_edge);
+  const activeZh =
+    activeFinding && isZh && !showOriginal
+      ? zhMap[activeFinding.finding_id] || activeFinding.zh_translation || null
+      : null;
+  const activeHasZh = Boolean(
+    activeFinding && (zhMap[activeFinding.finding_id] || activeFinding.zh_translation)
+  );
+  const activeTranslating = Boolean(activeFinding && translatingIds[activeFinding.finding_id]);
+
+  const displayTitle = activeZh?.title || activeFinding?.title || '';
+  const displayRootCause = activeZh?.root_cause || activeFinding?.root_cause || '';
+  const displayFalsifyReason = activeZh?.falsify_reason || activeFinding?.falsify_reason || '';
+  const displayRemediation = activeZh?.remediation || activeFinding?.remediation || '';
+  const rawCapEdge =
+    activeZh?.capability_edge &&
+    (activeZh.capability_edge.requires || activeZh.capability_edge.grants)
+      ? activeZh.capability_edge
+      : activeFinding?.capability_edge;
+  const capEdge = parseCapabilityEdge(rawCapEdge);
+
+  const remainingEnglishIds = items
+    .filter((f) => f.needs_zh_translation && !f.zh_translation && !zhMap[f.finding_id])
+    .map((f) => f.finding_id);
 
   return (
     <div className="space-y-4">
@@ -330,14 +459,31 @@ export function FindingsWorkbench({
             <span className="text-xs font-bold text-[#18181b]">
               {isZh ? `漏洞清单（${items.length} 条）` : `Findings (${items.length})`}
             </span>
-            <button
-              type="button"
-              onClick={reloadFindings}
-              className="inline-flex items-center gap-1 text-[11px] text-[#78716c] hover:text-[#18181b]"
-            >
-              <RefreshCw className="h-3 w-3" />
-              {isZh ? '刷新' : 'Refresh'}
-            </button>
+            <div className="flex items-center gap-2">
+              {isZh && (batchTranslating || remainingEnglishIds.length > 0) && (
+                <button
+                  type="button"
+                  disabled={batchTranslating}
+                  onClick={() => void requestZhTranslation(remainingEnglishIds.slice(0, 20), { isBatch: true })}
+                  className="inline-flex items-center gap-1 rounded border border-[#c7d4f2] bg-[#eef2fb] px-2 py-0.5 text-[10.5px] font-medium text-[#1e40af] hover:bg-[#e0e8fa] disabled:opacity-60"
+                >
+                  {batchTranslating ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Languages className="h-3 w-3" />
+                  )}
+                  {batchTranslating ? '正在汉化...' : `汉化剩余 (${remainingEnglishIds.length})`}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={reloadFindings}
+                className="inline-flex items-center gap-1 text-[11px] text-[#78716c] hover:text-[#18181b]"
+              >
+                <RefreshCw className="h-3 w-3" />
+                {isZh ? '刷新' : 'Refresh'}
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 divide-y divide-[#ece8df] overflow-y-auto">
@@ -381,7 +527,9 @@ export function FindingsWorkbench({
                     </div>
 
                     <div className="mt-1.5 line-clamp-2 text-xs font-semibold leading-snug text-[#18181b]">
-                      {f.title}
+                      {(isZh && !showOriginal
+                        ? zhMap[f.finding_id]?.title || f.zh_translation?.title
+                        : null) || f.title}
                     </div>
 
                     <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[10.5px] text-[#78716c]">
@@ -439,12 +587,40 @@ export function FindingsWorkbench({
                   <span className="rounded bg-[#f4f2ec] px-2 py-0.5 font-mono text-[11px] text-[#57534e]">
                     {isZh ? `置信度 ${(activeFinding.confidence * 100).toFixed(0)}%` : `Conf ${(activeFinding.confidence * 100).toFixed(0)}%`}
                   </span>
-                  <span className="ml-auto font-mono text-[10.5px] text-[#8c857b]">
-                    {activeFinding.finding_id}
+                  <span className="ml-auto flex items-center gap-2">
+                    {isZh && activeTranslating && (
+                      <span className="inline-flex items-center gap-1 rounded border border-[#c7d4f2] bg-[#eef2fb] px-2 py-0.5 text-[10.5px] font-medium text-[#1e40af]">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        正在自动翻译为中文...
+                      </span>
+                    )}
+                    {isZh && !activeTranslating && activeHasZh && (
+                      <button
+                        type="button"
+                        onClick={() => setShowOriginal((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-[#faf8f4] px-2 py-0.5 text-[10.5px] font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
+                      >
+                        <Languages className="h-3 w-3" />
+                        {showOriginal ? '切回中文' : '查看原文'}
+                      </button>
+                    )}
+                    {isZh && !activeTranslating && !activeHasZh && activeFinding.needs_zh_translation && (
+                      <button
+                        type="button"
+                        onClick={() => void requestZhTranslation([activeFinding.finding_id], { force: true })}
+                        className="inline-flex items-center gap-1 rounded border border-[#c7d4f2] bg-[#eef2fb] px-2 py-0.5 text-[10.5px] font-medium text-[#1e40af] hover:bg-[#e0e8fa]"
+                      >
+                        <Languages className="h-3 w-3" />
+                        翻译为中文
+                      </button>
+                    )}
+                    <span className="font-mono text-[10.5px] text-[#8c857b]">
+                      {activeFinding.finding_id}
+                    </span>
                   </span>
                 </div>
 
-                <h3 className="text-base font-bold leading-snug text-[#18181b]">{activeFinding.title}</h3>
+                <h3 className="text-base font-bold leading-snug text-[#18181b]">{displayTitle}</h3>
 
                 {/* Compact Chinese Delivery Action Bar */}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -487,7 +663,7 @@ export function FindingsWorkbench({
                   </button>
 
                   <a
-                    href={api.findingMarkdownUrl(ws, activeFinding.finding_id)}
+                    href={api.findingMarkdownUrl(ws, activeFinding.finding_id, isZh ? 'zh' : 'en')}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-[#faf8f4] px-2.5 py-1.5 text-xs font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
@@ -678,7 +854,7 @@ export function FindingsWorkbench({
                     <span>{isZh ? '漏洞根因分析' : 'Root Cause'}</span>
                   </div>
                   <p className="text-xs leading-relaxed text-[#44403c] whitespace-pre-wrap">
-                    {activeFinding.root_cause || '暂无根因描述'}
+                    {displayRootCause || (isZh ? '暂无根因描述' : 'No root cause description')}
                   </p>
                 </div>
 
@@ -692,7 +868,7 @@ export function FindingsWorkbench({
                     <span>{isZh ? '冷启动独立反证结论' : 'Falsifier Verdict'}</span>
                   </div>
                   <p className="text-xs leading-relaxed text-[#44403c] whitespace-pre-wrap">
-                    {activeFinding.falsify_reason || '尚未执行反证核验'}
+                    {displayFalsifyReason || (isZh ? '尚未执行反证核验' : 'Pending falsification')}
                   </p>
                 </div>
               </div>
@@ -736,11 +912,11 @@ export function FindingsWorkbench({
               )}
 
               {/* Remediation */}
-              {activeFinding.remediation && (
+              {displayRemediation && (
                 <div className="rounded-lg border border-[#b7dfc8] bg-[#f8fcfa] p-3.5 space-y-1">
                   <div className="text-xs font-bold text-[#156a49]">{isZh ? '修复建议' : 'Remediation'}</div>
                   <p className="text-xs leading-relaxed text-[#292524] whitespace-pre-wrap">
-                    {activeFinding.remediation}
+                    {displayRemediation}
                   </p>
                 </div>
               )}

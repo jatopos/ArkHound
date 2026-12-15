@@ -91,38 +91,54 @@ class ReportPackager:
 
     def render_report_md(self, finding: dict[str, Any], evidence: list[dict[str, Any]]) -> str:
         evidence_lines = "\n".join(
-            f"- `{ev['evidence_type']}` ({ev['caller_context']}) at `{ev['raw_ref']}`: "
+            f"- `{ev['evidence_type']}` ({ev['caller_context']}) @ `{ev['raw_ref']}`: "
             f"`{json.dumps(ev['structured_fact'], ensure_ascii=False)[:300]}`"
             for ev in evidence[:20]
         )
-        raw_md = f"""# Security Audit Report: {finding['title']}
+        verdict_map = {
+            "SURVIVED": "存活待交付 (SURVIVED)",
+            "KILLED_FP": "已拦截误报 (KILLED_FP)",
+            "NEEDS_CONTEXT": "上下文不足 (NEEDS_CONTEXT)",
+            "PENDING": "待反证核验 (PENDING)",
+        }
+        verdict_text = verdict_map.get(str(finding.get("falsify_verdict") or ""), str(finding.get("falsify_verdict") or ""))
+        cap = finding.get("capability_edge") or {}
+        if isinstance(cap, dict) and (cap.get("requires") or cap.get("grants")):
+            cap_section = "\n".join(
+                [
+                    f"- **触发条件**：{cap.get('requires') or '未说明'}",
+                    f"- **危害后果**：{cap.get('grants') or '未说明'}",
+                ]
+            )
+        else:
+            cap_section = f"```json\n{json.dumps(cap, ensure_ascii=False, indent=2)}\n```"
 
-## 1. Basic Information
-- **Target Repository**: `{finding['repo']}`
-- **Baseline Version**: `{self.cfg.release_tag}`
-- **Location (Level 1)**: `{finding['file_path']}:{finding['trigger_line']}`
-- **Introducing Commit (Level 2)**: `{finding.get('intro_commit') or 'N/A'}`
-- **Root-Cause CWE (Level 3)**: `{finding.get('cwe_id') or 'N/A'}`
-- **Estimated Severity**: `{finding['severity_est']}`
-- **Upstream Dedup Status**: `{finding['upstream_status']}`
-- **Independent Falsifier Verdict**: `{finding['falsify_verdict']}` (confidence={finding['confidence']:.2f})
+        raw_md = f"""# 安全审计报告：{finding['title']}
 
-## 2. Root Cause & Trust Boundary Analysis
+## 1. 基础信息
+- **目标代码仓**：`{finding['repo']}`
+- **基线版本**：`{self.cfg.release_tag}`
+- **漏洞触发位置 (L1)**：`{finding['file_path']}:{finding['trigger_line']}`
+- **引入 Commit (L2)**：`{finding.get('intro_commit') or '尚未溯源'}`
+- **根因漏洞类型 (L3)**：`{finding.get('cwe_id') or '未分类'}`
+- **预估危害等级**：`{finding['severity_est']}`
+- **上游查重状态**：`{finding['upstream_status']}`
+- **冷启动独立反证结论**：`{verdict_text}`（置信度 `{float(finding['confidence']):.2f}`）
+
+## 2. 漏洞根因与信任边界分析
 {finding['root_cause']}
 
-### Falsification Review Notes
-{finding.get('falsify_reason') or 'Verified against baseline source code.'}
+### 冷启动独立反证说明
+{finding.get('falsify_reason') or '已基于基线源码完成独立反证核验。'}
 
-## 3. Grounded Source Evidence
-{evidence_lines or '- See attached ai_audit.log for full trace.'}
+## 3. 源码定位与审计证据
+{evidence_lines or '- 完整工具调用轨迹见随附 `ai_audit.log`。'}
 
-## 4. Capability Boundary Impact
-```json
-{json.dumps(finding.get('capability_edge', {}), ensure_ascii=False, indent=2)}
-```
+## 4. 触发前提与安全影响
+{cap_section}
 
-## 5. Defensive Remediation Recommendation
-{finding.get('remediation') or 'Add caller authorization and strict input bounds validation prior to sensitive operations.'}
+## 5. 防御性修复建议
+{finding.get('remediation') or '在敏感操作执行前补齐调用方权限校验与严格边界检查。'}
 """
         sanitized = self.sanitizer.sanitize_text(raw_md)
         self.sanitizer.assert_clean(sanitized, label="report.md")
@@ -144,12 +160,21 @@ class ReportPackager:
         self.sanitizer.assert_clean(sanitized, label="ai_audit.log")
         return sanitized
 
-    def export_finding_bundle(self, finding_id: str, output_dir: Path, *, index: int = 1) -> Path:
+    def export_finding_bundle(
+        self,
+        finding_id: str,
+        output_dir: Path,
+        *,
+        index: int = 1,
+        finding_override: dict[str, Any] | None = None,
+    ) -> Path:
         """Export anonymized `OH_audit_<index>.zip` containing `report.md` and `ai_audit.log`."""
         matches = [f for f in self.db.list_findings() if f["finding_id"] == finding_id]
         if not matches:
             raise ValueError(f"Finding not found: {finding_id}")
-        finding = matches[0]
+        finding = dict(matches[0])
+        if finding_override:
+            finding.update(finding_override)
         evidence = self.db.get_evidence_for_node(finding["node_id"])
 
         report_md = self.render_report_md(finding, evidence)
