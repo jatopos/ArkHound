@@ -902,7 +902,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                         status_label=st_label,
                         message=str(polled.get("message") or res.get("message") or st_label)[:140],
                     )
-                ops.decide_approval(apr["approval_id"], status="SUBMITTED", response=res)
+                ops.update_approval(apr["approval_id"], status="SUBMITTED", response=res)
                 ops.log_activity(
                     category="submission",
                     severity="ok" if st_label in {"Accepted", "FlagSubmitted"} else "warn",
@@ -930,7 +930,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                         status_label="Blocked",
                         message=str(exc)[:140],
                     )
-                ops.decide_approval(apr["approval_id"], status="FAILED", response={"error": str(exc)})
+                ops.update_approval(apr["approval_id"], status="FAILED", response={"error": str(exc)})
                 ops.log_activity(
                     category="submission",
                     severity="warn",

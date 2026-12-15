@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest.mock import AsyncMock, patch
+
 from fastapi.testclient import TestClient
 
 from arkhound.config import AppConfig, RepoTarget
@@ -221,6 +223,32 @@ class TestL2L3Explorer(unittest.TestCase):
             cand = mission["submittable_candidates"][0]
             self.assertEqual(cand["l3_rounds"], 2)
             self.assertEqual(len(cand["l3_candidates"]), 10)
+
+            # Regression test: POST /api/tasks/submit-candidate updates approval via ops.update_approval
+            mock_res = {
+                "trackId": "trk-12345678",
+                "polledStatus": {"status": "Accepted", "trackId": "trk-12345678"},
+            }
+            with patch(
+                "arkhound.web.combat_routes.CompetitionPlatformClient.submit_level",
+                new=AsyncMock(return_value=mock_res),
+            ):
+                s_resp = client.post(
+                    "/api/tasks/submit-candidate",
+                    json={
+                        "ws_id": "ws_api",
+                        "finding_id": "FND-EXP01",
+                        "game_id": 2,
+                        "challenge_id": 146,
+                        "level": 1,
+                        "answer": "services/demo.cpp:4",
+                    },
+                )
+            self.assertEqual(s_resp.status_code, 200, s_resp.text)
+            s_body = s_resp.json()
+            self.assertTrue(s_body["ok"])
+            self.assertEqual(s_body["status_label"], "Accepted")
+            self.assertEqual(s_body["track_id"], "trk-12345678")
         finally:
             if hasattr(app.state, "ops_store"):
                 app.state.ops_store.close()
