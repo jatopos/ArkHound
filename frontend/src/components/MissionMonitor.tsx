@@ -30,6 +30,9 @@ interface Props {
   taskId?: string;
   isRunning: boolean;
   liveLogs: string[];
+  canContinue?: boolean;
+  continuing?: boolean;
+  onContinueExplore?: () => void;
   onOpenFinding: (findingId: string) => void;
   onOpenNode: (nodeId: string) => void;
   onOpenSession: (sessionId: string) => void;
@@ -88,6 +91,9 @@ export function MissionMonitor({
   taskId,
   isRunning,
   liveLogs,
+  canContinue,
+  continuing,
+  onContinueExplore,
   onOpenFinding,
   onOpenNode,
   onOpenSession,
@@ -557,6 +563,17 @@ export function MissionMonitor({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+              {canContinue && onContinueExplore && (
+                <button
+                  type="button"
+                  disabled={Boolean(continuing)}
+                  onClick={onContinueExplore}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#1e40af] bg-[#eef2fb] px-2.5 py-1 font-sans text-[11px] font-semibold text-[#1e40af] hover:bg-[#dfe7f9] disabled:opacity-50"
+                >
+                  {continuing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+                  {isZh ? '继续探索 L1 (+10)' : 'Explore +10 L1'}
+                </button>
+              )}
               <label className="inline-flex items-center gap-1 text-[#57534e]">
                 <span>Game</span>
                 <input

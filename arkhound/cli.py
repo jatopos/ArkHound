@@ -123,6 +123,8 @@ def _cmd_audit(args: argparse.Namespace) -> int:
                     check_upstream=args.check_upstream,
                     generate_remediation=args.remediation,
                     variant_hunt=args.variant_hunt,
+                    target_new_findings=args.target_new_findings or None,
+                    reexplore_covered=bool(args.reexplore_covered),
                 )
                 print(json.dumps(summary, ensure_ascii=False, indent=2))
 
@@ -185,6 +187,8 @@ def _cmd_compete(args: argparse.Namespace) -> int:
                 dry_run=not args.live,
                 variant_hunt=args.variant_hunt,
                 allow_cooldown=args.allow_cooldown,
+                target_new_findings=args.target_new_findings or None,
+                reexplore_covered=bool(args.reexplore_covered),
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
         finally:
@@ -530,6 +534,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--check-upstream", action="store_true", help="Check upstream commits post-release")
     p_audit.add_argument("--remediation", action="store_true", help="Generate defensive C++ remediation plans")
     p_audit.add_argument("--variant-hunt", action="store_true", help="Run bounded sibling/twin variant hunt after SURVIVED hits (off by default)")
+    p_audit.add_argument("--target-new-findings", type=int, default=0, help="Stop wave early once N new SURVIVED findings are confirmed")
+    p_audit.add_argument("--reexplore-covered", action="store_true", help="If all mapped nodes are covered, re-audit top nodes while excluding previously found locations")
     p_audit.add_argument("--max-restarts", type=int, default=10, help="Zero-strategy watchdog max restarts")
     p_audit.set_defaults(func=_cmd_audit)
 
@@ -543,6 +549,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes to audit")
     p_comp.add_argument("--min-priority", type=float, default=20.0, help="Minimum static priority threshold")
     p_comp.add_argument("--variant-hunt", action="store_true", help="Enable bounded sibling/twin variant expansion")
+    p_comp.add_argument("--target-new-findings", type=int, default=0, help="Stop wave early once N new SURVIVED findings are confirmed")
+    p_comp.add_argument("--reexplore-covered", action="store_true", help="If all mapped nodes are covered, re-audit top nodes while excluding previously found locations")
     p_comp.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
     p_comp.add_argument("--allow-cooldown", action="store_true", help="Allow using the final attempt before a platform cooldown (still strictly enforces active cooldowns/locks/bans)")
     p_comp.set_defaults(func=_cmd_compete)

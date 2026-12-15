@@ -139,6 +139,13 @@ class ExploreLevelRequest(BaseModel):
     count: int = Field(default=5, ge=1, le=15)
 
 
+class ContinueTaskRequest(BaseModel):
+    target_new_findings: int = Field(default=10, ge=1, le=50)
+    max_nodes: int = Field(default=35, ge=5, le=150)
+    reexplore_covered: bool = True
+    live: bool | None = None
+
+
 class LiveTaskProcess:
     def __init__(self, task_id: str, proc: asyncio.subprocess.Process) -> None:
         self.task_id = task_id
@@ -584,6 +591,177 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 pass
             ops.log_activity(category="task", severity="warn", title=f"Stopped task {task_id}", ref_id=task_id)
         return {"task_id": task_id, "status": "stopped"}
+
+    @app.post("/api/tasks/{task_id}/continue")
+    async def api_continue_task(task_id: str, req: ContinueTaskRequest) -> dict[str, Any]:
+        """Continue exploring +N (default 10) new L1 candidates in an already-finished task workspace."""
+        lp_existing = live_procs.get(task_id)
+        if lp_existing and lp_existing.process.returncode is None:
+            raise HTTPException(status_code=409, detail="Task is already running.")
+
+        rec = ops.get_task(task_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail=f"Task {task_id} not found.")
+
+        ws_id = str(rec["ws_id"])
+        ws_dir = runtime.runs_dir / ws_id
+        if not ws_dir.is_dir():
+            raise HTTPException(status_code=404, detail=f"Workspace directory not found: {ws_id}")
+
+        cfg_dict = rec.get("config") if isinstance(rec.get("config"), dict) else {}
+        kind = str(rec.get("kind") or cfg_dict.get("kind") or "audit")
+        if kind not in {"compete", "audit"}:
+            raise HTTPException(status_code=400, detail=f"Continue exploration only supports audit/compete tasks (got {kind}).")
+
+        repo_name = str(cfg_dict.get("repo") or rec.get("repo") or "")
+        subdir = cfg_dict.get("subdir")
+        archetype = cfg_dict.get("archetype")
+        cfg_file = ws_dir / "task_config.yaml"
+        if not cfg_file.is_file():
+            cfg_file = _prepare_task_config(ws_dir, repo_name or None, subdir, archetype)
+
+        concurrency = int(cfg_dict.get("concurrency") or 10)
+        eff_live = bool(cfg_dict.get("live")) if req.live is None else bool(req.live)
+
+        cmd = [sys.executable, "-m", "arkhound.cli", "-c", str(cfg_file)]
+        if kind == "compete":
+            gid = cfg_dict.get("game_id") or _active_cfg().platform.game_id or 2
+            cid = cfg_dict.get("challenge_id")
+            if cid is None:
+                raise HTTPException(status_code=400, detail="Compete task is missing challenge_id.")
+            cmd += [
+                "compete",
+                "--game-id",
+                str(gid),
+                "--challenge-id",
+                str(cid),
+                "--repo",
+                repo_name,
+                "--max-nodes",
+                str(req.max_nodes),
+                "--min-priority",
+                "0",
+                "--concurrency",
+                str(concurrency),
+                "--target-new-findings",
+                str(req.target_new_findings),
+            ]
+            if req.reexplore_covered:
+                cmd.append("--reexplore-covered")
+            if subdir:
+                cmd += ["--subdir", str(subdir)]
+            if archetype:
+                cmd += ["--archetype", str(archetype)]
+            if eff_live:
+                cmd += ["--live", "--allow-cooldown"]
+        else:
+            cmd += [
+                "audit",
+                "--repo",
+                repo_name,
+                "--auto-map",
+                "--mode",
+                str(cfg_dict.get("mode") or "onsite"),
+                "--max-nodes",
+                str(req.max_nodes),
+                "--min-priority",
+                "0",
+                "--concurrency",
+                str(concurrency),
+                "--target-new-findings",
+                str(req.target_new_findings),
+            ]
+            if req.reexplore_covered:
+                cmd.append("--reexplore-covered")
+            if archetype:
+                cmd += ["--archetype", str(archetype)]
+
+        ops.update_task_status(task_id, status="running")
+        ops.log_activity(
+            category="task",
+            severity="info",
+            title=f"继续探索 L1 (+{req.target_new_findings}): {rec['title']}",
+            detail=f"ws={ws_id} · max_nodes={req.max_nodes} · reexplore_covered={req.reexplore_covered}",
+            ref_id=task_id,
+        )
+
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(runtime.project_root),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=env,
+        )
+        lp = LiveTaskProcess(task_id=task_id, proc=proc)
+        live_procs[task_id] = lp
+        log_file = ws_dir / "console.log"
+        banner = (
+            f"\n=== [CONTINUE] Exploring +{req.target_new_findings} new L1 candidates "
+            f"(max_nodes={req.max_nodes}, reexplore_covered={req.reexplore_covered}) ==="
+        )
+        lp.lines.append(banner)
+
+        async def _pump_continue() -> None:
+            try:
+                assert proc.stdout is not None
+                with log_file.open("a", encoding="utf-8") as lf:
+                    lf.write(banner + "\n")
+                    lf.flush()
+                    while True:
+                        raw = await proc.stdout.readline()
+                        if not raw:
+                            break
+                        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                        lp.lines.append(line)
+                        if len(lp.lines) > 3000:
+                            lp.lines = lp.lines[-2000:]
+                        lf.write(line + "\n")
+                        lf.flush()
+                        ev = {"type": "log", "line": line, "ts": time.time()}
+                        for q in list(lp.subscribers):
+                            await q.put(ev)
+                rc = await proc.wait()
+                rec_now = ops.get_task(task_id)
+                final_status = (
+                    "stopped"
+                    if (rec_now and rec_now["status"] == "stopped")
+                    else ("completed" if rc == 0 else "failed")
+                )
+                ops.update_task_status(task_id, status=final_status, exit_code=rc, finished_at=time.time())
+                ops.log_activity(
+                    category="task",
+                    severity="ok" if final_status == "completed" else ("warn" if final_status == "stopped" else "error"),
+                    title=f"继续探索完成 ({final_status.upper()}): {rec['title']}",
+                    detail=f"exit_code={rc} · ws={ws_id}",
+                    ref_id=task_id,
+                )
+            except Exception as exc:
+                ops.update_task_status(task_id, status="failed", finished_at=time.time())
+                lp.lines.append(f"[ERROR] {exc}")
+            finally:
+                rec_end = ops.get_task(task_id) or {}
+                done_ev = {
+                    "type": "status",
+                    "status": rec_end.get("status", "completed"),
+                    "exit_code": rec_end.get("exit_code"),
+                }
+                for q in list(lp.subscribers):
+                    await q.put(done_ev)
+                    await q.put(None)
+
+        asyncio.create_task(_pump_continue())
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "ws_id": ws_id,
+            "status": "running",
+            "target_new_findings": req.target_new_findings,
+            "max_nodes": req.max_nodes,
+        }
 
     def _extract_cli_json(lines: list[str]) -> dict[str, Any] | None:
         if not lines:
@@ -1488,7 +1666,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
         # Build ranked Submittable Candidates list from all SURVIVED findings in this task
         exploration_state = load_exploration_state(ws_dir)
         survived_rows = [f for f in findings if f["falsify_verdict"] == "SURVIVED"]
-        ranked_survived = rank_onsite_candidates(survived_rows, max_per_cluster=3, max_total=30)
+        ranked_survived = rank_onsite_candidates(survived_rows, max_per_cluster=5, max_total=100)
         submittable_candidates: list[dict[str, Any]] = []
         for idx_c, f in enumerate(ranked_survived, start=1):
             rel_fp = str(f.get("file_path") or "").replace("\\", "/").lstrip("/")

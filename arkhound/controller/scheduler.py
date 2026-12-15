@@ -200,6 +200,7 @@ class CyberneticScheduler:
         check_upstream: bool = False,
         generate_remediation: bool = False,
         skip_triage: bool = False,
+        exclude_locations: list[tuple[str, int]] | None = None,
     ) -> list[FindingRecord]:
         """Run VOI-escalated audit pipeline with pre-loaded surrounding context & parallel tool calls."""
         repo_root = self.cfg.resolve_repo_path(node.repo)
@@ -266,12 +267,27 @@ class CyberneticScheduler:
             logger.info("[DEEP] %s:%s (P=%.1f)", Path(node.file_path).name, node.symbol, node.priority_score)
             prior_evidence = self.db.get_evidence_for_node(node.node_id)
             deep_turns = min(6, self.cfg.budget.max_worker_turns) if onsite else self.cfg.budget.max_worker_turns
+            deep_prompt = build_deep_audit_task(node, src_slice, prior_evidence)
+            if exclude_locations:
+                rel_excl = [
+                    f"{fp}:{ln}"
+                    for fp, ln in exclude_locations
+                    if fp == node.file_path or Path(fp).name == Path(node.file_path).name
+                ]
+                if rel_excl:
+                    deep_prompt += (
+                        "\n\n[CONTINUE EXPLORATION — ALREADY REPORTED LOCATIONS (DO NOT REPEAT)]:\n"
+                        + ", ".join(rel_excl[:25])
+                        + "\nIgnore those exact lines and look deeper for OTHER distinct bugs "
+                        "(e.g., error-path leaks/UAF/double-free, integer overflows, missing bounds/null checks, "
+                        "locking/race conditions, or caller/callee trust-boundary flaws).\n"
+                    )
             deep_res = await self.runner.run(
                 repo=node.repo,
                 repo_root=repo_root,
                 pattern="deep_audit",
                 tier=2,
-                task_prompt=build_deep_audit_task(node, src_slice, prior_evidence),
+                task_prompt=deep_prompt,
                 cached_prefix=module_prefix,
                 max_turns=deep_turns,
                 meter_extra=f"node={node.symbol}",
@@ -287,14 +303,18 @@ class CyberneticScheduler:
 
         if not candidates:
             self.db.delete_pending_findings_for_node(node.node_id)
-            self.db.update_node_status(node.node_id, "AUDITED_CLEAN", assigned_tier=2)
+            if not exclude_locations or node.status != "CONFIRMED":
+                self.db.update_node_status(node.node_id, "AUDITED_CLEAN", assigned_tier=2)
             return []
 
         # Deduplicate candidate findings targeting the exact same (file_path, trigger_line) before falsification
         deduped: list[FindingRecord] = []
         seen_loc: set[tuple[str, int]] = set()
+        excl_list = exclude_locations or []
         for c in sorted(candidates, key=lambda x: x.confidence, reverse=True):
             if onsite and c.confidence < 0.50:
+                continue
+            if any(efp == c.file_path and abs(eln - c.trigger_line) <= 2 for efp, eln in excl_list):
                 continue
             loc = (c.file_path, c.trigger_line)
             if loc in seen_loc:
@@ -302,6 +322,11 @@ class CyberneticScheduler:
             seen_loc.add(loc)
             deduped.append(c)
         candidates = deduped[:4] if onsite else deduped
+        if not candidates:
+            self.db.delete_pending_findings_for_node(node.node_id)
+            if not exclude_locations or node.status != "CONFIRMED":
+                self.db.update_node_status(node.node_id, "AUDITED_CLEAN", assigned_tier=2)
+            return []
 
         # Stage 3: Tier-3 Cold-Start Independent Falsifier
         self.db.update_node_status(node.node_id, "CANDIDATE", assigned_tier=3)
@@ -444,9 +469,14 @@ class CyberneticScheduler:
 
         # Clean up superseded Tier-1 PENDING drafts so findings table stays crisp
         self.db.delete_pending_findings_for_node(node.node_id, keep_ids=kept_ids)
+        final_node_status = (
+            "CONFIRMED"
+            if (survived or (exclude_locations and node.status == "CONFIRMED"))
+            else "FALSIFIED"
+        )
         self.db.update_node_status(
             node.node_id,
-            "CONFIRMED" if survived else "FALSIFIED",
+            final_node_status,
             assigned_tier=3,
         )
         return survived
@@ -462,6 +492,8 @@ class CyberneticScheduler:
         check_upstream: bool = False,
         generate_remediation: bool = False,
         variant_hunt: bool = False,
+        target_new_findings: int | None = None,
+        reexplore_covered: bool = False,
     ) -> dict[str, Any]:
         """Drive the Active SLAM frontier via a continuous asyncio.Queue worker pool (zero batch barriers)."""
         fetch_limit = (max_nodes * 3) if (max_nodes is not None and mode == "onsite") else max_nodes
@@ -471,8 +503,33 @@ class CyberneticScheduler:
             limit=fetch_limit,
             min_priority=min_priority,
         )
+        is_reexplore = False
+        exclude_locs: list[tuple[str, int]] | None = None
         if mode == "onsite" and max_nodes is not None and len(frontier) > max_nodes:
             frontier = diversify_frontier(frontier, max_nodes=max_nodes, per_file_decay=6.0)
+        if not frontier and reexplore_covered:
+            # All mapped nodes already visited: switch to exclusion-based deep re-exploration
+            is_reexplore = True
+            existing_survived = self.db.list_findings(repo=repo_filter, falsify_verdict="SURVIVED")
+            exclude_locs = [(str(f["file_path"]), int(f["trigger_line"])) for f in existing_survived]
+            re_limit = max_nodes if (max_nodes is not None and max_nodes > 0) else 15
+            cand_nodes: list[SurfaceNode] = []
+            for st_name in ("AUDITED_CLEAN", "FALSIFIED", "CONFIRMED"):
+                cand_nodes.extend(
+                    self.db.fetch_frontier_queue(
+                        status=st_name,
+                        repo=repo_filter,
+                        limit=re_limit,
+                        min_priority=0.0,
+                    )
+                )
+            cand_nodes.sort(key=lambda n: n.priority_score, reverse=True)
+            frontier = diversify_frontier(cand_nodes, max_nodes=re_limit, per_file_decay=4.0)
+            logger.info(
+                "[CONTINUE] All mapped nodes already covered; re-exploring %d top nodes (excluding %d known findings)",
+                len(frontier),
+                len(exclude_locs),
+            )
         if not frontier:
             return {
                 "processed_nodes": 0,
@@ -498,7 +555,7 @@ class CyberneticScheduler:
 
         # In onsite mode, run high-concurrency zero-tool batch pre-screening on short sibling nodes first!
         work_items: list[tuple[SurfaceNode, bool]] = []  # (node, skip_triage)
-        if mode == "onsite":
+        if mode == "onsite" and not is_reexplore:
             packs: list[list[SurfaceNode]] = []
             for key, grp in cluster_nodes.items():
                 small: list[SurfaceNode] = []
@@ -551,7 +608,7 @@ class CyberneticScheduler:
                         processed += len(cln)
                         work_items.extend((n, True) for n in susp)
         else:
-            work_items = [(n, False) for n in frontier]
+            work_items = [(n, is_reexplore) for n in frontier]
 
         queue: asyncio.Queue[tuple[SurfaceNode, bool]] = asyncio.Queue()
         for item in work_items:
@@ -583,6 +640,7 @@ class CyberneticScheduler:
                         check_upstream=check_upstream,
                         generate_remediation=generate_remediation,
                         skip_triage=skip_triage,
+                        exclude_locations=exclude_locs,
                     )
                     processed += 1
                     total_confirmed += len(surv)
@@ -594,6 +652,12 @@ class CyberneticScheduler:
                         total_confirmed,
                         self.db.get_total_spend_usd(),
                     )
+                    if target_new_findings and target_new_findings > 0 and total_confirmed >= target_new_findings:
+                        logger.info(
+                            "[CONTINUE] Reached target %d new confirmed L1 findings; stopping wave cleanly.",
+                            target_new_findings,
+                        )
+                        stop_event.set()
                 except BudgetExceededError:
                     logger.warning("Stopping audit pool cleanly: budget ceiling reached.")
                     self.db.update_node_status(node.node_id, "UNVISITED")

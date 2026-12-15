@@ -135,6 +135,23 @@ export const api = {
   },
   createTask: (payload: Record<string, unknown>) => postJson<CombatTask>('/api/tasks', payload),
   stopTask: (taskId: string) => postJson<{ task_id: string; status: string }>(`/api/tasks/${encodeURIComponent(taskId)}/stop`),
+  continueTask: (
+    taskId: string,
+    payload: {
+      target_new_findings?: number;
+      max_nodes?: number;
+      reexplore_covered?: boolean;
+      live?: boolean | null;
+    } = {}
+  ) =>
+    postJson<{
+      ok: boolean;
+      task_id: string;
+      ws_id: string;
+      status: string;
+      target_new_findings: number;
+      max_nodes: number;
+    }>(`/api/tasks/${encodeURIComponent(taskId)}/continue`, payload),
 
   // Workspace inspection (used inside Task Room, Repos & Findings)
   overview: (ws: string) => fetchJson<OverviewData>('/api/overview', { ws }),

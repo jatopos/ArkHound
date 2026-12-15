@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, Plus, Square } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Loader2, Play, Plus, Square } from 'lucide-react';
 import { api, fmtAgo, fmtUsd } from '../api';
 import { useI18n } from '../i18n';
 import type { CombatTask, FindingItem, GraphData, OverviewData } from '../types';
@@ -34,7 +34,8 @@ export function TasksView({
   onLaunchBisect,
   onRefresh,
 }: Props) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const isZh = lang === 'zh';
   const [filter, setFilter] = useState<TaskFilter>('ALL');
   const [roomTab, setRoomTab] = useState<RoomTab>('main');
   const [logs, setLogs] = useState<string[]>([]);
@@ -42,6 +43,9 @@ export function TasksView({
   const [roomGraph, setRoomGraph] = useState<GraphData | null>(null);
   const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
+  const [continuing, setContinuing] = useState(false);
+  const [continueErr, setContinueErr] = useState<string | null>(null);
+  const [streamNonce, setStreamNonce] = useState(0);
 
   useEffect(() => {
     if (!selectedTask) return;
@@ -49,6 +53,7 @@ export function TasksView({
     setLogs([]);
     setFocusedFindingId(null);
     setFocusedSessionId(null);
+    setContinueErr(null);
 
     Promise.all([
       api.overview(selectedTask.ws_id),
@@ -59,26 +64,47 @@ export function TasksView({
         setRoomGraph(gr);
       })
       .catch(() => {});
-
-    if (selectedTask.origin === 'console') {
-      const es = new EventSource(`/api/tasks/${encodeURIComponent(selectedTask.task_id)}/stream`);
-      es.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === 'log') {
-            setLogs((prev) => [...prev.slice(-1200), msg.line]);
-          } else if (msg.type === 'status') {
-            onRefresh();
-            es.close();
-          }
-        } catch {
-          // ignore
-        }
-      };
-      es.onerror = () => es.close();
-      return () => es.close();
-    }
   }, [selectedTask?.task_id, selectedTask?.ws_id]);
+
+  useEffect(() => {
+    if (!selectedTask || selectedTask.origin !== 'console') return;
+    const es = new EventSource(`/api/tasks/${encodeURIComponent(selectedTask.task_id)}/stream`);
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'log') {
+          setLogs((prev) => [...prev.slice(-1200), msg.line]);
+        } else if (msg.type === 'status') {
+          onRefresh();
+          es.close();
+        }
+      } catch {
+        // ignore
+      }
+    };
+    es.onerror = () => es.close();
+    return () => es.close();
+  }, [selectedTask?.task_id, selectedTask?.origin, streamNonce]);
+
+  const handleContinueExplore = async (targetNew = 10) => {
+    if (!selectedTask || continuing) return;
+    setContinuing(true);
+    setContinueErr(null);
+    try {
+      await api.continueTask(selectedTask.task_id, {
+        target_new_findings: targetNew,
+        max_nodes: Math.max(30, targetNew * 3),
+        reexplore_covered: true,
+      });
+      setStreamNonce((n) => n + 1);
+      setRoomTab('stream');
+      onRefresh();
+    } catch (err) {
+      setContinueErr(String(err));
+    } finally {
+      setContinuing(false);
+    }
+  };
 
   // Inside Task Combat Room
   if (selectedTask) {
@@ -123,15 +149,46 @@ export function TasksView({
               </div>
             </div>
 
-            {isRunning && (
-              <button
-                onClick={() => onStopTask(selectedTask.task_id)}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#b83b24] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#992d19]"
-              >
-                <Square className="h-3 w-3" /> {t('stopTask')}
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {!isRunning &&
+                selectedTask.origin === 'console' &&
+                (selectedTask.kind === 'compete' || selectedTask.kind === 'audit') && (
+                  <button
+                    type="button"
+                    disabled={continuing}
+                    onClick={() => handleContinueExplore(10)}
+                    title={
+                      selectedTask.metrics.covered < selectedTask.metrics.nodes
+                        ? isZh
+                          ? `在原工作区继续深挖未审计入口（剩余 ${selectedTask.metrics.nodes - selectedTask.metrics.covered} 个），再找 10 个新 L1 候选`
+                          : `Continue in same workspace (${selectedTask.metrics.nodes - selectedTask.metrics.covered} unvisited left) to find +10 L1 candidates`
+                        : isZh
+                        ? '全部入口已扫描，将自动排除已知点二次深挖，再找 10 个新 L1 候选'
+                        : 'All nodes covered; deep re-explore excluding known findings for +10 L1 candidates'
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#1e40af] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-50"
+                  >
+                    {continuing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                    {isZh ? '继续探索 L1 (+10)' : 'Continue Explore (+10 L1)'}
+                  </button>
+                )}
+
+              {isRunning && (
+                <button
+                  onClick={() => onStopTask(selectedTask.task_id)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#b83b24] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#992d19]"
+                >
+                  <Square className="h-3 w-3" /> {t('stopTask')}
+                </button>
+              )}
+            </div>
           </div>
+
+          {continueErr && (
+            <div className="rounded border border-[#ecc3b8] bg-[#fbece8] px-3 py-1.5 font-mono text-[11px] text-[#a6341f]">
+              {continueErr}
+            </div>
+          )}
 
           {/* 5 Inner Room Tabs */}
           <div className="flex flex-wrap items-center gap-1 border-t border-[#ece8df] pt-3">
@@ -178,6 +235,13 @@ export function TasksView({
             taskId={selectedTask.origin === 'console' ? selectedTask.task_id : undefined}
             isRunning={isRunning}
             liveLogs={logs}
+            canContinue={
+              !isRunning &&
+              selectedTask.origin === 'console' &&
+              (selectedTask.kind === 'compete' || selectedTask.kind === 'audit')
+            }
+            continuing={continuing}
+            onContinueExplore={() => handleContinueExplore(10)}
             onOpenFinding={(fid) => {
               setFocusedFindingId(fid);
               setRoomTab('findings');

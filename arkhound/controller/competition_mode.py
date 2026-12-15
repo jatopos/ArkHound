@@ -499,6 +499,8 @@ class CompetitionOrchestrator:
         variant_hunt: bool = False,
         max_l1_submissions: int = 12,
         allow_cooldown: bool = False,
+        target_new_findings: int | None = None,
+        reexplore_covered: bool = False,
     ) -> dict[str, Any]:
         """Run end-to-end Preflight -> Map -> Audit/Falsify -> Ranked L1 -> Lazy L2/L3."""
         t_start = time.perf_counter()
@@ -546,6 +548,8 @@ class CompetitionOrchestrator:
                 check_upstream=False,
                 generate_remediation=False,
                 variant_hunt=variant_hunt,
+                target_new_findings=target_new_findings,
+                reexplore_covered=reexplore_covered,
             )
 
         raw_survived = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
