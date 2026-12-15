@@ -310,6 +310,10 @@ export const api = {
       profiles?: SourceProfile[];
       repos: RepoAsset[];
     }>('/api/repos/manage', payload, ws ? { ws } : undefined),
+  repoSubdirs: (repo: string) =>
+    fetchJson<{ repo: string; exists: boolean; subdirs: string[] }>(
+      `/api/repos/${encodeURIComponent(repo)}/subdirs`
+    ),
 
   // Settings & Diagnostics
   getSettings: () => fetchJson<SettingsData>('/api/settings'),

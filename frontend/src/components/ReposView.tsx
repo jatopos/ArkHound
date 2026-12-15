@@ -660,12 +660,12 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                     disabled={!r.source_exists}
                     onClick={() =>
                       onLaunchTask({
-                        modeType: 'audit',
+                        modeType: '0day',
                         scope: 'full',
                         repo: r.name,
                         subdir: r.subdir || undefined,
                         archetype: r.archetype === 'AUTO' ? 'SA_IPC' : r.archetype,
-                        title: `审计 · ${r.name}`,
+                        title: `0day · ${r.name}`,
                       })
                     }
                     className="inline-flex items-center gap-1 rounded bg-[#18181b] px-2.5 py-1.5 text-[11px] font-semibold text-[#faf8f4] hover:bg-[#2c2a27] disabled:opacity-40"
@@ -683,11 +683,11 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                     disabled={!r.source_exists}
                     onClick={() =>
                       onLaunchTask({
-                        modeType: 'audit',
+                        modeType: '0day',
                         scope: 'pr_delta',
                         repo: r.name,
                         archetype: r.archetype === 'AUTO' ? 'SA_IPC' : r.archetype,
-                        title: `PR增量 · ${r.name}`,
+                        title: `0day PR增量 · ${r.name}`,
                       })
                     }
                     className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#18181b] hover:border-[#18181b] disabled:opacity-40"

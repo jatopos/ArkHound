@@ -186,7 +186,7 @@ export function App() {
         onSelectTab={handleSelectTab}
         health={health}
         dashboard={dashboard}
-        onNewTask={() => openTaskModal({ modeType: 'audit', scope: 'full' })}
+        onNewTask={() => openTaskModal({ modeType: '0day', scope: 'full' })}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -241,7 +241,7 @@ export function App() {
               dashboard={dashboard}
               onQuickTask={(kind) =>
                 openTaskModal({
-                  modeType: 'audit',
+                  modeType: '0day',
                   scope: kind === 'pr_delta' ? 'pr_delta' : 'full',
                 })
               }
@@ -253,7 +253,7 @@ export function App() {
               }}
               onDeployChallenge={(ch, gid) =>
                 openTaskModal({
-                  modeType: 'contest',
+                  modeType: 'nday',
                   scope: 'single',
                   game_id: gid,
                   challenge_id: ch.id,
@@ -271,7 +271,7 @@ export function App() {
               tasks={tasks}
               selectedTask={selectedTask}
               onSelectTask={setSelectedTask}
-              onNewTask={() => openTaskModal({ modeType: 'audit', scope: 'full' })}
+              onNewTask={() => openTaskModal({ modeType: '0day', scope: 'full' })}
               onStopTask={handleStopTask}
               onSelectNode={(ws, nodeId) => setInspectedNode({ ws, nodeId })}
               onLaunchBisect={handleLaunchBisect}

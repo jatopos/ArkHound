@@ -212,7 +212,7 @@ export function ContestArenaView({
             <button
               onClick={() =>
                 onLaunchTask({
-                  modeType: 'contest',
+                  modeType: 'nday',
                   scope: 'all',
                   game_id: gameId,
                   title: `Autonomous Compete-All · Game #${gameId}`,
@@ -306,7 +306,7 @@ export function ContestArenaView({
                               <button
                                 onClick={() =>
                                   onLaunchTask({
-                                    modeType: 'contest',
+                                    modeType: 'nday',
                                     scope: 'single',
                                     game_id: gameId || 2,
                                     challenge_id: ch.id,
@@ -324,7 +324,7 @@ export function ContestArenaView({
                               <button
                                 onClick={() =>
                                   onLaunchTask({
-                                    modeType: 'contest',
+                                    modeType: 'nday',
                                     scope: 'single',
                                     game_id: gameId || 2,
                                     challenge_id: ch.id,

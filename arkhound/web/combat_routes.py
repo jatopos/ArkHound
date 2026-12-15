@@ -2951,6 +2951,70 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
         refreshed = api_repos(ws=ws)
         return {**refreshed, "ok": True, "message": msg}
 
+    @app.get("/api/repos/{repo_name}/subdirs")
+    def api_repo_subdirs(repo_name: str) -> dict[str, Any]:
+        """List code-bearing subdirectories (depth <= 2) for a repository so NewTaskModal can offer a dropdown."""
+        cfg = _active_cfg()
+        repo_dir = cfg.resolve_repo_path(repo_name)
+        if not repo_dir.is_dir():
+            return {"repo": repo_name, "exists": False, "subdirs": []}
+
+        skip = {
+            ".git",
+            ".github",
+            ".gitee",
+            "test",
+            "tests",
+            "unittest",
+            "fuzztest",
+            "mock",
+            "mocks",
+            "out",
+            "build",
+            "docs",
+            "doc",
+            "figures",
+            "etc",
+            "sa_profile",
+            "bundle",
+            "__pycache__",
+            "node_modules",
+        }
+        code_exts = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".idl"}
+
+        def _has_direct_or_child_code(d: Path, depth_left: int = 3) -> bool:
+            try:
+                for p in d.iterdir():
+                    if p.is_file() and p.suffix.lower() in code_exts:
+                        return True
+                if depth_left > 0:
+                    for p in d.iterdir():
+                        if p.is_dir() and not p.name.startswith(".") and p.name.lower() not in skip:
+                            if _has_direct_or_child_code(p, depth_left - 1):
+                                return True
+            except OSError:
+                return False
+            return False
+
+        subdirs: list[str] = []
+        try:
+            for d1 in sorted(repo_dir.iterdir(), key=lambda p: p.name.lower()):
+                if not d1.is_dir() or d1.name.startswith(".") or d1.name.lower() in skip:
+                    continue
+                if not _has_direct_or_child_code(d1, 3):
+                    continue
+                rel1 = d1.relative_to(repo_dir).as_posix()
+                subdirs.append(rel1)
+                for d2 in sorted(d1.iterdir(), key=lambda p: p.name.lower()):
+                    if not d2.is_dir() or d2.name.startswith(".") or d2.name.lower() in skip:
+                        continue
+                    if _has_direct_or_child_code(d2, 2):
+                        subdirs.append(d2.relative_to(repo_dir).as_posix())
+        except OSError:
+            pass
+
+        return {"repo": repo_name, "exists": True, "subdirs": subdirs[:120]}
+
     # ------------------------------------------------------------------
     # 5. Actionable Findings Disposal (Advisory Check, Re-Falsify, PII ZIP)
     # ------------------------------------------------------------------
