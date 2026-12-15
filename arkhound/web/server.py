@@ -1101,103 +1101,121 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
         sort: str = Query(default="onsite", pattern="^(onsite|confidence|severity|recent)$"),
         q: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        info = runtime.get_workspace(ws)
-        conn = runtime._connect_ro(info.db_path)
-        try:
-            clauses: list[str] = []
-            params: list[Any] = []
-            if repo:
-                clauses.append("f.repo = ?")
-                params.append(repo)
-            if verdict and verdict != "ALL":
-                clauses.append("f.falsify_verdict = ?")
-                params.append(verdict)
-            if q:
-                clauses.append("(f.title LIKE ? OR f.file_path LIKE ? OR f.cwe_id LIKE ? OR f.root_cause LIKE ?)")
-                like = f"%{q}%"
-                params.extend([like, like, like, like])
-            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        def _query_ws_findings(info: WorkspaceInfo) -> list[dict[str, Any]]:
+            conn = runtime._connect_ro(info.db_path)
+            try:
+                clauses: list[str] = []
+                params: list[Any] = []
+                if repo:
+                    clauses.append("f.repo = ?")
+                    params.append(repo)
+                if verdict and verdict != "ALL":
+                    clauses.append("f.falsify_verdict = ?")
+                    params.append(verdict)
+                if q:
+                    clauses.append("(f.title LIKE ? OR f.file_path LIKE ? OR f.cwe_id LIKE ? OR f.root_cause LIKE ?)")
+                    like = f"%{q}%"
+                    params.extend([like, like, like, like])
+                where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
-            rows = conn.execute(
-                f"""
-                SELECT f.*,
-                       sn.archetype AS node_archetype,
-                       sn.priority_score AS node_priority,
-                       sn.symbol AS node_symbol,
-                       (SELECT COUNT(*) FROM evidence_ledger el WHERE el.node_id = f.node_id) AS evidence_count
-                FROM findings f
-                LEFT JOIN surface_nodes sn ON sn.node_id = f.node_id
-                {where}
-                """,
-                params,
-            ).fetchall()
+                rows = conn.execute(
+                    f"""
+                    SELECT f.*,
+                           sn.archetype AS node_archetype,
+                           sn.priority_score AS node_priority,
+                           sn.symbol AS node_symbol,
+                           (SELECT COUNT(*) FROM evidence_ledger el WHERE el.node_id = f.node_id) AS evidence_count
+                    FROM findings f
+                    LEFT JOIN surface_nodes sn ON sn.node_id = f.node_id
+                    {where}
+                    """,
+                    params,
+                ).fetchall()
 
-            zh_cache = load_zh_cache(info.db_path.parent)
-            items: list[dict[str, Any]] = []
-            for r in rows:
-                d = dict(r)
-                d["capability_edge"] = json.loads(d["capability_edge"] or "{}")
-                d["score_breakdown"] = _score_breakdown(d)
-                d["onsite_score"] = d["score_breakdown"]["total"]
-                overlay_zh_cache(d, zh_cache)
-                items.append(d)
+                zh_cache = load_zh_cache(info.db_path.parent)
+                out: list[dict[str, Any]] = []
+                for r in rows:
+                    d = dict(r)
+                    d["ws_id"] = info.ws_id
+                    d["capability_edge"] = json.loads(d["capability_edge"] or "{}")
+                    d["score_breakdown"] = _score_breakdown(d)
+                    d["onsite_score"] = d["score_breakdown"]["total"]
+                    overlay_zh_cache(d, zh_cache)
+                    out.append(d)
+                return out
+            finally:
+                conn.close()
 
-            # Compute soft file-repeat decay on SURVIVED items matching v0.9.1 competition_mode
-            survived_sorted = sorted(
-                [x for x in items if x["falsify_verdict"] == "SURVIVED"],
+        if ws == "__ALL__":
+            items = []
+            for w in runtime.discover_workspaces():
+                try:
+                    items.extend(_query_ws_findings(w))
+                except Exception:
+                    continue
+            ws_label = "__ALL__"
+        else:
+            info = runtime.get_workspace(ws)
+            items = _query_ws_findings(info)
+            ws_label = info.ws_id
+
+        # Compute soft file-repeat decay on SURVIVED items matching v0.9.1 competition_mode
+        survived_sorted = sorted(
+            [x for x in items if x["falsify_verdict"] == "SURVIVED"],
+            key=lambda x: (
+                float(x["onsite_score"]),
+                float(x.get("confidence") or 0.0),
+                SEV_TIE_RANK.get(str(x.get("severity_est") or "").upper(), 0),
+            ),
+            reverse=True,
+        )
+        file_seen: dict[str, int] = {}
+        decayed: list[dict[str, Any]] = []
+        for x in survived_sorted:
+            fp = str(x["file_path"])
+            rep = file_seen.get(fp, 0)
+            file_seen[fp] = rep + 1
+            x["onsite_decayed_score"] = round(float(x["onsite_score"]) - 0.03 * rep, 4)
+            decayed.append(x)
+        decayed.sort(
+            key=lambda x: (
+                float(x["onsite_decayed_score"]),
+                float(x.get("confidence") or 0.0),
+                SEV_TIE_RANK.get(str(x.get("severity_est") or "").upper(), 0),
+            ),
+            reverse=True,
+        )
+        rank_map = {(x["ws_id"], x["finding_id"]): idx + 1 for idx, x in enumerate(decayed)}
+        for x in items:
+            x["onsite_rank"] = rank_map.get((x["ws_id"], x["finding_id"]))
+            if "onsite_decayed_score" not in x:
+                x["onsite_decayed_score"] = x["onsite_score"]
+
+        if sort == "onsite":
+            items.sort(
                 key=lambda x: (
-                    float(x["onsite_score"]),
-                    float(x.get("confidence") or 0.0),
+                    0 if x["falsify_verdict"] == "SURVIVED" else (1 if x["falsify_verdict"] == "PENDING" else 2),
+                    -float(x["onsite_decayed_score"]),
+                    -float(x.get("confidence") or 0.0),
+                )
+            )
+        elif sort == "confidence":
+            items.sort(key=lambda x: float(x.get("confidence") or 0.0), reverse=True)
+        elif sort == "severity":
+            items.sort(
+                key=lambda x: (
                     SEV_TIE_RANK.get(str(x.get("severity_est") or "").upper(), 0),
+                    float(x.get("confidence") or 0.0),
                 ),
                 reverse=True,
             )
-            file_seen: dict[str, int] = {}
-            decayed: list[dict[str, Any]] = []
-            for x in survived_sorted:
-                fp = str(x["file_path"])
-                rep = file_seen.get(fp, 0)
-                file_seen[fp] = rep + 1
-                x["onsite_decayed_score"] = round(float(x["onsite_score"]) - 0.03 * rep, 4)
-                decayed.append(x)
-            decayed.sort(
-                key=lambda x: (
-                    float(x["onsite_decayed_score"]),
-                    float(x.get("confidence") or 0.0),
-                    SEV_TIE_RANK.get(str(x.get("severity_est") or "").upper(), 0),
-                ),
-                reverse=True,
-            )
-            rank_map = {x["finding_id"]: idx + 1 for idx, x in enumerate(decayed)}
-            for x in items:
-                x["onsite_rank"] = rank_map.get(x["finding_id"])
-                if "onsite_decayed_score" not in x:
-                    x["onsite_decayed_score"] = x["onsite_score"]
+        else:
+            items.sort(key=lambda x: float(x.get("updated_at") or 0.0), reverse=True)
 
-            if sort == "onsite":
-                items.sort(
-                    key=lambda x: (
-                        0 if x["falsify_verdict"] == "SURVIVED" else (1 if x["falsify_verdict"] == "PENDING" else 2),
-                        -float(x["onsite_decayed_score"]),
-                        -float(x.get("confidence") or 0.0),
-                    )
-                )
-            elif sort == "confidence":
-                items.sort(key=lambda x: float(x.get("confidence") or 0.0), reverse=True)
-            elif sort == "severity":
-                items.sort(
-                    key=lambda x: (
-                        SEV_TIE_RANK.get(str(x.get("severity_est") or "").upper(), 0),
-                        float(x.get("confidence") or 0.0),
-                    ),
-                    reverse=True,
-                )
-            else:
-                items.sort(key=lambda x: float(x.get("updated_at") or 0.0), reverse=True)
+        if ws == "__ALL__":
+            items = items[:250]
 
-            return {"ws_id": info.ws_id, "total": len(items), "findings": items}
-        finally:
-            conn.close()
+        return {"ws_id": ws_label, "total": len(items), "findings": items}
 
     @app.get("/api/findings/{finding_id}")
     def api_finding_detail(finding_id: str, ws: str | None = Query(default=None)) -> dict[str, Any]:

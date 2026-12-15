@@ -62,7 +62,11 @@ export function App() {
         setTasks(tk.tasks);
         setWorkspaces(ws.workspaces);
         if (!activeWs && ws.workspaces.length > 0) {
-          setActiveWs(ws.workspaces[0].ws_id);
+          const best =
+            ws.workspaces.find((w) => w.survived > 0) ||
+            ws.workspaces.find((w) => w.findings > 0) ||
+            ws.workspaces[0];
+          setActiveWs(best.ws_id);
         }
         // Keep open Task Room status synced
         setSelectedTask((prev) =>
@@ -296,8 +300,9 @@ export function App() {
             <FindingsWorkbench
               ws={activeWs}
               workspaces={workspaces}
+              tasks={tasks}
               onChangeWs={setActiveWs}
-              onLaunchBisect={(f) => handleLaunchBisect(activeWs, f)}
+              onLaunchBisect={(f) => handleLaunchBisect(f.ws_id || activeWs, f)}
               onApprovalEnqueued={reloadAll}
             />
           ) : (

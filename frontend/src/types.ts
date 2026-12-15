@@ -722,6 +722,7 @@ export interface ZhFindingTranslation {
 }
 
 export interface FindingItem {
+  ws_id?: string;
   finding_id: string;
   node_id: string;
   repo: string;
