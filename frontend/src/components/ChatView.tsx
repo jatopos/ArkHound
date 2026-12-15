@@ -9,6 +9,7 @@ import {
   FolderGit2,
   Loader2,
   MessageSquare,
+  MoreHorizontal,
   Pencil,
   Pin,
   PinOff,
@@ -107,9 +108,32 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameVal, setRenameVal] = useState('');
+  const [menuState, setMenuState] = useState<{ chatId: string; top: number; left: number } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuState) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuState(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuState(null);
+    };
+    const onScroll = () => setMenuState(null);
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [menuState]);
 
   const loadChatList = async (ensureOne = true) => {
     setLoadingList(true);
@@ -470,7 +494,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
           <button
             type="button"
             onClick={() => setActiveChatId(c.chat_id)}
-            className="w-full text-left pr-14"
+            className="w-full text-left pr-8"
           >
             <div className="flex items-center gap-1.5">
               {c.pinned && <Pin className="h-2.5 w-2.5 shrink-0 text-[#b83b24]" />}
@@ -484,46 +508,41 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
         )}
 
         {!isRenaming && (
-          <div className="absolute right-1.5 top-2 hidden items-center gap-0.5 rounded bg-[#faf8f4]/95 px-0.5 group-hover:flex">
-            <button
-              type="button"
-              title={c.pinned ? (isZh ? '取消置顶' : 'Unpin') : isZh ? '置顶' : 'Pin'}
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleTogglePin(c);
-              }}
-              className="rounded p-1 text-[#78716c] hover:bg-[#e6e2d8] hover:text-[#18181b]"
-            >
-              {c.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-            </button>
-            <button
-              type="button"
-              title={isZh ? '重命名' : 'Rename'}
-              onClick={(e) => {
-                e.stopPropagation();
-                setRenamingId(c.chat_id);
-                setRenameVal(c.title);
-              }}
-              className="rounded p-1 text-[#78716c] hover:bg-[#e6e2d8] hover:text-[#18181b]"
-            >
-              <Pencil className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              title={isZh ? '删除对话' : 'Delete'}
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleDeleteChat(c.chat_id);
-              }}
-              className="rounded p-1 text-[#78716c] hover:bg-[#fbece8] hover:text-[#b83b24]"
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          </div>
+          <button
+            type="button"
+            aria-label={isZh ? '更多操作' : 'More actions'}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (menuState?.chatId === c.chat_id) {
+                setMenuState(null);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const menuH = 128;
+              const menuW = 148;
+              const top =
+                rect.bottom + 6 + menuH > window.innerHeight
+                  ? Math.max(8, rect.top - menuH - 6)
+                  : rect.bottom + 4;
+              const left = Math.min(window.innerWidth - menuW - 8, Math.max(8, rect.right - menuW));
+              setMenuState({ chatId: c.chat_id, top, left });
+            }}
+            className={`absolute right-1.5 top-2 rounded-md p-1 transition ${
+              menuState?.chatId === c.chat_id
+                ? 'bg-[#e6e2d8] text-[#18181b] opacity-100'
+                : isSel
+                ? 'text-[#78716c] opacity-80 hover:bg-[#efece4] hover:text-[#18181b] hover:opacity-100'
+                : 'text-[#8c857b] opacity-40 group-hover:opacity-100 hover:bg-[#e6e2d8] hover:text-[#18181b]'
+            }`}
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </button>
         )}
       </div>
     );
   };
+
+  const menuTargetChat = menuState ? chats.find((x) => x.chat_id === menuState.chatId) || null : null;
 
   return (
     <div className="studio-card grid h-[calc(100vh-148px)] min-h-[620px] grid-cols-1 overflow-hidden lg:grid-cols-12">
@@ -946,6 +965,60 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
           </div>
         </div>
       </div>
+
+      {/* Floating Conversation Action Menu (Rename / Pin / Delete) */}
+      {menuState && menuTargetChat && (
+        <div
+          ref={menuRef}
+          style={{ top: menuState.top, left: menuState.left }}
+          className="fixed z-50 w-[148px] overflow-hidden rounded-xl border border-[#e2ddd3] bg-white py-1 shadow-lg"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setRenamingId(menuTargetChat.chat_id);
+              setRenameVal(menuTargetChat.title);
+              setMenuState(null);
+            }}
+            className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-[#18181b] hover:bg-[#f4f2ec] transition"
+          >
+            <Pencil className="h-3.5 w-3.5 text-[#57534e]" />
+            <span>{isZh ? '重命名' : 'Rename'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMenuState(null);
+              void handleTogglePin(menuTargetChat);
+            }}
+            className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-[#18181b] hover:bg-[#f4f2ec] transition"
+          >
+            {menuTargetChat.pinned ? (
+              <PinOff className="h-3.5 w-3.5 text-[#57534e]" />
+            ) : (
+              <Pin className="h-3.5 w-3.5 text-[#57534e]" />
+            )}
+            <span>
+              {menuTargetChat.pinned ? (isZh ? '取消置顶' : 'Unpin') : isZh ? '置顶' : 'Pin'}
+            </span>
+          </button>
+
+          <div className="my-1 border-t border-[#ece8df]" />
+
+          <button
+            type="button"
+            onClick={() => {
+              setMenuState(null);
+              void handleDeleteChat(menuTargetChat.chat_id);
+            }}
+            className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-[#dc2626] hover:bg-[#fef2f2] transition"
+          >
+            <Trash2 className="h-3.5 w-3.5 text-[#dc2626]" />
+            <span>{isZh ? '删除' : 'Delete'}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
