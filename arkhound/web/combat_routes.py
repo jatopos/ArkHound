@@ -153,6 +153,10 @@ class ArchiveTaskRequest(BaseModel):
     archived: bool = True
 
 
+class PromptTaskRequest(BaseModel):
+    prompt: str = Field(..., min_length=2, max_length=4000)
+
+
 class SourceRootConfigRequest(BaseModel):
     ohos_source_root: str = Field(..., min_length=1, max_length=1000)
     sepolicy_root: str | None = Field(default=None, max_length=1000)
@@ -610,6 +614,222 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
 
         asyncio.create_task(_pump())
         return {**task_rec, "origin": "console", "metrics": _enrich_task_metrics(ws_id)}
+
+    @app.post("/api/tasks/from-prompt")
+    async def api_create_task_from_prompt(req: PromptTaskRequest) -> dict[str, Any]:
+        """Parse a free-form natural language instruction into a concrete ArkHound combat task and launch it immediately."""
+        import re as _re
+
+        user_prompt = req.prompt.strip()
+        cfg = _active_cfg()
+        avail_repos = [
+            {"name": r.name, "archetype": r.archetype, "subdir": r.subdir}
+            for r in cfg.repos
+        ]
+        repo_names = [r["name"] for r in avail_repos]
+        repo_by_lower = {r["name"].lower(): r for r in avail_repos}
+
+        # Best-effort fetch of active contest challenges (bounded timeout, non-blocking)
+        gid_default = cfg.platform.game_id or 2
+        challenges_brief: list[dict[str, Any]] = []
+        try:
+            tmp_db = StateDB(runtime.runs_dir / ".prompt_planner.db")
+            pclient = CompetitionPlatformClient(cfg, tmp_db)
+            try:
+                details = await asyncio.wait_for(pclient.get_game_details(gid_default), timeout=4.0)
+                raw_chs = details.get("challenges") or []
+                if isinstance(raw_chs, dict):
+                    raw_chs = [c for lst in raw_chs.values() if isinstance(lst, list) for c in lst if isinstance(c, dict)]
+                for ch in raw_chs:
+                    cid = int(ch.get("id") or 0)
+                    if not cid or cid == 156:
+                        continue
+                    t_inf = _infer_repo_target(cfg, ch)
+                    challenges_brief.append(
+                        {
+                            "id": cid,
+                            "title": ch.get("title"),
+                            "repo": t_inf.name if t_inf else (ch.get("repository") or ""),
+                            "subdir": t_inf.subdir if t_inf else None,
+                            "archetype": t_inf.archetype if t_inf else "SA_IPC",
+                        }
+                    )
+            finally:
+                await pclient.aclose()
+                tmp_db.close()
+        except Exception:
+            pass
+
+        # Fast LLM intent planner (1 zero-tool call)
+        parsed: dict[str, Any] = {}
+        try:
+            tmp_db2 = StateDB(runtime.runs_dir / ".prompt_planner.db")
+            router = VOIModelRouter(cfg, tmp_db2)
+            try:
+                planner_prompt = (
+                    "Convert the operator's Chinese/English security-auditing request into a single ArkHound task JSON.\n"
+                    f"Operator request:\n{user_prompt}\n\n"
+                    f"Available local repos: {json.dumps(avail_repos, ensure_ascii=False)}\n"
+                    f"Active contest (game_id={gid_default}) challenges: {json.dumps(challenges_brief[:25], ensure_ascii=False)}\n\n"
+                    "Rules:\n"
+                    "- Use kind='compete' if the user mentions a CTF challenge (#id, nday, 赛题, 提交, 打题, 题目名 matching a challenge); "
+                    "use kind='compete_all' if user asks to run all/multiple contest challenges; "
+                    "use kind='audit' for 0day / general source auditing (mode='0day').\n"
+                    "- repo MUST be one of the available local repos (pick the closest match!).\n"
+                    "- subdir is optional (null for whole repo, or exact subdir like 'ecmascript/regexp' or 'services/audio_service').\n"
+                    "- live=true ONLY if user explicitly requests 自动提交 / live submit; otherwise false.\n"
+                    "- max_nodes defaults to 30 unless user specifies a number (e.g. '扫50个节点' -> 50).\n"
+                    "- concurrency defaults to 8.\n"
+                    "Output STRICT JSON ONLY:\n"
+                    '{"kind":"audit|compete|compete_all","repo":"<repo>","subdir":null,"archetype":"SA_IPC|DSOFTBUS_NET|MEDIA_PARSER|ENGINE_SUBDIR",'
+                    '"mode":"0day|onsite","game_id":2,"challenge_id":null,"live":false,"max_nodes":30,"concurrency":8,'
+                    '"base_ref":null,"head_ref":null,"title":"<concise Chinese task title <=36 chars>","plan_summary":"<1-sentence Chinese execution plan>"}'
+                )
+                resp = await asyncio.wait_for(
+                    router.complete(
+                        tier=2,
+                        system_prompt="You are ArkHound's task planner. Output strict JSON only.",
+                        cached_prefix="",
+                        messages=[{"role": "user", "content": planner_prompt}],
+                        worker_session="prompt-task-planner",
+                        pattern="task_planner",
+                        repo="planner",
+                    ),
+                    timeout=18.0,
+                )
+                raw_json = extract_json_payload(resp.text)
+                if isinstance(raw_json, dict):
+                    parsed = raw_json
+            finally:
+                await router.aclose()
+                tmp_db2.close()
+        except Exception:
+            parsed = {}
+
+        # Deterministic keyword fallback & validation so launch is always accurate
+        low_p = user_prompt.lower()
+        chosen_ch: dict[str, Any] | None = None
+        m_cid = _re.search(r"#(\d{2,4})\b", user_prompt)
+        if m_cid:
+            cid_num = int(m_cid.group(1))
+            chosen_ch = next((c for c in challenges_brief if c["id"] == cid_num), None)
+        if not chosen_ch and parsed.get("challenge_id"):
+            try:
+                cid_num = int(parsed["challenge_id"])
+                chosen_ch = next((c for c in challenges_brief if c["id"] == cid_num), None)
+            except (TypeError, ValueError):
+                pass
+        if not chosen_ch:
+            for c in challenges_brief:
+                t_low = str(c.get("title") or "").lower()
+                if t_low and len(t_low) >= 4 and t_low in low_p:
+                    chosen_ch = c
+                    break
+
+        chosen_repo = str(parsed.get("repo") or "").strip()
+        if chosen_repo.lower() in repo_by_lower:
+            chosen_repo = repo_by_lower[chosen_repo.lower()]["name"]
+        elif chosen_ch and chosen_ch.get("repo") and str(chosen_ch["repo"]).lower() in repo_by_lower:
+            chosen_repo = repo_by_lower[str(chosen_ch["repo"]).lower()]["name"]
+        else:
+            # Fuzzy token match across configured repos
+            matched_r = ""
+            for rn in repo_names:
+                rn_low = rn.lower()
+                toks = [t for t in rn_low.split("_") if len(t) >= 4]
+                if rn_low in low_p or any(tok in low_p for tok in toks):
+                    matched_r = rn
+                    break
+            chosen_repo = matched_r or (repo_names[0] if repo_names else "")
+
+        if not chosen_repo:
+            raise HTTPException(status_code=400, detail="未能匹配到本地代码仓，请先在「代码仓资产」配置源码目录，或在需求中指明仓库名。")
+
+        kind = str(parsed.get("kind") or "").strip().lower()
+        if kind not in {"audit", "compete", "compete_all"}:
+            if chosen_ch and any(k in low_p for k in ("nday", "赛题", "ctf", "提交", "做题", "解", "#")):
+                kind = "compete"
+            else:
+                kind = "audit"
+        if kind == "compete" and not chosen_ch and not parsed.get("challenge_id"):
+            kind = "audit"
+
+        subdir = parsed.get("subdir")
+        if not subdir and chosen_ch and chosen_ch.get("subdir"):
+            subdir = chosen_ch["subdir"]
+        if isinstance(subdir, str):
+            subdir = subdir.strip() or None
+        else:
+            subdir = None
+
+        repo_meta = repo_by_lower.get(chosen_repo.lower(), {})
+        archetype = str(parsed.get("archetype") or repo_meta.get("archetype") or "SA_IPC")
+        if subdir and "ets_runtime" in chosen_repo.lower():
+            archetype = "ENGINE_SUBDIR"
+
+        live_flag = bool(parsed.get("live")) or ("自动提交" in user_prompt)
+        max_nodes_val = int(parsed.get("max_nodes") or 30)
+        max_nodes_val = max(5, min(200, max_nodes_val))
+        conc_val = int(parsed.get("concurrency") or 8)
+        conc_val = max(1, min(16, conc_val))
+
+        title_val = str(parsed.get("title") or "").strip() or (
+            f"指令 · {chosen_repo}" + (f"/{subdir}" if subdir else "")
+        )
+        plan_summary = str(parsed.get("plan_summary") or "").strip() or (
+            f"已解析需求并启动 {kind.upper()} 任务：目标仓库 `{chosen_repo}`"
+            + (f"（子目录 `{subdir}`）" if subdir else "（整仓）")
+            + f"，节点预算 {max_nodes_val}，并发 {conc_val}。"
+        )
+
+        task_req = TaskCreateRequest(
+            kind=kind,  # type: ignore[arg-type]
+            title=title_val[:80],
+            repo=chosen_repo,
+            subdir=subdir,
+            archetype=archetype,
+            mode="onsite" if kind in {"compete", "compete_all"} else "0day",
+            max_nodes=max_nodes_val,
+            min_priority=20.0,
+            concurrency=conc_val,
+            game_id=int(parsed.get("game_id") or gid_default) if kind in {"compete", "compete_all"} else None,
+            challenge_id=int(chosen_ch["id"]) if (kind == "compete" and chosen_ch) else (int(parsed["challenge_id"]) if (kind == "compete" and parsed.get("challenge_id")) else None),
+            live=live_flag,
+            allow_cooldown=live_flag,
+            base_ref=str(parsed["base_ref"]).strip() if parsed.get("base_ref") else None,
+            head_ref=str(parsed["head_ref"]).strip() if parsed.get("head_ref") else None,
+        )
+        created = await api_create_task(task_req)
+
+        # Record the user's natural language prompt & parsed plan into the new task's Main Session history!
+        try:
+            ws_dir = runtime.runs_dir / str(created["ws_id"])
+            session_file = ws_dir / "main_session.jsonl"
+            now_ts = time.time()
+            seed_msgs = [
+                {
+                    "msg_id": f"MSG-{uuid.uuid4().hex[:8]}",
+                    "ts": now_ts,
+                    "role": "user",
+                    "content": user_prompt,
+                },
+                {
+                    "msg_id": f"MSG-{uuid.uuid4().hex[:8]}",
+                    "ts": now_ts + 0.01,
+                    "role": "assistant",
+                    "content": f"**已根据你的口述需求自动解析并启动执行**\n\n{plan_summary}\n\n任务已在后台并发运行，你可以在「作战进度」实时查看进度，或在下方继续向我下达追问与调整指令。",
+                    "model": cfg.get_tier_config(2).model,
+                    "cost_usd": 0.0,
+                    "tool_calls": [],
+                },
+            ]
+            with session_file.open("a", encoding="utf-8") as sf:
+                for sm in seed_msgs:
+                    sf.write(json.dumps(sm, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+        return {**created, "plan_summary": plan_summary}
 
     @app.post("/api/tasks/{task_id}/stop")
     async def api_stop_task(task_id: str) -> dict[str, Any]:

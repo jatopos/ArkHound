@@ -135,6 +135,8 @@ export const api = {
     return resp.json() as Promise<{ ws_id: string; cleared: boolean }>;
   },
   createTask: (payload: Record<string, unknown>) => postJson<CombatTask>('/api/tasks', payload),
+  createTaskFromPrompt: (prompt: string) =>
+    postJson<CombatTask & { plan_summary?: string }>('/api/tasks/from-prompt', { prompt }),
   stopTask: (taskId: string) => postJson<{ task_id: string; status: string }>(`/api/tasks/${encodeURIComponent(taskId)}/stop`),
   archiveTask: (taskId: string, archived = true) =>
     postJson<{ ok: boolean; task_id: string; archived: boolean }>(
