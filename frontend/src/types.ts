@@ -160,6 +160,109 @@ export interface ContestChallengeState {
   teamLimit?: number;
 }
 
+export interface LiveTeamStanding {
+  id: number | null;
+  name: string | null;
+  rank: number | null;
+  total_teams: number;
+  score: number;
+  nday_score: number;
+  zero_day_score: number;
+  max_nday_score: number;
+  can_submit_zeroday: boolean;
+  zeroday_req: number;
+  solved_challenges: number;
+  total_challenges: number;
+  gap_to_prev: number | null;
+  prev_team_name: string | null;
+  gap_to_first: number | null;
+  first_team_name: string | null;
+  last_submission_time: number | null;
+  bloods: { first: number; second: number; third: number };
+}
+
+export interface LeaderboardRow {
+  rank: number;
+  id: number | null;
+  name: string;
+  score: number;
+  zero_day_score: number;
+  solved_count: number;
+  first_bloods: number;
+  second_bloods: number;
+  third_bloods: number;
+  last_submission_time: number | null;
+  is_me: boolean;
+}
+
+export interface ScoreTimelineSeries {
+  id: number | null;
+  name: string;
+  is_me: boolean;
+  points: { time: number; score: number }[];
+}
+
+export interface LiveChallengeStatusRow {
+  id: number;
+  title: string;
+  category: string;
+  repository: string | null;
+  score: number;
+  global_solved: number;
+  first_blood_team: string | null;
+  my_solved: boolean;
+  my_blood_type: string | null;
+  my_solved_by: string | null;
+  my_solved_at: number | null;
+  local_repo: string | null;
+  local_subdir: string | null;
+  local_archetype: string | null;
+  local_source_ready: boolean;
+  tracks_loaded: boolean;
+  tracks_total: number;
+  tracks_solved: number;
+  tracks_partial: number;
+  levels_total: number;
+  levels_solved: number;
+  earned_score: number | null;
+  cooldown_active: boolean;
+  locked: boolean;
+}
+
+export interface ContestFeedEvent {
+  id: number;
+  type: 'FirstBlood' | 'SecondBlood' | 'ThirdBlood' | 'ScoreAdjustment' | string;
+  time: number;
+  team: string;
+  target: string;
+  detail: string;
+}
+
+export interface LiveContestOverview {
+  authenticated: boolean;
+  game_id: number | null;
+  game_title?: string;
+  game_state?: string;
+  games: ContestGame[];
+  updated_at?: number;
+  scoreboard_updated_at?: number | null;
+  my_team?: LiveTeamStanding;
+  leaderboard: LeaderboardRow[];
+  timelines: ScoreTimelineSeries[];
+  challenges: LiveChallengeStatusRow[];
+  events: ContestFeedEvent[];
+  tracks_hydrated?: boolean;
+  tracks_updated_at?: number | null;
+  track_summary?: {
+    tracks_total: number;
+    tracks_solved: number;
+    tracks_partial: number;
+    levels_total: number;
+    levels_solved: number;
+  } | null;
+  error?: string;
+}
+
 export interface RepoAsset {
   name: string;
   rel_path: string;

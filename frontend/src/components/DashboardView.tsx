@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   CheckCircle2,
+  Flame,
   GitCompare,
   Play,
   ShieldAlert,
@@ -9,9 +10,10 @@ import {
   Swords,
   XCircle,
 } from 'lucide-react';
-import { fmtAgo, fmtUsd } from '../api';
+import { api, fmtAgo, fmtUsd } from '../api';
 import { useI18n } from '../i18n';
-import type { DashboardData } from '../types';
+import type { DashboardData, LiveChallengeStatusRow, LiveContestOverview } from '../types';
+import { LiveContestPanel } from './LiveContestPanel';
 
 interface Props {
   dashboard: DashboardData | null;
@@ -19,6 +21,8 @@ interface Props {
   onOpenTask: (wsId: string, taskId?: string) => void;
   onStopTask: (taskId: string) => void;
   onJumpContest: (showApprovals?: boolean) => void;
+  onDeployChallenge: (ch: LiveChallengeStatusRow, gameId: number) => void;
+  onGoSettings: () => void;
 }
 
 export function DashboardView({
@@ -27,8 +31,69 @@ export function DashboardView({
   onOpenTask,
   onStopTask,
   onJumpContest,
+  onDeployChallenge,
+  onGoSettings,
 }: Props) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
+  const isZh = lang === 'zh';
+
+  const [selectedGameId, setSelectedGameId] = useState<number | null>(null);
+  const [liveContest, setLiveContest] = useState<LiveContestOverview | null>(null);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [hydratingTracks, setHydratingTracks] = useState(false);
+  const [feedTab, setFeedTab] = useState<'arena' | 'console'>('arena');
+  const hydratedGameRef = useRef<number | null>(null);
+
+  const loadLiveContest = useCallback(
+    async (opts?: { gameId?: number | null; includeTracks?: boolean; refresh?: boolean }) => {
+      const gid = opts?.gameId !== undefined ? opts.gameId : selectedGameId;
+      const incTracks = Boolean(opts?.includeTracks);
+      if (incTracks) setHydratingTracks(true);
+      else setLiveLoading(true);
+      try {
+        const res = await api.contestLiveOverview({
+          game_id: gid,
+          include_tracks: incTracks,
+          refresh: Boolean(opts?.refresh),
+          top: 30,
+        });
+        setLiveContest(res);
+        if (res.authenticated && res.game_id && selectedGameId === null) {
+          setSelectedGameId(res.game_id);
+        }
+        return res;
+      } catch {
+        return null;
+      } finally {
+        if (incTracks) setHydratingTracks(false);
+        else setLiveLoading(false);
+      }
+    },
+    [selectedGameId]
+  );
+
+  // Initial fast fetch + one-shot lazy Track hydration per contest
+  useEffect(() => {
+    let cancelled = false;
+    loadLiveContest({ gameId: selectedGameId, includeTracks: false, refresh: false }).then((res) => {
+      if (cancelled || !res?.authenticated || !res.game_id) return;
+      if (!res.tracks_hydrated && hydratedGameRef.current !== res.game_id) {
+        hydratedGameRef.current = res.game_id;
+        loadLiveContest({ gameId: res.game_id, includeTracks: true, refresh: false });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedGameId, loadLiveContest]);
+
+  // Polite 30s live polling of scoreboard & standings (reuses cached Track overlay)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      loadLiveContest({ gameId: selectedGameId, includeTracks: false, refresh: true });
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, [selectedGameId, loadLiveContest]);
 
   if (!dashboard) {
     return (
@@ -85,6 +150,22 @@ export function DashboardView({
           ))}
         </div>
       </div>
+
+      {/* Live Contest Standing, Solve Matrix & Scoreboard */}
+      <LiveContestPanel
+        data={liveContest}
+        loading={liveLoading}
+        hydratingTracks={hydratingTracks}
+        selectedGameId={selectedGameId}
+        onSelectGame={(gid) => {
+          hydratedGameRef.current = null;
+          setSelectedGameId(gid);
+        }}
+        onRefresh={() => loadLiveContest({ gameId: selectedGameId, includeTracks: false, refresh: true })}
+        onSyncTracks={() => loadLiveContest({ gameId: selectedGameId, includeTracks: true, refresh: true })}
+        onDeployChallenge={onDeployChallenge}
+        onGoSettings={onGoSettings}
+      />
 
       {/* 5 Operational Stats */}
       <div className="studio-card grid grid-cols-2 divide-y divide-[#e2ddd3] lg:grid-cols-5 lg:divide-x lg:divide-y-0">
@@ -259,37 +340,107 @@ export function DashboardView({
           )}
 
           <div className="studio-card overflow-hidden">
-            <div className="border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-3 text-xs font-semibold text-[#18181b]">
-              {t('activityTitle')}
+            <div className="flex items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+              <span className="text-xs font-semibold text-[#18181b]">
+                {feedTab === 'arena' && liveContest?.authenticated ? t('liveArenaFeed') : t('activityTitle')}
+              </span>
+              {liveContest?.authenticated && (
+                <div className="inline-flex rounded border border-[#d6d0c4] bg-white p-0.5 text-[10.5px]">
+                  <button
+                    onClick={() => setFeedTab('arena')}
+                    className={`rounded px-2 py-0.5 font-medium transition ${
+                      feedTab === 'arena' ? 'bg-[#18181b] text-white' : 'text-[#57534e]'
+                    }`}
+                  >
+                    {t('liveArenaFeed')}
+                  </button>
+                  <button
+                    onClick={() => setFeedTab('console')}
+                    className={`rounded px-2 py-0.5 font-medium transition ${
+                      feedTab === 'console' ? 'bg-[#18181b] text-white' : 'text-[#57534e]'
+                    }`}
+                  >
+                    {t('liveConsoleFeed')}
+                  </button>
+                </div>
+              )}
             </div>
-            <div className="max-h-[420px] divide-y divide-[#ece8df] overflow-y-auto">
-              {activity.map((ev) => {
-                const dotColor =
-                  ev.severity === 'ok'
-                    ? 'bg-[#157a54]'
-                    : ev.severity === 'error'
-                    ? 'bg-[#b83b24]'
-                    : ev.severity === 'warn'
-                    ? 'bg-[#b45309]'
-                    : 'bg-[#1e40af]';
-                return (
-                  <div key={ev.event_id} className="flex items-start gap-2.5 px-4 py-2.5">
-                    <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-semibold text-[#18181b]">{ev.title}</span>
-                        <span className="shrink-0 font-mono text-[10px] text-[#8c857b]">
-                          {fmtAgo(ev.created_at)}
-                        </span>
-                      </div>
-                      {ev.detail && (
-                        <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#78716c]">{ev.detail}</div>
-                      )}
-                    </div>
+
+            {feedTab === 'arena' && liveContest?.authenticated ? (
+              <div className="max-h-[420px] divide-y divide-[#ece8df] overflow-y-auto">
+                {liveContest.events.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-[#78716c]">
+                    {isZh ? '暂无赛场播报记录。' : 'No arena notices yet.'}
                   </div>
-                );
-              })}
-            </div>
+                ) : (
+                  liveContest.events.map((ev) => {
+                    const badge =
+                      ev.type === 'FirstBlood'
+                        ? { cls: 'bg-[#fef3c7] text-[#92400e]', label: '1B' }
+                        : ev.type === 'SecondBlood'
+                        ? { cls: 'bg-[#f1f5f9] text-[#334155]', label: '2B' }
+                        : ev.type === 'ThirdBlood'
+                        ? { cls: 'bg-[#ffedd5] text-[#9a3412]', label: '3B' }
+                        : { cls: 'bg-[#eef8f2] text-[#156a49]', label: 'ADJ' };
+                    return (
+                      <div key={`${ev.id}-${ev.type}`} className="flex items-start gap-2.5 px-4 py-2.5">
+                        <span
+                          className={`mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-bold ${badge.cls}`}
+                        >
+                          {ev.type.includes('Blood') && <Flame className="h-2.5 w-2.5" />}
+                          {badge.label}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs font-semibold text-[#18181b]">
+                              {ev.team}{' '}
+                              <span className="font-mono font-normal text-[#b83b24]">{ev.target}</span>
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-[#8c857b]">
+                              {fmtAgo(ev.time)}
+                            </span>
+                          </div>
+                          {ev.detail && (
+                            <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#78716c]">
+                              {ev.detail}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            ) : (
+              <div className="max-h-[420px] divide-y divide-[#ece8df] overflow-y-auto">
+                {activity.map((ev) => {
+                  const dotColor =
+                    ev.severity === 'ok'
+                      ? 'bg-[#157a54]'
+                      : ev.severity === 'error'
+                      ? 'bg-[#b83b24]'
+                      : ev.severity === 'warn'
+                      ? 'bg-[#b45309]'
+                      : 'bg-[#1e40af]';
+                  return (
+                    <div key={ev.event_id} className="flex items-start gap-2.5 px-4 py-2.5">
+                      <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-semibold text-[#18181b]">{ev.title}</span>
+                          <span className="shrink-0 font-mono text-[10px] text-[#8c857b]">
+                            {fmtAgo(ev.created_at)}
+                          </span>
+                        </div>
+                        {ev.detail && (
+                          <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#78716c]">{ev.detail}</div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>

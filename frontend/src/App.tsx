@@ -251,6 +251,20 @@ export function App() {
                 setContestSubTab(showApprovals ? 'approvals' : 'challenges');
                 handleSelectTab('contest');
               }}
+              onDeployChallenge={(ch, gid) =>
+                openTaskModal({
+                  modeType: 'contest',
+                  scope: 'single',
+                  game_id: gid,
+                  challenge_id: ch.id,
+                  repo: ch.local_repo || ch.repository || '',
+                  subdir: ch.local_subdir || undefined,
+                  archetype: ch.local_archetype || undefined,
+                  live: false,
+                  title: `Compete · #${ch.id} ${ch.title}`,
+                })
+              }
+              onGoSettings={() => handleSelectTab('settings')}
             />
           ) : activeTab === 'tasks' ? (
             <TasksView

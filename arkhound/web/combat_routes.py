@@ -32,7 +32,11 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from arkhound.adapters.platform_client import CompetitionPlatformClient, SubmissionGuardError
+from arkhound.adapters.platform_client import (
+    CompetitionPlatformClient,
+    SubmissionGuardError,
+    _parse_timestamp_is_future,
+)
 from arkhound.adapters.report_packager import ComplianceViolationError, ReportPackager
 from arkhound.config import load_config
 from arkhound.controller.competition_mode import _infer_repo_target
@@ -124,6 +128,8 @@ def _git_short_head(repo_dir: Path) -> str | None:
 def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
     ops = ConsoleOpsStore(runtime.runs_dir / ".arkhound_console.db")
     live_procs: dict[str, LiveTaskProcess] = {}
+    contest_overview_cache: dict[int, tuple[float, dict[str, Any]]] = {}
+    challenge_tracks_cache: dict[int, tuple[float, dict[int, dict[str, Any]]]] = {}
     app.state.ops_store = ops
 
     def _active_cfg():
@@ -599,6 +605,433 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 "authenticated": False,
                 "default_game_id": cfg.platform.game_id,
                 "games": [],
+                "error": str(exc)[:220],
+            }
+        finally:
+            await client.aclose()
+            db.close()
+
+    @app.get("/api/contest/live-overview")
+    async def api_contest_live_overview(
+        game_id: int | None = Query(default=None),
+        include_tracks: bool = Query(default=False),
+        refresh: bool = Query(default=False),
+        top: int = Query(default=30, ge=5, le=100),
+    ) -> dict[str, Any]:
+        """Return real-time contest standing, per-challenge solve progress, leaderboard,
+        top-team score timelines, and live blood/score notices for the Overview dashboard.
+        """
+        cfg = _active_cfg()
+        now = time.time()
+
+        def _norm_ts(raw_ts: Any) -> float | None:
+            if not isinstance(raw_ts, (int, float)):
+                return None
+            val = float(raw_ts)
+            return val / 1000.0 if val > 1e12 else val
+
+        def _downsample_points(points: list[dict[str, Any]], max_pts: int = 40) -> list[dict[str, Any]]:
+            if len(points) <= max_pts:
+                return [
+                    {"time": _norm_ts(p.get("time")) or 0.0, "score": int(p.get("score") or 0)}
+                    for p in points
+                    if isinstance(p, dict)
+                ]
+            step = (len(points) - 1) / float(max_pts - 1)
+            picked: list[dict[str, Any]] = []
+            seen_idx: set[int] = set()
+            for i in range(max_pts):
+                idx = min(len(points) - 1, round(i * step))
+                if idx in seen_idx:
+                    continue
+                seen_idx.add(idx)
+                p = points[idx]
+                if isinstance(p, dict):
+                    picked.append({"time": _norm_ts(p.get("time")) or 0.0, "score": int(p.get("score") or 0)})
+            return picked
+
+        def _summarize_track_state(state: dict[str, Any], max_score: int, my_solved: bool) -> dict[str, Any]:
+            tracks = state.get("tracks") or []
+            tracks_total = len(tracks)
+            tracks_solved = 0
+            tracks_partial = 0
+            levels_total = 0
+            levels_solved = 0
+            earned = 0
+            lv_pts = {1: 5, 2: 4, 3: 1}
+            for tr in tracks:
+                lvs = tr.get("levels") or []
+                if not lvs:
+                    continue
+                levels_total += len(lvs)
+                solved_in_tr = 0
+                for lv in lvs:
+                    if str(lv.get("status") or "") == "Solved":
+                        solved_in_tr += 1
+                        levels_solved += 1
+                        earned += lv_pts.get(int(lv.get("level") or 0), 0)
+                if solved_in_tr == len(lvs):
+                    tracks_solved += 1
+                elif solved_in_tr > 0:
+                    tracks_partial += 1
+            if tracks_total == 0 and my_solved:
+                earned = max_score
+            cooldown = state.get("cooldown")
+            cooldown_active = isinstance(cooldown, dict) and _parse_timestamp_is_future(cooldown.get("cooldownUntil"))
+            lock = state.get("challengeLock")
+            locked = bool(state.get("challengeLocked")) or (isinstance(lock, dict) and bool(lock.get("isLocked")))
+            return {
+                "tracks_loaded": True,
+                "tracks_total": tracks_total,
+                "tracks_solved": tracks_solved,
+                "tracks_partial": tracks_partial,
+                "levels_total": levels_total,
+                "levels_solved": levels_solved,
+                "earned_score": min(earned, max_score) if max_score > 0 else earned,
+                "cooldown_active": cooldown_active,
+                "locked": locked,
+            }
+
+        def _apply_tracks_overlay(payload: dict[str, Any], gid_key: int) -> dict[str, Any]:
+            cached_tracks = challenge_tracks_cache.get(gid_key)
+            if not cached_tracks:
+                return payload
+            track_ts, track_map = cached_tracks
+            out = dict(payload)
+            chs_out: list[dict[str, Any]] = []
+            tot_tracks = 0
+            sol_tracks = 0
+            par_tracks = 0
+            tot_levels = 0
+            sol_levels = 0
+            for ch in payload.get("challenges") or []:
+                cid = int(ch["id"])
+                if cid in track_map:
+                    tr_info = track_map[cid]
+                    merged = {**ch, **tr_info}
+                    tot_tracks += int(tr_info["tracks_total"])
+                    sol_tracks += int(tr_info["tracks_solved"])
+                    par_tracks += int(tr_info["tracks_partial"])
+                    tot_levels += int(tr_info["levels_total"])
+                    sol_levels += int(tr_info["levels_solved"])
+                    chs_out.append(merged)
+                else:
+                    chs_out.append(ch)
+            out["challenges"] = chs_out
+            out["tracks_hydrated"] = bool(track_map)
+            out["tracks_updated_at"] = track_ts
+            out["track_summary"] = {
+                "tracks_total": tot_tracks,
+                "tracks_solved": sol_tracks,
+                "tracks_partial": par_tracks,
+                "levels_total": tot_levels,
+                "levels_solved": sol_levels,
+            }
+            return out
+
+        db = StateDB(cfg.db_path)
+        client = CompetitionPlatformClient(cfg, db)
+        try:
+            # Resolve target game_id if cached and not forcing refresh
+            target_gid = game_id if game_id is not None else cfg.platform.game_id
+            cached_base = contest_overview_cache.get(target_gid) if target_gid is not None else None
+            if cached_base and not refresh and (now - cached_base[0]) < 15.0:
+                base_payload = cached_base[1]
+                gid = int(base_payload["game_id"])
+                if include_tracks:
+                    tr_cached = challenge_tracks_cache.get(gid)
+                    if not tr_cached or (now - tr_cached[0]) > 120.0:
+                        sem = asyncio.Semaphore(4)
+
+                        async def _fetch_tr(ch_row: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
+                            cid = int(ch_row["id"])
+                            async with sem:
+                                try:
+                                    st = await client.get_challenge_status(gid, cid)
+                                    return cid, _summarize_track_state(
+                                        st, int(ch_row.get("score") or 0), bool(ch_row.get("my_solved"))
+                                    )
+                                except Exception:
+                                    return cid, None
+
+                        tr_pairs = await asyncio.gather(*(_fetch_tr(c) for c in base_payload.get("challenges") or []))
+                        tr_map = {cid: info for cid, info in tr_pairs if info is not None}
+                        if tr_map:
+                            challenge_tracks_cache[gid] = (time.time(), tr_map)
+                return _apply_tracks_overlay(base_payload, gid)
+
+            games_resp = await client.list_games(count=50, skip=0)
+            games_list = games_resp.get("games") or []
+            if not games_list:
+                return {
+                    "authenticated": True,
+                    "games": [],
+                    "game_id": None,
+                    "leaderboard": [],
+                    "challenges": [],
+                    "timelines": [],
+                    "events": [],
+                    "error": "No visible contests found.",
+                }
+
+            gid = target_gid if any(int(g.get("id") or -1) == target_gid for g in games_list) else int(games_list[0]["id"])
+            active_game = next((g for g in games_list if int(g.get("id") or -1) == gid), games_list[0])
+
+            details_task = client.get_game_details(gid)
+            sb_task = client.get_scoreboard(gid)
+            notices_task = client.get_notices(gid)
+            details, sb, notices = await asyncio.gather(details_task, sb_task, notices_task, return_exceptions=True)
+
+            if isinstance(details, Exception):
+                raise details
+            if isinstance(sb, Exception):
+                sb = {}
+            if isinstance(notices, Exception):
+                notices = []
+
+            rank_obj = details.get("rank") if isinstance(details.get("rank"), dict) else {}
+            my_team_id = rank_obj.get("id")
+            my_solved_map: dict[int, dict[str, Any]] = {}
+            for sc in rank_obj.get("solvedChallenges") or []:
+                if isinstance(sc, dict) and sc.get("id") is not None:
+                    my_solved_map[int(sc["id"])] = sc
+
+            # Merge scoreboard challenge bloods + details challenges
+            sb_ch_map: dict[int, dict[str, Any]] = {}
+            sb_raw_ch = sb.get("challenges") if isinstance(sb, dict) else None
+            if isinstance(sb_raw_ch, dict):
+                for _cat, ch_items in sb_raw_ch.items():
+                    for ch_item in ch_items or []:
+                        if isinstance(ch_item, dict) and ch_item.get("id") is not None:
+                            sb_ch_map[int(ch_item["id"])] = ch_item
+            elif isinstance(sb_raw_ch, list):
+                for ch_item in sb_raw_ch:
+                    if isinstance(ch_item, dict) and ch_item.get("id") is not None:
+                        sb_ch_map[int(ch_item["id"])] = ch_item
+
+            challenges_out: list[dict[str, Any]] = []
+            max_nday_score = 0
+            for ch in details.get("challenges") or []:
+                cid = int(ch["id"])
+                ch_score = int(ch.get("score") or 0)
+                max_nday_score += ch_score
+                sb_ch = sb_ch_map.get(cid) or {}
+                bloods = sb_ch.get("bloods") if isinstance(sb_ch.get("bloods"), list) else []
+                first_blood_team = bloods[0].get("name") if bloods and isinstance(bloods[0], dict) else None
+                my_sc = my_solved_map.get(cid)
+                target = _infer_repo_target(cfg, ch)
+                local_ready = False
+                if target is not None:
+                    rp = cfg.resolve_repo_path(target.name)
+                    if target.rel_path and not rp.exists():
+                        rp = cfg.ohos_source_root / target.rel_path
+                    local_ready = rp.exists()
+                challenges_out.append(
+                    {
+                        "id": cid,
+                        "title": ch.get("title") or f"Challenge #{cid}",
+                        "category": ch.get("category") or "Pwn",
+                        "repository": ch.get("repository"),
+                        "score": ch_score,
+                        "global_solved": int(sb_ch.get("solved") if sb_ch.get("solved") is not None else (ch.get("solved") or 0)),
+                        "first_blood_team": first_blood_team,
+                        "my_solved": my_sc is not None,
+                        "my_blood_type": my_sc.get("type") if my_sc else None,
+                        "my_solved_by": my_sc.get("userName") if my_sc else None,
+                        "my_solved_at": _norm_ts(my_sc.get("time")) if my_sc else None,
+                        "local_repo": target.name if target else None,
+                        "local_subdir": target.subdir if target else None,
+                        "local_archetype": target.archetype if target else None,
+                        "local_source_ready": local_ready,
+                        "tracks_loaded": False,
+                        "tracks_total": 0,
+                        "tracks_solved": 0,
+                        "tracks_partial": 0,
+                        "levels_total": 0,
+                        "levels_solved": 0,
+                        "earned_score": None,
+                        "cooldown_active": False,
+                        "locked": False,
+                    }
+                )
+
+            # Build Leaderboard rows & gap analysis
+            raw_items = sb.get("items") if isinstance(sb, dict) and isinstance(sb.get("items"), list) else []
+            total_teams = len(raw_items)
+
+            def _to_lb_row(item: dict[str, Any]) -> dict[str, Any]:
+                solved_list = item.get("solvedChallenges") or []
+                fb = sum(1 for s in solved_list if isinstance(s, dict) and s.get("type") == "FirstBlood")
+                sb_cnt = sum(1 for s in solved_list if isinstance(s, dict) and s.get("type") == "SecondBlood")
+                tb = sum(1 for s in solved_list if isinstance(s, dict) and s.get("type") == "ThirdBlood")
+                return {
+                    "rank": int(item.get("rank") or 0),
+                    "id": item.get("id"),
+                    "name": item.get("name") or "Unknown",
+                    "score": int(item.get("score") or 0),
+                    "zero_day_score": int(item.get("zeroDayScore") or 0),
+                    "solved_count": len(solved_list),
+                    "first_bloods": fb,
+                    "second_bloods": sb_cnt,
+                    "third_bloods": tb,
+                    "last_submission_time": _norm_ts(item.get("lastSubmissionTime")),
+                    "is_me": my_team_id is not None and item.get("id") == my_team_id,
+                }
+
+            leaderboard: list[dict[str, Any]] = [_to_lb_row(it) for it in raw_items[:top] if isinstance(it, dict)]
+            my_lb_idx = next(
+                (i for i, it in enumerate(raw_items) if isinstance(it, dict) and my_team_id is not None and it.get("id") == my_team_id),
+                None,
+            )
+            if my_lb_idx is not None and my_lb_idx >= top:
+                leaderboard.append(_to_lb_row(raw_items[my_lb_idx]))
+
+            my_bloods = {"first": 0, "second": 0, "third": 0}
+            for sc in rank_obj.get("solvedChallenges") or []:
+                if not isinstance(sc, dict):
+                    continue
+                if sc.get("type") == "FirstBlood":
+                    my_bloods["first"] += 1
+                elif sc.get("type") == "SecondBlood":
+                    my_bloods["second"] += 1
+                elif sc.get("type") == "ThirdBlood":
+                    my_bloods["third"] += 1
+
+            my_score = int(rank_obj.get("score") or details.get("ndayScore") or 0)
+            gap_to_prev: int | None = None
+            prev_team_name: str | None = None
+            if my_lb_idx is not None and my_lb_idx > 0:
+                prev_team = raw_items[my_lb_idx - 1]
+                gap_to_prev = max(0, int(prev_team.get("score") or 0) - my_score)
+                prev_team_name = prev_team.get("name")
+            gap_to_first: int | None = None
+            first_team_name: str | None = None
+            if raw_items:
+                gap_to_first = max(0, int(raw_items[0].get("score") or 0) - my_score)
+                first_team_name = raw_items[0].get("name")
+
+            my_team = {
+                "id": my_team_id,
+                "name": rank_obj.get("name"),
+                "rank": rank_obj.get("rank"),
+                "total_teams": total_teams,
+                "score": my_score,
+                "nday_score": int(details.get("ndayScore") or my_score),
+                "zero_day_score": int(rank_obj.get("zeroDayScore") or 0),
+                "max_nday_score": max_nday_score,
+                "can_submit_zeroday": bool(details.get("canSubmitZeroDay")),
+                "zeroday_req": int(details.get("zeroDayNdayScoreRequirement") or 0),
+                "solved_challenges": len(my_solved_map),
+                "total_challenges": len(challenges_out),
+                "gap_to_prev": gap_to_prev,
+                "prev_team_name": prev_team_name,
+                "gap_to_first": gap_to_first,
+                "first_team_name": first_team_name,
+                "last_submission_time": _norm_ts(rank_obj.get("lastSubmissionTime")),
+                "bloods": my_bloods,
+            }
+
+            # Downsample top team score timelines for SVG chart
+            timelines_out: list[dict[str, Any]] = []
+            raw_tl = sb.get("timelines") if isinstance(sb, dict) else None
+            if isinstance(raw_tl, list) and raw_tl and isinstance(raw_tl[0], dict):
+                tl_teams = raw_tl[0].get("teams") or []
+                for idx_t, tm in enumerate(tl_teams[:8]):
+                    if not isinstance(tm, dict):
+                        continue
+                    timelines_out.append(
+                        {
+                            "id": tm.get("id"),
+                            "name": tm.get("name") or f"Team #{idx_t + 1}",
+                            "is_me": my_team_id is not None and tm.get("id") == my_team_id,
+                            "points": _downsample_points(tm.get("items") or [], max_pts=36),
+                        }
+                    )
+
+            # Deduplicate & compact live blood/score notices
+            events_out: list[dict[str, Any]] = []
+            last_sig: tuple[str, str, str] | None = None
+            last_ev_ts: float = 0.0
+            sorted_notices = sorted(
+                [n for n in notices if isinstance(n, dict)],
+                key=lambda x: float(x.get("time") or 0),
+                reverse=True,
+            )
+            for n in sorted_notices:
+                ntype = str(n.get("type") or "Normal")
+                vals = [str(v) for v in (n.get("values") or [])]
+                ev_ts = _norm_ts(n.get("time")) or 0.0
+                if ntype in {"FirstBlood", "SecondBlood", "ThirdBlood"}:
+                    team_nm = vals[0] if len(vals) > 0 else "?"
+                    ch_nm = vals[1] if len(vals) > 1 else "?"
+                    sig = (ntype, team_nm, ch_nm)
+                    if sig == last_sig and abs(last_ev_ts - ev_ts) < 60.0:
+                        continue
+                    last_sig = sig
+                    last_ev_ts = ev_ts
+                    events_out.append(
+                        {"id": n.get("id"), "type": ntype, "time": ev_ts, "team": team_nm, "target": ch_nm, "detail": ""}
+                    )
+                elif ntype == "ScoreAdjustment":
+                    team_nm = vals[0] if len(vals) > 0 else "?"
+                    delta = vals[1] if len(vals) > 1 else ""
+                    reason = (vals[2] if len(vals) > 2 else "").replace("\n", " · ")
+                    events_out.append(
+                        {"id": n.get("id"), "type": ntype, "time": ev_ts, "team": team_nm, "target": delta, "detail": reason[:140]}
+                    )
+                if len(events_out) >= 25:
+                    break
+
+            base_payload: dict[str, Any] = {
+                "authenticated": True,
+                "game_id": gid,
+                "game_title": active_game.get("title") or f"Contest #{gid}",
+                "game_state": active_game.get("state") or "running",
+                "games": games_list,
+                "updated_at": time.time(),
+                "scoreboard_updated_at": _norm_ts(sb.get("updateTimeUtc")) if isinstance(sb, dict) else None,
+                "my_team": my_team,
+                "leaderboard": leaderboard,
+                "timelines": timelines_out,
+                "challenges": challenges_out,
+                "events": events_out,
+                "tracks_hydrated": False,
+                "tracks_updated_at": None,
+                "track_summary": None,
+            }
+            contest_overview_cache[gid] = (time.time(), base_payload)
+
+            if include_tracks:
+                tr_cached = challenge_tracks_cache.get(gid)
+                if refresh or not tr_cached or (time.time() - tr_cached[0]) > 120.0:
+                    sem = asyncio.Semaphore(4)
+
+                    async def _fetch_tr2(ch_row: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
+                        cid = int(ch_row["id"])
+                        async with sem:
+                            try:
+                                st = await client.get_challenge_status(gid, cid)
+                                return cid, _summarize_track_state(
+                                    st, int(ch_row.get("score") or 0), bool(ch_row.get("my_solved"))
+                                )
+                            except Exception:
+                                return cid, None
+
+                    tr_pairs = await asyncio.gather(*(_fetch_tr2(c) for c in challenges_out))
+                    tr_map = {cid: info for cid, info in tr_pairs if info is not None}
+                    if tr_map:
+                        challenge_tracks_cache[gid] = (time.time(), tr_map)
+
+            return _apply_tracks_overlay(base_payload, gid)
+        except Exception as exc:
+            return {
+                "authenticated": False,
+                "game_id": game_id or cfg.platform.game_id,
+                "games": [],
+                "leaderboard": [],
+                "challenges": [],
+                "timelines": [],
+                "events": [],
                 "error": str(exc)[:220],
             }
         finally:

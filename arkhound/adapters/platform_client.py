@@ -403,6 +403,18 @@ class CompetitionPlatformClient:
         data = await self._request_json("GET", f"/api/game/{game_id}/details")
         return compact_details(data)
 
+    async def get_scoreboard(self, game_id: int) -> dict[str, Any]:
+        """Fetch live game scoreboard (team rankings, bloods, and score timelines)."""
+        data = await self._request_json("GET", f"/api/game/{game_id}/scoreboard")
+        return redact_sensitive(data) if isinstance(data, dict) else {"raw": redact_sensitive(data)}
+
+    async def get_notices(self, game_id: int) -> list[dict[str, Any]]:
+        """Fetch live game notices (first/second/third bloods, score adjustments, announcements)."""
+        data = await self._request_json("GET", f"/api/game/{game_id}/notices")
+        if isinstance(data, list):
+            return [redact_sensitive(item) for item in data if isinstance(item, dict)]
+        return []
+
     async def get_challenge_status(self, game_id: int, challenge_id: int) -> dict[str, Any]:
         data = await self._request_json("GET", f"/api/game/{game_id}/challenges/{challenge_id}")
         return compact_challenge(data)

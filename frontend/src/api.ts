@@ -11,6 +11,7 @@ import type {
   FindingItem,
   GraphData,
   HealthInfo,
+  LiveContestOverview,
   ModelPingResult,
   NodeDetail,
   NodesResponse,
@@ -110,6 +111,12 @@ export const api = {
     `/api/findings/${encodeURIComponent(findingId)}/bundle?ws=${encodeURIComponent(ws)}`,
 
   // Contest Arena & Approval Gate
+  contestLiveOverview: (opts?: {
+    game_id?: number | null;
+    include_tracks?: boolean;
+    refresh?: boolean;
+    top?: number;
+  }) => fetchJson<LiveContestOverview>('/api/contest/live-overview', opts),
   contestGames: () =>
     fetchJson<{
       authenticated: boolean;
