@@ -224,10 +224,10 @@ export function FindingsWorkbench({
         };
       })
       .sort((a, b) => {
-        // Active with findings first, then newest
-        const scoreA = (a.archived ? -2 : 0) + (a.survived > 0 ? 2 : a.findings > 0 ? 1 : 0);
-        const scoreB = (b.archived ? -2 : 0) + (b.survived > 0 ? 2 : b.findings > 0 ? 1 : 0);
-        if (scoreA !== scoreB) return scoreB - scoreA;
+        // Strictly descending by task sequence number (#18 -> #17 -> #16 ...)
+        const seqA = a.seq_no ?? -1;
+        const seqB = b.seq_no ?? -1;
+        if (seqA !== seqB) return seqB - seqA;
         return b.updatedAt - a.updatedAt;
       });
   }, [workspaces, tasks]);

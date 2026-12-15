@@ -14,6 +14,7 @@ of ArkHound through the in-process FastAPI ASGI app + local repo read-only tools
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 import time
@@ -1061,8 +1062,28 @@ async def run_global_chat_turn_stream(
     chat_id: str,
     user_message: str,
     tier: int = 2,
+    model: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Stream real-time thinking, tool execution, UI actions, and final answer for Global Commander Chat."""
+    # Resolve explicit model override cleanly (prefer matching configured tier, else override tier2 model)
+    effective_cfg = cfg
+    effective_tier = tier
+    want_model = (model or "").strip()
+    if want_model:
+        matched_tier = None
+        for t_no in (2, 3, 1):
+            if cfg.get_tier_config(t_no).model == want_model:
+                matched_tier = t_no
+                break
+        if matched_tier is not None:
+            effective_tier = matched_tier
+        else:
+            effective_tier = 2
+            effective_cfg = dataclasses.replace(
+                cfg,
+                tier2=dataclasses.replace(cfg.tier2, model=want_model),
+            )
+
     prior_msgs = store.read_messages(chat_id)
     user_rec = {
         "msg_id": f"MSG-{uuid.uuid4().hex[:8]}",
@@ -1081,7 +1102,7 @@ async def run_global_chat_turn_stream(
     llm_messages.append({"role": "user", "content": user_rec["content"]})
 
     state_db = StateDB(store.telemetry_db_path)
-    router = VOIModelRouter(cfg, state_db)
+    router = VOIModelRouter(effective_cfg, state_db)
     t0 = time.perf_counter()
     tool_trace: list[dict[str, Any]] = []
     thinking_steps: list[dict[str, Any]] = []
@@ -1090,7 +1111,7 @@ async def run_global_chat_turn_stream(
     total_in = 0
     total_cached = 0
     total_out = 0
-    tier_cfg = cfg.get_tier_config(tier)
+    tier_cfg = effective_cfg.get_tier_config(effective_tier)
     model_name = tier_cfg.model
     final_text = ""
 
@@ -1113,7 +1134,7 @@ async def run_global_chat_turn_stream(
             }
 
             kwargs: dict[str, Any] = {
-                "tier": tier,
+                "tier": effective_tier,
                 "system_prompt": GLOBAL_COMMANDER_SYSTEM_PROMPT,
                 "cached_prefix": "",
                 "messages": llm_messages,

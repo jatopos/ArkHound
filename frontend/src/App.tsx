@@ -276,6 +276,7 @@ export function App() {
             />
           ) : activeTab === 'chat' ? (
             <ChatView
+              health={health}
               dashboard={dashboard}
               onOpenTask={openTaskRoomByWs}
               onOpenFinding={(wsId, findingId) => {

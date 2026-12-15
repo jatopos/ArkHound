@@ -28,9 +28,11 @@ import type {
   GlobalChatMessage,
   GlobalChatSession,
   GlobalChatUiAction,
+  HealthInfo,
 } from '../types';
 
 interface Props {
+  health: HealthInfo | null;
   dashboard: DashboardData | null;
   onOpenTask: (wsId: string, taskId?: string) => void;
   onOpenFinding: (wsId: string, findingId: string) => void;
@@ -129,7 +131,7 @@ function renderFormattedText(text: string): React.ReactNode {
   });
 }
 
-export function ChatView({ dashboard, onOpenTask, onOpenFinding, onRefresh }: Props) {
+export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefresh }: Props) {
   const { lang } = useI18n();
   const isZh = lang === 'zh';
 
@@ -139,9 +141,25 @@ export function ChatView({ dashboard, onOpenTask, onOpenFinding, onRefresh }: Pr
   const [loadingList, setLoadingList] = useState(true);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
 
+  const availableModels = useMemo(() => {
+    const ordered = [
+      health?.models?.tier2?.model,
+      health?.models?.tier3?.model,
+      health?.models?.tier1?.model,
+      dashboard?.readiness?.model,
+    ].filter((m): m is string => Boolean(m && m.trim()));
+    return Array.from(new Set(ordered.length > 0 ? ordered : ['GLM-5.3-Flash']));
+  }, [health, dashboard]);
+
   const [draft, setDraft] = useState('');
-  const [tier, setTier] = useState<2 | 3>(2);
+  const [selectedModel, setSelectedModel] = useState<string>('');
   const [streaming, setStreaming] = useState(false);
+
+  useEffect(() => {
+    if (!selectedModel || !availableModels.includes(selectedModel)) {
+      setSelectedModel(availableModels[0] || 'GLM-5.3-Flash');
+    }
+  }, [availableModels, selectedModel]);
   const [liveStatus, setLiveStatus] = useState('');
   const [liveThinking, setLiveThinking] = useState<Array<{ turn: number; text: string }>>([]);
   const [liveTools, setLiveTools] = useState<LiveToolStep[]>([]);
@@ -319,7 +337,7 @@ export function ChatView({ dashboard, onOpenTask, onOpenFinding, onRefresh }: Pr
       const resp = await fetch(`/api/chats/${encodeURIComponent(targetChatId)}/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, tier }),
+        body: JSON.stringify({ message: text, model: selectedModel || undefined }),
         signal: controller.signal,
       });
       if (!resp.ok || !resp.body) {
@@ -948,12 +966,16 @@ export function ChatView({ dashboard, onOpenTask, onOpenFinding, onRefresh }: Pr
             <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-[#f0ede5] pt-1.5">
               <div className="flex items-center gap-2 text-[11px] text-[#78716c]">
                 <select
-                  value={tier}
-                  onChange={(e) => setTier(Number(e.target.value) as 2 | 3)}
-                  className="rounded border border-[#dcd7cb] bg-[#faf8f4] px-2 py-0.5 font-mono text-[10.5px] text-[#44403c]"
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  title={isZh ? '选择对话模型' : 'Select model'}
+                  className="rounded border border-[#dcd7cb] bg-[#faf8f4] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[#18181b]"
                 >
-                  <option value={2}>{isZh ? 'Tier 2 · 均衡调度' : 'Tier 2 · Balanced'}</option>
-                  <option value={3}>{isZh ? 'Tier 3 · 深度推理' : 'Tier 3 · Deep'}</option>
+                  {availableModels.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
                 </select>
                 <span className="hidden sm:inline text-[10.5px] text-[#8c857b]">
                   {isZh ? 'Enter 发送 · Shift+Enter 换行' : 'Enter send · Shift+Enter newline'}

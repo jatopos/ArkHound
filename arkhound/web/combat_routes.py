@@ -205,6 +205,7 @@ class GlobalChatUpdateRequest(BaseModel):
 class GlobalChatMessageRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=8000)
     tier: int = Field(default=2, ge=1, le=3)
+    model: str | None = Field(default=None, max_length=160)
 
 
 class LiveTaskProcess:
@@ -3673,6 +3674,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     chat_id=chat_id,
                     user_message=req.message,
                     tier=req.tier,
+                    model=req.model,
                 ):
                     yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
             except Exception as exc:
