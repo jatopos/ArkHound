@@ -27,16 +27,16 @@ interface Props {
 }
 
 function normalizeMode(m?: TaskDraftPreset['modeType']): '0day' | 'nday' | 'prompt' {
-  if (m === 'prompt') return 'prompt';
+  if (m === '0day' || m === 'audit') return '0day';
   if (m === 'nday' || m === 'contest') return 'nday';
-  return '0day';
+  return 'prompt';
 }
 
 export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props) {
   const { lang } = useI18n();
   const isZh = lang === 'zh';
 
-  const [modeType, setModeType] = useState<'0day' | 'nday' | 'prompt'>('0day');
+  const [modeType, setModeType] = useState<'0day' | 'nday' | 'prompt'>('prompt');
 
   // Dynamic live repo & subdir lists
   const [repoList, setRepoList] = useState<RepoAsset[]>([]);
@@ -242,8 +242,28 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
         </div>
 
         <div className="space-y-4 p-5 text-xs">
-          {/* 3 Clean Mode Tabs: 0day / Nday / 口述需求 */}
+          {/* 3 Clean Mode Tabs: 立即开始 / 0day 挖掘 / Nday 作战 */}
           <div className="grid grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setModeType('prompt')}
+              className={`rounded-lg border p-3 text-left transition ${
+                modeType === 'prompt'
+                  ? 'border-[#18181b] bg-[#faf8f4] ring-1 ring-[#18181b]'
+                  : 'border-[#e2ddd3] bg-white hover:border-[#bfb7a8]'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-bold text-[#18181b]">
+                <MessageSquareText
+                  className={`h-4 w-4 ${modeType === 'prompt' ? 'text-[#157a54]' : 'text-[#8c857b]'}`}
+                />
+                <span>{isZh ? '立即开始' : 'Quick Start'}</span>
+              </div>
+              <div className="mt-1 text-[10.5px] text-[#78716c]">
+                {isZh ? '一句话直接开跑' : 'Describe & run'}
+              </div>
+            </button>
+
             <button
               type="button"
               onClick={() => setModeType('0day')}
@@ -277,26 +297,6 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
               </div>
               <div className="mt-1 text-[10.5px] text-[#78716c]">
                 {isZh ? '赛题定位与提交' : 'CTF track solver'}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setModeType('prompt')}
-              className={`rounded-lg border p-3 text-left transition ${
-                modeType === 'prompt'
-                  ? 'border-[#18181b] bg-[#faf8f4] ring-1 ring-[#18181b]'
-                  : 'border-[#e2ddd3] bg-white hover:border-[#bfb7a8]'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 font-bold text-[#18181b]">
-                <MessageSquareText
-                  className={`h-4 w-4 ${modeType === 'prompt' ? 'text-[#157a54]' : 'text-[#8c857b]'}`}
-                />
-                <span>{isZh ? '口述需求' : 'Prompt Mode'}</span>
-              </div>
-              <div className="mt-1 text-[10.5px] text-[#78716c]">
-                {isZh ? '一句话直接开跑' : 'Describe & run'}
               </div>
             </button>
           </div>

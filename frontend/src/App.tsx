@@ -186,7 +186,7 @@ export function App() {
         onSelectTab={handleSelectTab}
         health={health}
         dashboard={dashboard}
-        onNewTask={() => openTaskModal({ modeType: '0day', scope: 'full' })}
+        onNewTask={() => openTaskModal({ modeType: 'prompt' })}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -271,7 +271,7 @@ export function App() {
               tasks={tasks}
               selectedTask={selectedTask}
               onSelectTask={setSelectedTask}
-              onNewTask={() => openTaskModal({ modeType: '0day', scope: 'full' })}
+              onNewTask={() => openTaskModal({ modeType: 'prompt' })}
               onStopTask={handleStopTask}
               onSelectNode={(ws, nodeId) => setInspectedNode({ ws, nodeId })}
               onLaunchBisect={handleLaunchBisect}
