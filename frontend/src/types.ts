@@ -161,6 +161,20 @@ export interface SubmissionsResponse {
   submissions: SubmissionRecord[];
 }
 
+export interface ExploredLevelCandidate {
+  value: string;
+  short_sha?: string | null;
+  round: number;
+  source: string;
+  subject?: string | null;
+  author_date?: string | null;
+  name?: string | null;
+  rationale: string;
+  confidence: number;
+  status: 'pending' | 'accepted' | 'wrong' | 'blocked' | string;
+  last_message?: string;
+}
+
 export interface SubmittableCandidate {
   rank: number;
   finding_id: string;
@@ -176,6 +190,12 @@ export interface SubmittableCandidate {
   platform_track: string | null;
   submit_attempts: number;
   falsify_reason: string;
+  l2_rounds?: number;
+  l2_exhausted?: boolean;
+  l2_candidates?: ExploredLevelCandidate[];
+  l3_rounds?: number;
+  l3_exhausted?: boolean;
+  l3_candidates?: ExploredLevelCandidate[];
 }
 
 export interface TaskMissionWorker {

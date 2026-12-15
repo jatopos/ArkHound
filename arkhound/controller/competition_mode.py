@@ -33,6 +33,8 @@ from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.scheduler import CyberneticScheduler
 from arkhound.controller.state_db import FindingRecord, StateDB
 from arkhound.harness.model_router import VOIModelRouter
+from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
+from arkhound.infra.l2_l3_explorer import EXPANDED_CWE_ADJACENT, _git_merge_pair_commits
 from arkhound.infra.trust_slam import TrustSlamCartographer
 
 logger = logging.getLogger(__name__)
@@ -86,26 +88,8 @@ LOW_SIGNAL_SMELL_CWES: frozenset[str] = frozenset(
     }
 )
 
-# Bounded CWE fallback map (max 1 adjacent retry on L3 WrongAnswer -> max 2 L3 attempts per hit track)
-CWE_ADJACENT_FALLBACK: dict[str, tuple[str, ...]] = {
-    "CWE-125": ("CWE-119",),
-    "CWE-787": ("CWE-119", "CWE-122"),
-    "CWE-122": ("CWE-787",),
-    "CWE-121": ("CWE-787",),
-    "CWE-120": ("CWE-787",),
-    "CWE-119": ("CWE-125", "CWE-787"),
-    "CWE-362": ("CWE-667",),
-    "CWE-667": ("CWE-362",),
-    "CWE-416": ("CWE-415",),
-    "CWE-415": ("CWE-416",),
-    "CWE-190": ("CWE-191", "CWE-681"),
-    "CWE-681": ("CWE-190",),
-    "CWE-862": ("CWE-863",),
-    "CWE-863": ("CWE-862",),
-    "CWE-843": ("CWE-704",),
-    "CWE-704": ("CWE-843",),
-    "CWE-674": ("CWE-835",),
-}
+# Bounded CWE fallback map (expanded general C/C++ adjacency from l2_l3_explorer)
+CWE_ADJACENT_FALLBACK: dict[str, tuple[str, ...]] = EXPANDED_CWE_ADJACENT
 
 SEV_TIE_RANK = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
 
@@ -464,6 +448,45 @@ class CompetitionOrchestrator:
             state = await self.platform.get_challenge_status(game_id, challenge_id)
         return state
 
+    async def _submit_with_cooldown_retry(
+        self,
+        *,
+        game_id: int,
+        challenge_id: int,
+        finding_id: str,
+        level: int,
+        answer: str,
+        dry_run: bool,
+        allow_cooldown: bool,
+        track_id_override: str | None = None,
+    ) -> dict[str, Any]:
+        """Submit L1/L2/L3; when `allow_cooldown=True`, automatically wait out platform cooldown and retry."""
+        if not dry_run and allow_cooldown:
+            await self._wait_for_cooldown_if_needed(game_id, challenge_id)
+        try:
+            return await self.platform.submit_level(
+                game_id=game_id,
+                challenge_id=challenge_id,
+                finding_id=finding_id,
+                level=level,
+                answer=answer,
+                track_id_override=track_id_override,
+                dry_run=dry_run,
+            )
+        except SubmissionGuardError as cd_exc:
+            if not dry_run and allow_cooldown and "cooldown" in str(cd_exc).lower():
+                await self._wait_for_cooldown_if_needed(game_id, challenge_id)
+                return await self.platform.submit_level(
+                    game_id=game_id,
+                    challenge_id=challenge_id,
+                    finding_id=finding_id,
+                    level=level,
+                    answer=answer,
+                    track_id_override=track_id_override,
+                    dry_run=dry_run,
+                )
+            raise
+
     async def solve_challenge(
         self,
         *,
@@ -567,28 +590,15 @@ class CompetitionOrchestrator:
                             submissions.append(track_report)
                             break
 
-                try:
-                    r1 = await self.platform.submit_level(
-                        game_id=game_id,
-                        challenge_id=challenge_id,
-                        finding_id=fid,
-                        level=1,
-                        answer=l1_answer,
-                        dry_run=dry_run,
-                    )
-                except SubmissionGuardError as cd_exc:
-                    if not dry_run and allow_cooldown and "cooldown" in str(cd_exc).lower():
-                        await self._wait_for_cooldown_if_needed(game_id, challenge_id)
-                        r1 = await self.platform.submit_level(
-                            game_id=game_id,
-                            challenge_id=challenge_id,
-                            finding_id=fid,
-                            level=1,
-                            answer=l1_answer,
-                            dry_run=dry_run,
-                        )
-                    else:
-                        raise
+                r1 = await self._submit_with_cooldown_retry(
+                    game_id=game_id,
+                    challenge_id=challenge_id,
+                    finding_id=fid,
+                    level=1,
+                    answer=l1_answer,
+                    dry_run=dry_run,
+                    allow_cooldown=allow_cooldown,
+                )
                 track_report["results"].append({"level": 1, "response": r1})
 
                 if not dry_run:
@@ -607,6 +617,15 @@ class CompetitionOrchestrator:
                     hit_tracks.add(track_str)
                     hit_locs.append((f_path, f_line))
                     track_report["track_id"] = track_str
+                    # Persist platform_track on finding so manual L2/L3 exploration can continue seamlessly
+                    try:
+                        self.db._conn.execute(
+                            "UPDATE findings SET platform_track = ?, updated_at = ? WHERE finding_id = ?",
+                            (track_str, time.time(), fid),
+                        )
+                        self.db._conn.commit()
+                    except Exception:  # noqa: BLE001
+                        pass
 
                     # Check live track levels so we never waste attempts on already-Solved L2/L3
                     ch_after_l1 = await self.platform.get_challenge_status(game_id, challenge_id)
@@ -632,19 +651,29 @@ class CompetitionOrchestrator:
                             falsify_verdict=str(finding.get("falsify_verdict", "SURVIVED")),
                             severity_est=str(finding.get("severity_est", "MEDIUM")),
                             confidence=float(finding.get("confidence", 0.5)),
+                            platform_track=track_str,
                         )
                         bres = await self.scheduler.bisect_finding_full(f_obj)
                         if bres is not None:
                             for sha in (bres.introducing_commit, bres.blame_anchor_commit, bres.exposure_commit_hint):
                                 if sha and sha not in l2_candidates:
                                     l2_candidates.append(sha)
-                    track_report["l2_candidates"] = l2_candidates[:3]
+                        # Expand with paired PR Merge <-> Author (^2) commits (up to 5 candidates total)
+                        git_root = self.cfg.resolve_git_repo_path(str(finding["repo"]))
+                        if (git_root / ".git").exists() and l2_candidates:
+                            engine = SemBisectEngine(git_root)
+                            bref = self.cfg.resolve_baseline_ref(str(finding["repo"]))
+                            for seed_sha in list(l2_candidates):
+                                for pair_sha, _ in _git_merge_pair_commits(engine, seed_sha, bref):
+                                    if pair_sha and pair_sha not in l2_candidates:
+                                        l2_candidates.append(pair_sha)
+                    track_report["l2_candidates"] = l2_candidates[:5]
                     if l2_candidates:
                         track_report["l2"] = l2_candidates[0]
 
                     if not l2_solved and l2_candidates:
-                        for sha_cand in l2_candidates[:3]:
-                            r2 = await self.platform.submit_level(
+                        for sha_cand in l2_candidates[:5]:
+                            r2 = await self._submit_with_cooldown_retry(
                                 game_id=game_id,
                                 challenge_id=challenge_id,
                                 finding_id=fid,
@@ -652,6 +681,7 @@ class CompetitionOrchestrator:
                                 answer=sha_cand,
                                 track_id_override=track_str,
                                 dry_run=False,
+                                allow_cooldown=allow_cooldown,
                             )
                             track_report["results"].append({"level": 2, "answer": sha_cand, "response": r2})
                             if r2.get("banDetected"):
@@ -670,8 +700,8 @@ class CompetitionOrchestrator:
                         for c in l3_candidates:
                             if c and c not in dedup_l3:
                                 dedup_l3.append(c)
-                        for cwe_cand in dedup_l3[:2]:
-                            r3 = await self.platform.submit_level(
+                        for cwe_cand in dedup_l3[:4]:
+                            r3 = await self._submit_with_cooldown_retry(
                                 game_id=game_id,
                                 challenge_id=challenge_id,
                                 finding_id=fid,
@@ -679,6 +709,7 @@ class CompetitionOrchestrator:
                                 answer=cwe_cand,
                                 track_id_override=track_str,
                                 dry_run=False,
+                                allow_cooldown=allow_cooldown,
                             )
                             track_report["results"].append({"level": 3, "answer": cwe_cand, "response": r3})
                             if r3.get("banDetected"):

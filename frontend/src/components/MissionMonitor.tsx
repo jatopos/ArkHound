@@ -4,20 +4,25 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Cpu,
+  GitCommitHorizontal,
   Loader2,
   Map as MapIcon,
+  Plus,
   Radio,
   RefreshCw,
   Send,
   ShieldCheck,
   ShieldX,
+  Sparkles,
   Terminal,
 } from 'lucide-react';
 import { api, fmtDuration, fmtUsd } from '../api';
 import { useI18n } from '../i18n';
-import type { SubmittableCandidate, TaskMissionData, TaskMissionEvent } from '../types';
+import type { ExploredLevelCandidate, SubmittableCandidate, TaskMissionData, TaskMissionEvent } from '../types';
 import { SubmissionRecordsList } from './SubmissionRecordsList';
 
 interface Props {
@@ -98,6 +103,10 @@ export function MissionMonitor({
   const [targetGameId, setTargetGameId] = useState<number>(2);
   const [targetChallengeId, setTargetChallengeId] = useState<string>('');
   const [submittingKey, setSubmittingKey] = useState<string | null>(null);
+  const [exploringKey, setExploringKey] = useState<string | null>(null);
+  const [expandedExplore, setExpandedExplore] = useState<Record<string, boolean>>({});
+  const [manualTracks, setManualTracks] = useState<Record<string, string>>({});
+  const [exploreNotes, setExploreNotes] = useState<Record<string, string>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [rowReceipts, setRowReceipts] = useState<
     Record<string, { ok: boolean; text: string; trackId?: string | null }>
@@ -192,7 +201,12 @@ export function MissionMonitor({
     window.setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1400);
   };
 
-  const handleDirectSubmit = async (cand: SubmittableCandidate, level: 1 | 2 | 3) => {
+  const handleDirectSubmit = async (
+    cand: SubmittableCandidate,
+    level: 1 | 2 | 3,
+    answerOverride?: string,
+    btnKeyOverride?: string
+  ) => {
     const cid = Number(targetChallengeId);
     if (!cid || !Number.isFinite(cid)) {
       setRowReceipts((prev) => ({
@@ -204,9 +218,33 @@ export function MissionMonitor({
       }));
       return;
     }
-    const key = `${cand.finding_id}-L${level}`;
+    const activeTrack =
+      (manualTracks[cand.finding_id] || '').trim() ||
+      rowReceipts[cand.finding_id]?.trackId ||
+      cand.platform_track ||
+      undefined;
+    if (level !== 1 && !activeTrack) {
+      setRowReceipts((prev) => ({
+        ...prev,
+        [cand.finding_id]: {
+          ok: false,
+          text: isZh
+            ? `提交 L${level} 需要先命中 L1 获取 Track ID（或在下方手动填入 Track ID）`
+            : `Submit L1 first to obtain a Track ID (or enter one below) before submitting L${level}`,
+        },
+      }));
+      return;
+    }
+    const key = btnKeyOverride || `${cand.finding_id}-L${level}`;
     setSubmittingKey(key);
-    const activeTrack = rowReceipts[cand.finding_id]?.trackId || cand.platform_track || undefined;
+    const finalAnswer =
+      answerOverride !== undefined
+        ? answerOverride
+        : level === 1
+        ? cand.l1
+        : level === 2
+        ? cand.l2 || undefined
+        : cand.l3 || undefined;
     try {
       const res = await api.submitCandidateDirect({
         ws_id: ws,
@@ -214,7 +252,7 @@ export function MissionMonitor({
         game_id: targetGameId,
         challenge_id: cid,
         level,
-        answer: level === 1 ? cand.l1 : level === 2 ? cand.l2 || undefined : cand.l3 || undefined,
+        answer: finalAnswer,
         track_id: level === 1 ? undefined : activeTrack,
       });
       setRowReceipts((prev) => ({
@@ -222,7 +260,9 @@ export function MissionMonitor({
         [cand.finding_id]: {
           ok: res.ok && (res.status_label === 'Accepted' || res.status_label === 'FlagSubmitted'),
           text: res.ok
-            ? `L${level}: ${res.status_label}${res.track_id ? ` · track=${res.track_id}` : ''}`
+            ? `L${level} (${finalAnswer?.slice(0, 18) || ''}): ${res.status_label}${
+                res.track_id ? ` · track=${res.track_id}` : ''
+              }`
             : `L${level}: ${res.error || res.status_label}`,
           trackId: res.track_id || prev[cand.finding_id]?.trackId || cand.platform_track,
         },
@@ -236,6 +276,82 @@ export function MissionMonitor({
     } finally {
       setSubmittingKey(null);
     }
+  };
+
+  const handleExploreMore = async (cand: SubmittableCandidate, level: 2 | 3, count = 5) => {
+    const key = `${cand.finding_id}-EXP-L${level}`;
+    setExploringKey(key);
+    setExpandedExplore((prev) => ({ ...prev, [cand.finding_id]: true }));
+    try {
+      const res = await api.exploreLevelCandidates({
+        ws_id: ws,
+        finding_id: cand.finding_id,
+        level,
+        count,
+      });
+      setExploreNotes((prev) => ({
+        ...prev,
+        [`${cand.finding_id}-L${level}`]:
+          res.added.length > 0
+            ? isZh
+              ? `第 ${res.round} 轮新增 ${res.added.length} 个（累计 ${res.all_candidates.length} 个${
+                  res.cost_usd > 0 ? ` · ${fmtUsd(res.cost_usd)}` : ''
+                }）`
+              : `Round ${res.round}: +${res.added.length} new (${res.all_candidates.length} total)`
+            : res.note || (isZh ? '无更多新增候选' : 'No more candidates'),
+      }));
+      await loadMission();
+    } catch (err) {
+      setExploreNotes((prev) => ({
+        ...prev,
+        [`${cand.finding_id}-L${level}`]: String(err),
+      }));
+    } finally {
+      setExploringKey(null);
+    }
+  };
+
+  const sourceLabel = (src: string): string => {
+    const mapZh: Record<string, string> = {
+      sem_bisect: 'SemBisect',
+      git_blame: 'Blame',
+      merge_pair: 'Merge配对',
+      exposure_hint: '暴露点',
+      func_history: '函数历史',
+      file_history: '文件历史',
+      file_merge: 'PR合并',
+      primary: '主判',
+      adjacent: '近义',
+      llm_expand: 'AI深挖',
+      taxonomy: 'CWE谱系',
+      manual: '手填',
+    };
+    return isZh ? mapZh[src] || src : src;
+  };
+
+  const statusPill = (stVal: string) => {
+    if (stVal === 'accepted') {
+      return (
+        <span className="rounded border border-[#b7dfc8] bg-[#eef8f2] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#156a49]">
+          ✓ Accepted
+        </span>
+      );
+    }
+    if (stVal === 'wrong') {
+      return (
+        <span className="rounded border border-[#ecc3b8] bg-[#fbece8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#a6341f]">
+          ✗ Wrong
+        </span>
+      );
+    }
+    if (stVal === 'blocked') {
+      return (
+        <span className="rounded border border-[#ecd5a7] bg-[#fdf4e3] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#945611]">
+          Blocked
+        </span>
+      );
+    }
+    return null;
   };
 
   const renderEventIcon = (ev: TaskMissionEvent) => {
@@ -429,13 +545,18 @@ export function MissionMonitor({
           <div className="divide-y divide-[#ece8df]">
             {candidates.map((c) => {
               const receipt = rowReceipts[c.finding_id];
-              const activeTrack = receipt?.trackId || c.platform_track;
+              const activeTrack =
+                (manualTracks[c.finding_id] || '').trim() || receipt?.trackId || c.platform_track;
               const busyL1 = submittingKey === `${c.finding_id}-L1`;
-              const busyL2 = submittingKey === `${c.finding_id}-L2`;
-              const busyL3 = submittingKey === `${c.finding_id}-L3`;
+              const busyExpL2 = exploringKey === `${c.finding_id}-EXP-L2`;
+              const busyExpL3 = exploringKey === `${c.finding_id}-EXP-L3`;
+              const l2List: ExploredLevelCandidate[] = c.l2_candidates || [];
+              const l3List: ExploredLevelCandidate[] = c.l3_candidates || [];
+              const hasExplored = l2List.length > 0 || l3List.length > 0;
+              const isExpanded = Boolean(expandedExplore[c.finding_id]);
 
               return (
-                <div key={c.finding_id} className="space-y-2 px-4 py-3 hover:bg-[#faf8f4] transition">
+                <div key={c.finding_id} className="space-y-2.5 px-4 py-3 hover:bg-[#faf8f4]/70 transition">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <span className="inline-flex h-5 min-w-[24px] items-center justify-center rounded bg-[#18181b] px-1.5 font-mono text-[10.5px] font-bold text-white">
@@ -465,7 +586,7 @@ export function MissionMonitor({
                       )}
                     </div>
 
-                    {/* 1-Click Manual Submit Actions */}
+                    {/* 1-Click Submit L1 + Unlimited +5 L2/L3 Exploration Buttons */}
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <button
                         type="button"
@@ -476,26 +597,71 @@ export function MissionMonitor({
                         {busyL1 ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
                         {isZh ? '提交 L1' : 'Submit L1'}
                       </button>
-                      {activeTrack && c.l2 && (
+
+                      <button
+                        type="button"
+                        disabled={Boolean(exploringKey) || Boolean(c.l2_exhausted)}
+                        onClick={() => handleExploreMore(c, 2, 5)}
+                        title={
+                          c.l2_exhausted
+                            ? isZh
+                              ? '该文件全部提交历史已探索完'
+                              : 'All file git history explored'
+                            : isZh
+                            ? '每次新增 5 个不重复的候选引入 Commit（支持无限轮）'
+                            : 'Explore +5 new unseen L2 commits'
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-[#1e40af] bg-[#eef2fb] px-2.5 py-1 text-[11px] font-semibold text-[#1e40af] hover:bg-[#dfe7f9] disabled:opacity-45"
+                      >
+                        {busyExpL2 ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <GitCommitHorizontal className="h-3 w-3" />
+                        )}
+                        {l2List.length > 0
+                          ? isZh
+                            ? `继续探索 L2 (+5) · ${l2List.length}`
+                            : `L2 +5 (${l2List.length})`
+                          : isZh
+                          ? '探索 L2 (+5)'
+                          : 'Explore L2 (+5)'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(exploringKey)}
+                        onClick={() => handleExploreMore(c, 3, 5)}
+                        title={
+                          isZh
+                            ? '每次新增 5 个不重复的候选 CWE（自动排除已试错项，支持无限轮）'
+                            : 'Explore +5 new distinct CWE IDs'
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-[#157a54] bg-[#eef8f2] px-2.5 py-1 text-[11px] font-semibold text-[#156a49] hover:bg-[#ddf1e6] disabled:opacity-45"
+                      >
+                        {busyExpL3 ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3 w-3" />
+                        )}
+                        {l3List.length > 0
+                          ? isZh
+                            ? `继续探索 L3 (+5) · ${l3List.length}`
+                            : `L3 +5 (${l3List.length})`
+                          : isZh
+                          ? '探索 L3 (+5)'
+                          : 'Explore L3 (+5)'}
+                      </button>
+
+                      {hasExplored && (
                         <button
                           type="button"
-                          disabled={Boolean(submittingKey)}
-                          onClick={() => handleDirectSubmit(c, 2)}
-                          className="inline-flex items-center gap-1 rounded-md border border-[#1e40af] bg-[#eef2fb] px-2.5 py-1 text-[11px] font-semibold text-[#1e40af] hover:bg-[#dfe7f9] disabled:opacity-45"
+                          onClick={() =>
+                            setExpandedExplore((prev) => ({ ...prev, [c.finding_id]: !prev[c.finding_id] }))
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-white px-2 py-1 text-[11px] font-medium text-[#57534e] hover:bg-[#f4f2ec]"
                         >
-                          {busyL2 ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-                          {isZh ? '提交 L2' : 'Submit L2'}
-                        </button>
-                      )}
-                      {activeTrack && c.l3 && (
-                        <button
-                          type="button"
-                          disabled={Boolean(submittingKey)}
-                          onClick={() => handleDirectSubmit(c, 3)}
-                          className="inline-flex items-center gap-1 rounded-md border border-[#157a54] bg-[#eef8f2] px-2.5 py-1 text-[11px] font-semibold text-[#156a49] hover:bg-[#ddf1e6] disabled:opacity-45"
-                        >
-                          {busyL3 ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-                          {isZh ? '提交 L3' : 'Submit L3'}
+                          {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                          {isZh ? (isExpanded ? '收起池' : '展开池') : isExpanded ? 'Hide' : 'Pool'}
                         </button>
                       )}
                     </div>
@@ -523,7 +689,15 @@ export function MissionMonitor({
                     <div className="flex items-center justify-between gap-2 rounded border border-[#e6e2d8] bg-[#faf8f4] px-2.5 py-1 font-mono text-[11px] lg:col-span-4">
                       <span className="truncate text-[#57534e]" title={c.l2 || ''}>
                         <strong className="mr-1.5 text-[#78716c]">L2</strong>
-                        {c.l2 ? c.l2.slice(0, 14) : isZh ? '命中 L1 后溯源' : 'Bisect on L1 hit'}
+                        {c.l2
+                          ? c.l2.slice(0, 14)
+                          : l2List.length > 0
+                          ? isZh
+                            ? `已探索 ${l2List.length} 个候选`
+                            : `${l2List.length} explored`
+                          : isZh
+                          ? '点击上方「探索 L2 (+5)」'
+                          : 'Click Explore L2 (+5)'}
                       </span>
                       {c.l2 && (
                         <button
@@ -559,6 +733,240 @@ export function MissionMonitor({
                       )}
                     </div>
                   </div>
+
+                  {/* Expanded Iterative L2 & L3 Exploration Drawer (+5 per round, unlimited) */}
+                  {isExpanded && (
+                    <div className="rounded-lg border border-[#dfd9cc] bg-white p-3 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ece8df] pb-2">
+                        <span className="text-[11px] font-semibold text-[#57534e]">
+                          {isZh
+                            ? 'L2 / L3 渐进探索池（每轮新增 5 个不重复候选，可无限续探并逐条提交）'
+                            : 'Iterative L2 / L3 Pool (+5 unseen candidates per round, unlimited)'}
+                        </span>
+                        <label className="inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[#57534e]">
+                          <span>Track ID</span>
+                          <input
+                            type="text"
+                            value={manualTracks[c.finding_id] ?? activeTrack ?? ''}
+                            onChange={(e) =>
+                              setManualTracks((prev) => ({ ...prev, [c.finding_id]: e.target.value }))
+                            }
+                            placeholder={isZh ? '提交 L1 命中后自动填入' : 'Auto-filled on L1 hit'}
+                            className="w-52 rounded border border-[#d6d0c4] bg-[#faf8f4] px-2 py-0.5 font-mono text-[10.5px] text-[#18181b]"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                        {/* L2 Commit Pool */}
+                        <div className="rounded-md border border-[#e6e2d8] bg-[#faf8f4]/60 p-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <GitCommitHorizontal className="h-3.5 w-3.5 text-[#1e40af]" />
+                              <span className="text-[11.5px] font-bold text-[#18181b]">
+                                {isZh
+                                  ? `L2 引入 Commit（第 ${c.l2_rounds || 0} 轮 · 共 ${l2List.length} 个）`
+                                  : `L2 Commits (R${c.l2_rounds || 0} · ${l2List.length})`}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={Boolean(exploringKey) || Boolean(c.l2_exhausted)}
+                              onClick={() => handleExploreMore(c, 2, 5)}
+                              className="inline-flex items-center gap-1 rounded border border-[#1e40af] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#1e40af] hover:bg-[#eef2fb] disabled:opacity-45"
+                            >
+                              {busyExpL2 ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Plus className="h-3 w-3" />
+                              )}
+                              {c.l2_exhausted
+                                ? isZh
+                                  ? '历史已探完'
+                                  : 'Exhausted'
+                                : isZh
+                                ? '继续探索 +5'
+                                : 'Explore +5'}
+                            </button>
+                          </div>
+
+                          {exploreNotes[`${c.finding_id}-L2`] && (
+                            <div className="font-mono text-[10.5px] text-[#1e40af]">
+                              {exploreNotes[`${c.finding_id}-L2`]}
+                            </div>
+                          )}
+
+                          {l2List.length === 0 ? (
+                            <div className="py-4 text-center font-mono text-[11px] text-[#8c857b]">
+                              {isZh ? '点击右上角「继续探索 +5」拉取前 5 个候选 Commit' : 'Click Explore +5 to fetch 5 L2 commits'}
+                            </div>
+                          ) : (
+                            <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                              {l2List.map((item, idx) => {
+                                const btnKey = `${c.finding_id}-L2-${item.value}`;
+                                const isBusy = submittingKey === btnKey;
+                                return (
+                                  <div
+                                    key={`${item.value}-${idx}`}
+                                    className="rounded border border-[#e6e2d8] bg-white px-2.5 py-2 space-y-1"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+                                        <span className="rounded bg-[#f4f2ec] px-1 py-0.5 text-[9.5px] font-bold text-[#57534e]">
+                                          R{item.round}·#{idx + 1}
+                                        </span>
+                                        <span className="font-bold text-[#18181b]" title={item.value}>
+                                          {item.short_sha || item.value.slice(0, 12)}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCopy(btnKey, item.value)}
+                                          className="text-[#78716c] hover:text-[#18181b]"
+                                        >
+                                          {copiedKey === btnKey ? (
+                                            <Check className="h-3 w-3 text-[#157a54]" />
+                                          ) : (
+                                            <Copy className="h-3 w-3" />
+                                          )}
+                                        </button>
+                                        <span className="rounded border border-[#c7d4f2] bg-[#eef2fb] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#1e40af]">
+                                          {sourceLabel(item.source)}
+                                        </span>
+                                        {item.author_date && (
+                                          <span className="text-[10px] text-[#78716c]">{item.author_date}</span>
+                                        )}
+                                        {statusPill(item.status)}
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(submittingKey) || item.status === 'accepted'}
+                                        onClick={() => handleDirectSubmit(c, 2, item.value, btnKey)}
+                                        className="inline-flex items-center gap-1 rounded bg-[#1e40af] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-45"
+                                      >
+                                        {isBusy ? (
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                        ) : (
+                                          <Send className="h-2.5 w-2.5" />
+                                        )}
+                                        {isZh ? '提交 L2' : 'Submit'}
+                                      </button>
+                                    </div>
+                                    {item.subject && (
+                                      <div className="truncate font-mono text-[10.5px] text-[#18181b]" title={item.subject}>
+                                        {item.subject}
+                                      </div>
+                                    )}
+                                    {item.rationale && (
+                                      <div className="text-[10.5px] text-[#78716c]">{item.rationale}</div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* L3 CWE Pool */}
+                        <div className="rounded-md border border-[#e6e2d8] bg-[#faf8f4]/60 p-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <Sparkles className="h-3.5 w-3.5 text-[#157a54]" />
+                              <span className="text-[11.5px] font-bold text-[#18181b]">
+                                {isZh
+                                  ? `L3 CWE 类型（第 ${c.l3_rounds || 0} 轮 · 共 ${l3List.length} 个）`
+                                  : `L3 CWEs (R${c.l3_rounds || 0} · ${l3List.length})`}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={Boolean(exploringKey)}
+                              onClick={() => handleExploreMore(c, 3, 5)}
+                              className="inline-flex items-center gap-1 rounded border border-[#157a54] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#156a49] hover:bg-[#eef8f2] disabled:opacity-45"
+                            >
+                              {busyExpL3 ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Plus className="h-3 w-3" />
+                              )}
+                              {isZh ? '继续探索 +5' : 'Explore +5'}
+                            </button>
+                          </div>
+
+                          {exploreNotes[`${c.finding_id}-L3`] && (
+                            <div className="font-mono text-[10.5px] text-[#156a49]">
+                              {exploreNotes[`${c.finding_id}-L3`]}
+                            </div>
+                          )}
+
+                          {l3List.length === 0 ? (
+                            <div className="py-4 text-center font-mono text-[11px] text-[#8c857b]">
+                              {isZh ? '点击右上角「继续探索 +5」生成前 5 个候选 CWE' : 'Click Explore +5 to generate 5 CWEs'}
+                            </div>
+                          ) : (
+                            <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                              {l3List.map((item, idx) => {
+                                const btnKey = `${c.finding_id}-L3-${item.value}`;
+                                const isBusy = submittingKey === btnKey;
+                                return (
+                                  <div
+                                    key={`${item.value}-${idx}`}
+                                    className="rounded border border-[#e6e2d8] bg-white px-2.5 py-2 space-y-1"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+                                        <span className="rounded bg-[#f4f2ec] px-1 py-0.5 text-[9.5px] font-bold text-[#57534e]">
+                                          R{item.round}·#{idx + 1}
+                                        </span>
+                                        <span className="font-bold text-[#9a5b13]">{item.value}</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCopy(btnKey, item.value)}
+                                          className="text-[#78716c] hover:text-[#18181b]"
+                                        >
+                                          {copiedKey === btnKey ? (
+                                            <Check className="h-3 w-3 text-[#157a54]" />
+                                          ) : (
+                                            <Copy className="h-3 w-3" />
+                                          )}
+                                        </button>
+                                        <span className="rounded border border-[#b7dfc8] bg-[#eef8f2] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#156a49]">
+                                          {sourceLabel(item.source)}
+                                        </span>
+                                        {statusPill(item.status)}
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(submittingKey) || item.status === 'accepted'}
+                                        onClick={() => handleDirectSubmit(c, 3, item.value, btnKey)}
+                                        className="inline-flex items-center gap-1 rounded bg-[#157a54] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-[#116343] disabled:opacity-45"
+                                      >
+                                        {isBusy ? (
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                        ) : (
+                                          <Send className="h-2.5 w-2.5" />
+                                        )}
+                                        {isZh ? '提交 L3' : 'Submit'}
+                                      </button>
+                                    </div>
+                                    {item.name && (
+                                      <div className="truncate font-mono text-[10.5px] font-medium text-[#18181b]">
+                                        {item.name}
+                                      </div>
+                                    )}
+                                    {item.rationale && (
+                                      <div className="text-[10.5px] text-[#78716c]">{item.rationale}</div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {receipt && (
                     <div

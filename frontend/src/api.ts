@@ -7,6 +7,7 @@ import type {
   ContestChallengeState,
   ContestGame,
   DashboardData,
+  ExploredLevelCandidate,
   FindingDetail,
   FindingItem,
   GraphData,
@@ -97,6 +98,23 @@ export const api = {
       response?: Record<string, unknown>;
       error?: string;
     }>('/api/tasks/submit-candidate', payload),
+  exploreLevelCandidates: (payload: {
+    ws_id: string;
+    finding_id: string;
+    level: 2 | 3;
+    count?: number;
+  }) =>
+    postJson<{
+      ok: boolean;
+      finding_id: string;
+      level: 2 | 3;
+      round: number;
+      added: ExploredLevelCandidate[];
+      all_candidates: ExploredLevelCandidate[];
+      exhausted: boolean;
+      cost_usd: number;
+      note?: string;
+    }>('/api/tasks/explore-level', payload),
   taskMainSession: (ws: string, taskId?: string) =>
     fetchJson<MainSessionData>('/api/tasks/main-session', { ws, task_id: taskId }),
   sendMainSessionMessage: (payload: { ws_id: string; task_id?: string; message: string; tier?: number }) =>

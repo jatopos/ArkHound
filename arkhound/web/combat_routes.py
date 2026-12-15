@@ -46,6 +46,12 @@ from arkhound.harness.model_router import VOIModelRouter
 from arkhound.harness.patterns import build_falsifier_task
 from arkhound.harness.runner import WorkerRunner
 from arkhound.infra.git_archaeology.advisory_mirror import AdvisoryMirror
+from arkhound.infra.l2_l3_explorer import (
+    explore_l2_round,
+    explore_l3_round,
+    load_exploration_state,
+    record_level_submission_outcome,
+)
 from arkhound.web.main_session import (
     build_coordinator_brief,
     clear_session_messages,
@@ -123,6 +129,13 @@ class DirectSubmitCandidateRequest(BaseModel):
     level: int = Field(..., ge=1, le=3)
     answer: str | None = Field(default=None, max_length=300)
     track_id: str | None = None
+
+
+class ExploreLevelRequest(BaseModel):
+    ws_id: str = Field(..., min_length=1, max_length=200)
+    finding_id: str = Field(..., min_length=1, max_length=100)
+    level: int = Field(..., ge=2, le=3)
+    count: int = Field(default=5, ge=1, le=15)
 
 
 class LiveTaskProcess:
@@ -871,6 +884,24 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 polled = res.get("polledStatus") if isinstance(res.get("polledStatus"), dict) else {}
                 st_label = str(polled.get("status") or res.get("message") or "Submitted")
                 ret_track = res.get("trackId") or res.get("activeTrackId") or polled.get("trackId") or polled.get("activeTrackId")
+                if ret_track and req.level == 1 and str(ret_track) != str(f.get("platform_track") or ""):
+                    try:
+                        db._conn.execute(
+                            "UPDATE findings SET platform_track = ?, updated_at = ? WHERE finding_id = ?",
+                            (str(ret_track), time.time(), req.finding_id),
+                        )
+                        db._conn.commit()
+                    except Exception:
+                        pass
+                if req.level in (2, 3):
+                    record_level_submission_outcome(
+                        ws_info.db_path.parent,
+                        finding_id=req.finding_id,
+                        level=req.level,
+                        answer=answer,
+                        status_label=st_label,
+                        message=str(polled.get("message") or res.get("message") or st_label)[:140],
+                    )
                 ops.decide_approval(apr["approval_id"], status="SUBMITTED", response=res)
                 ops.log_activity(
                     category="submission",
@@ -890,6 +921,15 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "response": res,
                 }
             except SubmissionGuardError as exc:
+                if req.level in (2, 3):
+                    record_level_submission_outcome(
+                        ws_info.db_path.parent,
+                        finding_id=req.finding_id,
+                        level=req.level,
+                        answer=answer,
+                        status_label="Blocked",
+                        message=str(exc)[:140],
+                    )
                 ops.decide_approval(apr["approval_id"], status="FAILED", response={"error": str(exc)})
                 ops.log_activity(
                     category="submission",
@@ -908,6 +948,58 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 }
         finally:
             await client.aclose()
+            db.close()
+
+    @app.post("/api/tasks/explore-level")
+    async def api_explore_level_candidates(req: ExploreLevelRequest) -> dict[str, Any]:
+        """Iteratively explore +N (default 5) brand-new L2 commit or L3 CWE candidates for a finding.
+
+        Unlimited rounds: each call excludes all previously explored/submitted values and appends
+        up to `req.count` new grounded candidates persisted under `<ws_dir>/l2_l3_exploration.json`.
+        """
+        ws_info = runtime.get_workspace(req.ws_id)
+        ws_dir = ws_info.db_path.parent
+        cfg = _active_cfg()
+        db = StateDB(ws_info.db_path)
+        router: VOIModelRouter | None = None
+        try:
+            matches = [f for f in db.list_findings() if f["finding_id"] == req.finding_id]
+            if not matches:
+                raise HTTPException(status_code=404, detail=f"Finding {req.finding_id} not found.")
+            finding = matches[0]
+            try:
+                router = VOIModelRouter(cfg, db)
+            except Exception:
+                router = None
+
+            if req.level == 2:
+                res = await explore_l2_round(
+                    cfg,
+                    db,
+                    router,
+                    ws_dir=ws_dir,
+                    finding=finding,
+                    batch_size=req.count,
+                )
+            else:
+                res = await explore_l3_round(
+                    cfg,
+                    router,
+                    ws_dir=ws_dir,
+                    finding=finding,
+                    batch_size=req.count,
+                )
+
+            ops.log_activity(
+                category="explore",
+                severity="info",
+                title=f"探索 L{req.level} 第 {res['round']} 轮 · +{len(res['added'])} 候选",
+                detail=f"{finding['file_path']}:{finding['trigger_line']} · 累计 {len(res['all_candidates'])} 个"
+                + (f" (${res['cost_usd']:.4f})" if res.get("cost_usd") else ""),
+                ref_id=req.finding_id,
+            )
+            return {"ok": True, **res}
+        finally:
             db.close()
 
     @app.get("/api/tasks/main-session")
@@ -1345,12 +1437,14 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
         task_submissions = _collect_task_submissions(ws_info.ws_id, ws_dir, task_rec, result_summary=result_summary)
 
         # Build ranked Submittable Candidates list from all SURVIVED findings in this task
+        exploration_state = load_exploration_state(ws_dir)
         survived_rows = [f for f in findings if f["falsify_verdict"] == "SURVIVED"]
         ranked_survived = rank_onsite_candidates(survived_rows, max_per_cluster=3, max_total=30)
         submittable_candidates: list[dict[str, Any]] = []
         for idx_c, f in enumerate(ranked_survived, start=1):
             rel_fp = str(f.get("file_path") or "").replace("\\", "/").lstrip("/")
             trig = int(f.get("trigger_line") or 0)
+            exp = exploration_state.get(f["finding_id"]) or {}
             submittable_candidates.append(
                 {
                     "rank": idx_c,
@@ -1367,6 +1461,12 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "platform_track": f.get("platform_track"),
                     "submit_attempts": int(f.get("submit_attempts") or 0),
                     "falsify_reason": str(f.get("falsify_reason") or "")[:180],
+                    "l2_rounds": int(exp.get("l2_rounds") or 0),
+                    "l2_exhausted": bool(exp.get("l2_exhausted") or False),
+                    "l2_candidates": list(exp.get("l2_candidates") or []),
+                    "l3_rounds": int(exp.get("l3_rounds") or 0),
+                    "l3_exhausted": bool(exp.get("l3_exhausted") or False),
+                    "l3_candidates": list(exp.get("l3_candidates") or []),
                 }
             )
 

@@ -313,7 +313,7 @@ export function ContestArenaView({
                                     repo: ch.local_repo || ch.title,
                                     subdir: ch.local_subdir || undefined,
                                     archetype: ch.local_archetype || undefined,
-                                    title: `Dry-Run #${ch.id} ${ch.title}`,
+                                    title: isZh ? `人工提交 · #${ch.id} ${ch.title}` : `Manual #${ch.id} ${ch.title}`,
                                     live: false,
                                   })
                                 }
