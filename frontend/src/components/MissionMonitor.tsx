@@ -237,14 +237,38 @@ export function MissionMonitor({
     }
     const key = btnKeyOverride || `${cand.finding_id}-L${level}`;
     setSubmittingKey(key);
-    const finalAnswer =
-      answerOverride !== undefined
-        ? answerOverride
-        : level === 1
-        ? cand.l1
-        : level === 2
-        ? cand.l2 || undefined
-        : cand.l3 || undefined;
+    let finalAnswer: string | undefined = answerOverride;
+    if (finalAnswer === undefined) {
+      if (level === 1) {
+        finalAnswer = cand.l1;
+      } else if (level === 2) {
+        const pendingL2 = (cand.l2_candidates || []).find((x) => x.status === 'pending');
+        finalAnswer = pendingL2?.value || cand.l2 || undefined;
+        // If no L2 commit has been explored yet, auto-run Round 1 (+5) first and submit the #1 commit
+        if (!finalAnswer) {
+          try {
+            setExpandedExplore((prev) => ({ ...prev, [cand.finding_id]: true }));
+            const expRes = await api.exploreLevelCandidates({
+              ws_id: ws,
+              finding_id: cand.finding_id,
+              level: 2,
+              count: 5,
+            });
+            finalAnswer = expRes.added[0]?.value || expRes.all_candidates[0]?.value;
+          } catch (expErr) {
+            setRowReceipts((prev) => ({
+              ...prev,
+              [cand.finding_id]: { ok: false, text: `L2 溯源失败: ${String(expErr)}` },
+            }));
+            setSubmittingKey(null);
+            return;
+          }
+        }
+      } else {
+        const pendingL3 = (cand.l3_candidates || []).find((x) => x.status === 'pending');
+        finalAnswer = pendingL3?.value || cand.l3 || undefined;
+      }
+    }
     try {
       const res = await api.submitCandidateDirect({
         ws_id: ws,
@@ -255,14 +279,27 @@ export function MissionMonitor({
         answer: finalAnswer,
         track_id: level === 1 ? undefined : activeTrack,
       });
+      const hitOrSolved =
+        res.already_solved ||
+        (res.ok && (res.status_label === 'Accepted' || res.status_label === 'FlagSubmitted'));
+      const levelSummary = res.track_levels
+        ? Object.entries(res.track_levels)
+            .sort(([a], [b]) => Number(a) - Number(b))
+            .map(([lv, st]) => `L${lv}:${st}`)
+            .join(' · ')
+        : '';
       setRowReceipts((prev) => ({
         ...prev,
         [cand.finding_id]: {
-          ok: res.ok && (res.status_label === 'Accepted' || res.status_label === 'FlagSubmitted'),
-          text: res.ok
+          ok: hitOrSolved,
+          text: res.already_solved
+            ? isZh
+              ? `L${level} 在该赛道上已由战队解出（Solved），无需重复提交`
+              : `L${level} is already Solved on this track`
+            : res.ok
             ? `L${level} (${finalAnswer?.slice(0, 18) || ''}): ${res.status_label}${
-                res.track_id ? ` · track=${res.track_id}` : ''
-              }`
+                res.track_id ? ` · track=${res.track_id.slice(0, 10)}` : ''
+              }${levelSummary ? ` · [${levelSummary}]` : ''}`
             : `L${level}: ${res.error || res.status_label}`,
           trackId: res.track_id || prev[cand.finding_id]?.trackId || cand.platform_track,
         },
@@ -547,7 +584,16 @@ export function MissionMonitor({
               const receipt = rowReceipts[c.finding_id];
               const activeTrack =
                 (manualTracks[c.finding_id] || '').trim() || receipt?.trackId || c.platform_track;
+              const l1Solved = Boolean(c.l1_solved || activeTrack);
+              const l2Solved = Boolean(
+                c.l2_solved || (c.l2_candidates || []).some((x) => x.status === 'accepted')
+              );
+              const l3Solved = Boolean(
+                c.l3_solved || (c.l3_candidates || []).some((x) => x.status === 'accepted')
+              );
               const busyL1 = submittingKey === `${c.finding_id}-L1`;
+              const busyL2 = submittingKey === `${c.finding_id}-L2`;
+              const busyL3 = submittingKey === `${c.finding_id}-L3`;
               const busyExpL2 = exploringKey === `${c.finding_id}-EXP-L2`;
               const busyExpL3 = exploringKey === `${c.finding_id}-EXP-L3`;
               const l2List: ExploredLevelCandidate[] = c.l2_candidates || [];
@@ -586,17 +632,89 @@ export function MissionMonitor({
                       )}
                     </div>
 
-                    {/* 1-Click Submit L1 + Unlimited +5 L2/L3 Exploration Buttons */}
+                    {/* Progressive L1 -> L2 -> L3 Submit + Unlimited +5 L2/L3 Exploration Buttons */}
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         disabled={Boolean(submittingKey) || !c.l1}
                         onClick={() => handleDirectSubmit(c, 1)}
-                        className="inline-flex items-center gap-1 rounded-md bg-[#18181b] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#2c2a27] disabled:opacity-45"
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-45 ${
+                          l1Solved
+                            ? 'border border-[#b7dfc8] bg-[#eef8f2] text-[#156a49] hover:bg-[#ddf1e6]'
+                            : 'bg-[#18181b] text-white hover:bg-[#2c2a27]'
+                        }`}
                       >
-                        {busyL1 ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-                        {isZh ? '提交 L1' : 'Submit L1'}
+                        {busyL1 ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : l1Solved ? (
+                          <Check className="h-3 w-3" />
+                        ) : (
+                          <Send className="h-3 w-3" />
+                        )}
+                        {l1Solved ? (isZh ? 'L1 已命中' : 'L1 Hit') : isZh ? '提交 L1' : 'Submit L1'}
                       </button>
+
+                      {l1Solved && (
+                        <button
+                          type="button"
+                          disabled={Boolean(submittingKey) || l2Solved}
+                          onClick={() => handleDirectSubmit(c, 2)}
+                          title={
+                            l2Solved
+                              ? isZh
+                                ? '该赛道 L2 已解出'
+                                : 'Level 2 already solved on this track'
+                              : isZh
+                              ? '自动提交当前最优 L2 Commit（若未探索则先自动溯源第 1 轮）'
+                              : 'Submit top L2 commit (auto-explores Round 1 if empty)'
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
+                            l2Solved
+                              ? 'border border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
+                              : 'bg-[#1e40af] text-white hover:bg-[#1e3a8a]'
+                          }`}
+                        >
+                          {busyL2 ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : l2Solved ? (
+                            <Check className="h-3 w-3" />
+                          ) : (
+                            <Send className="h-3 w-3" />
+                          )}
+                          {l2Solved ? (isZh ? 'L2 已解' : 'L2 Solved') : isZh ? '提交 L2' : 'Submit L2'}
+                        </button>
+                      )}
+
+                      {l1Solved && l2Solved && (
+                        <button
+                          type="button"
+                          disabled={Boolean(submittingKey) || l3Solved || (!c.l3 && l3List.length === 0)}
+                          onClick={() => handleDirectSubmit(c, 3)}
+                          title={
+                            l3Solved
+                              ? isZh
+                                ? '该赛道 L3 已解出'
+                                : 'Level 3 already solved on this track'
+                              : isZh
+                              ? '提交当前最优 L3 CWE 分类'
+                              : 'Submit top L3 CWE'
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
+                            l3Solved
+                              ? 'border border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
+                              : 'bg-[#157a54] text-white hover:bg-[#116343]'
+                          }`}
+                        >
+                          {busyL3 ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : l3Solved ? (
+                            <Check className="h-3 w-3" />
+                          ) : (
+                            <Send className="h-3 w-3" />
+                          )}
+                          {l3Solved ? (isZh ? 'L3 已解' : 'L3 Solved') : isZh ? '提交 L3' : 'Submit L3'}
+                        </button>
+                      )}
 
                       <button
                         type="button"

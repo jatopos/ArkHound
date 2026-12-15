@@ -190,6 +190,9 @@ export interface SubmittableCandidate {
   platform_track: string | null;
   submit_attempts: number;
   falsify_reason: string;
+  l1_solved?: boolean;
+  l2_solved?: boolean;
+  l3_solved?: boolean;
   l2_rounds?: number;
   l2_exhausted?: boolean;
   l2_candidates?: ExploredLevelCandidate[];

@@ -94,6 +94,8 @@ export const api = {
       answer: string;
       status_label: string;
       track_id?: string | null;
+      track_levels?: Record<string, string>;
+      already_solved?: boolean;
       ban_detected?: boolean;
       response?: Record<string, unknown>;
       error?: string;

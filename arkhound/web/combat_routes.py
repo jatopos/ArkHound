@@ -51,6 +51,7 @@ from arkhound.infra.l2_l3_explorer import (
     explore_l3_round,
     load_exploration_state,
     record_level_submission_outcome,
+    record_track_levels,
 )
 from arkhound.web.main_session import (
     build_coordinator_brief,
@@ -880,10 +881,14 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     track_id_override=req.track_id or f.get("platform_track"),
                     dry_run=False,
                     poll=True,
+                    ignore_attempt_cap=True,
                 )
                 polled = res.get("polledStatus") if isinstance(res.get("polledStatus"), dict) else {}
                 st_label = str(polled.get("status") or res.get("message") or "Submitted")
                 ret_track = res.get("trackId") or res.get("activeTrackId") or polled.get("trackId") or polled.get("activeTrackId")
+                bound_track = str(ret_track) if ret_track else (req.track_id or f.get("platform_track"))
+                is_hit = st_label in {"Accepted", "FlagSubmitted"}
+
                 if ret_track and req.level == 1 and str(ret_track) != str(f.get("platform_track") or ""):
                     try:
                         db._conn.execute(
@@ -893,6 +898,28 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                         db._conn.commit()
                     except Exception:
                         pass
+
+                # Sync live per-level Solved status for this track so UI unlocks L2/L3 accurately
+                track_levels: dict[str, str] = {}
+                if bound_track and (is_hit or req.level in (2, 3)):
+                    try:
+                        ch_live = await client.get_challenge_status(req.game_id, req.challenge_id)
+                        for tr in ch_live.get("tracks") or []:
+                            if str(tr.get("trackId") or "") == str(bound_track):
+                                for lv in tr.get("levels") or []:
+                                    if lv.get("level") is not None:
+                                        track_levels[str(lv["level"])] = str(lv.get("status") or "")
+                                break
+                    except Exception:
+                        pass
+                record_track_levels(
+                    ws_info.db_path.parent,
+                    finding_id=req.finding_id,
+                    l1_solved=(True if (req.level == 1 and is_hit) or track_levels.get("1") == "Solved" else None),
+                    l2_solved=(True if (req.level == 2 and is_hit) or track_levels.get("2") == "Solved" else None),
+                    l3_solved=(True if (req.level == 3 and is_hit) or track_levels.get("3") == "Solved" else None),
+                )
+
                 if req.level in (2, 3):
                     record_level_submission_outcome(
                         ws_info.db_path.parent,
@@ -905,9 +932,9 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 ops.update_approval(apr["approval_id"], status="SUBMITTED", response=res)
                 ops.log_activity(
                     category="submission",
-                    severity="ok" if st_label in {"Accepted", "FlagSubmitted"} else "warn",
+                    severity="ok" if is_hit else "warn",
                     title=f"人工提交 #{req.challenge_id} L{req.level} · {st_label}",
-                    detail=f"{answer}" + (f" · track={ret_track}" if ret_track else ""),
+                    detail=f"{answer}" + (f" · track={bound_track}" if bound_track else ""),
                     ref_id=apr["approval_id"],
                 )
                 return {
@@ -916,35 +943,57 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "level": req.level,
                     "answer": answer,
                     "status_label": st_label,
-                    "track_id": str(ret_track) if ret_track else (req.track_id or f.get("platform_track")),
+                    "track_id": bound_track,
+                    "track_levels": track_levels,
+                    "already_solved": False,
                     "ban_detected": bool(res.get("banDetected")),
                     "response": res,
                 }
             except SubmissionGuardError as exc:
+                err_txt = str(exc)
+                already_solved = "already has status=solved" in err_txt.lower()
+                if already_solved:
+                    record_track_levels(
+                        ws_info.db_path.parent,
+                        finding_id=req.finding_id,
+                        l1_solved=(True if req.level == 1 else None),
+                        l2_solved=(True if req.level == 2 else None),
+                        l3_solved=(True if req.level == 3 else None),
+                    )
                 if req.level in (2, 3):
                     record_level_submission_outcome(
                         ws_info.db_path.parent,
                         finding_id=req.finding_id,
                         level=req.level,
                         answer=answer,
-                        status_label="Blocked",
-                        message=str(exc)[:140],
+                        status_label="Accepted" if already_solved else "Blocked",
+                        message=err_txt[:140],
                     )
-                ops.update_approval(apr["approval_id"], status="FAILED", response={"error": str(exc)})
+                ops.update_approval(
+                    apr["approval_id"],
+                    status="SUBMITTED" if already_solved else "FAILED",
+                    response={"error": err_txt, "already_solved": already_solved},
+                )
                 ops.log_activity(
                     category="submission",
-                    severity="warn",
-                    title=f"人工提交受阻 #{req.challenge_id} L{req.level}",
-                    detail=str(exc)[:180],
+                    severity="ok" if already_solved else "warn",
+                    title=(
+                        f"人工提交 #{req.challenge_id} L{req.level} · 平台已解"
+                        if already_solved
+                        else f"人工提交受阻 #{req.challenge_id} L{req.level}"
+                    ),
+                    detail=err_txt[:180],
                     ref_id=apr["approval_id"],
                 )
                 return {
-                    "ok": False,
+                    "ok": already_solved,
                     "submission_id": apr["approval_id"],
                     "level": req.level,
                     "answer": answer,
-                    "status_label": "Blocked",
-                    "error": str(exc),
+                    "status_label": "AlreadySolved" if already_solved else "Blocked",
+                    "track_id": req.track_id or f.get("platform_track"),
+                    "already_solved": already_solved,
+                    "error": err_txt,
                 }
         finally:
             await client.aclose()
@@ -1461,6 +1510,9 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "platform_track": f.get("platform_track"),
                     "submit_attempts": int(f.get("submit_attempts") or 0),
                     "falsify_reason": str(f.get("falsify_reason") or "")[:180],
+                    "l1_solved": bool(exp.get("l1_solved") or bool(f.get("platform_track"))),
+                    "l2_solved": bool(exp.get("l2_solved") or False),
+                    "l3_solved": bool(exp.get("l3_solved") or False),
                     "l2_rounds": int(exp.get("l2_rounds") or 0),
                     "l2_exhausted": bool(exp.get("l2_exhausted") or False),
                     "l2_candidates": list(exp.get("l2_candidates") or []),

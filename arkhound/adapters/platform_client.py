@@ -507,7 +507,7 @@ class CompetitionPlatformClient:
                             return False, f"Track {track_id} Level {level} already has status={status}"
         return True, "OK"
 
-    def _check_finding_guards(self, finding_id: str) -> dict[str, Any]:
+    def _check_finding_guards(self, finding_id: str, *, ignore_attempt_cap: bool = False) -> dict[str, Any]:
         matches = [f for f in self.db.list_findings() if f["finding_id"] == finding_id]
         if not matches:
             raise SubmissionGuardError(f"Finding not found in StateDB: {finding_id}")
@@ -516,11 +516,12 @@ class CompetitionPlatformClient:
             raise SubmissionGuardError(
                 f"Blocked submission for {finding_id}: falsify_verdict={finding['falsify_verdict']} (must be SURVIVED)."
             )
-        hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
-        if int(finding["submit_attempts"]) >= hard_cap:
-            raise SubmissionGuardError(
-                f"Blocked submission for {finding_id}: reached safe attempt cap ({finding['submit_attempts']}/{hard_cap})."
-            )
+        if not ignore_attempt_cap:
+            hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+            if int(finding["submit_attempts"]) >= hard_cap:
+                raise SubmissionGuardError(
+                    f"Blocked submission for {finding_id}: reached safe attempt cap ({finding['submit_attempts']}/{hard_cap})."
+                )
         return finding
 
     async def submit_level(
@@ -534,13 +535,14 @@ class CompetitionPlatformClient:
         track_id_override: str | None = None,
         dry_run: bool | None = None,
         poll: bool = True,
+        ignore_attempt_cap: bool = False,
     ) -> dict[str, Any]:
         """Submit Level 1/2/3 via `POST /api/game/{gameId}/challenges/{challengeId}` with full guardrails."""
         gid = game_id if game_id is not None else self.cfg.platform.game_id
         if gid is None:
             raise SubmissionGuardError("Missing game_id (set platform.game_id in config or pass --game-id).")
 
-        finding = self._check_finding_guards(finding_id)
+        finding = self._check_finding_guards(finding_id, ignore_attempt_cap=ignore_attempt_cap)
         repo_root = self.cfg.resolve_repo_path(finding["repo"])
 
         track_id: str | None = None

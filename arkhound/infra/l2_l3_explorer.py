@@ -193,6 +193,9 @@ def _ensure_entry(store: dict[str, dict[str, Any]], finding_id: str) -> dict[str
     entry = store.get(finding_id)
     if not isinstance(entry, dict):
         entry = {}
+    entry.setdefault("l1_solved", False)
+    entry.setdefault("l2_solved", False)
+    entry.setdefault("l3_solved", False)
     entry.setdefault("l2_rounds", 0)
     entry.setdefault("l2_exhausted", False)
     entry.setdefault("l2_candidates", [])
@@ -201,6 +204,26 @@ def _ensure_entry(store: dict[str, dict[str, Any]], finding_id: str) -> dict[str
     entry.setdefault("l3_candidates", [])
     store[finding_id] = entry
     return entry
+
+
+def record_track_levels(
+    ws_dir: Path,
+    *,
+    finding_id: str,
+    l1_solved: bool | None = None,
+    l2_solved: bool | None = None,
+    l3_solved: bool | None = None,
+) -> None:
+    """Persist per-level solved status for a finding's bound track."""
+    store = load_exploration_state(ws_dir)
+    entry = _ensure_entry(store, finding_id)
+    if l1_solved is not None:
+        entry["l1_solved"] = bool(l1_solved)
+    if l2_solved is not None:
+        entry["l2_solved"] = bool(l2_solved)
+    if l3_solved is not None:
+        entry["l3_solved"] = bool(l3_solved)
+    save_exploration_state(ws_dir, store)
 
 
 def record_level_submission_outcome(
@@ -222,8 +245,17 @@ def record_level_submission_outcome(
     st_low = status_label.strip().lower()
     if st_low in {"accepted", "flagsubmitted"}:
         cand_status = "accepted"
+        if level == 2:
+            entry["l2_solved"] = True
+        elif level == 3:
+            entry["l3_solved"] = True
     elif "block" in st_low or "cooldown" in st_low or "lock" in st_low:
         cand_status = "blocked"
+        if "already has status=solved" in (message or "").lower():
+            if level == 2:
+                entry["l2_solved"] = True
+            elif level == 3:
+                entry["l3_solved"] = True
     else:
         cand_status = "wrong"
 
