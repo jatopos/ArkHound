@@ -19,6 +19,7 @@ import type {
   PlatformStatus,
   RepoAsset,
   SettingsData,
+  TaskMissionData,
   TraceDetail,
   TraceSummary,
   WorkspaceSummary,
@@ -70,6 +71,8 @@ export const api = {
 
   // Tasks
   tasks: () => fetchJson<{ tasks: CombatTask[] }>('/api/tasks'),
+  taskMission: (ws: string, taskId?: string) =>
+    fetchJson<TaskMissionData>('/api/tasks/mission', { ws, task_id: taskId }),
   createTask: (payload: Record<string, unknown>) => postJson<CombatTask>('/api/tasks', payload),
   stopTask: (taskId: string) => postJson<{ task_id: string; status: string }>(`/api/tasks/${encodeURIComponent(taskId)}/stop`),
 

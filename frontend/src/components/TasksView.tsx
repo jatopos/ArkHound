@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, Plus, Square, Terminal } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, ArrowUpRight, Plus, Square } from 'lucide-react';
 import { api, fmtAgo, fmtUsd } from '../api';
 import { useI18n } from '../i18n';
 import type { CombatTask, FindingItem, GraphData, OverviewData } from '../types';
 import { FindingsWorkbench } from './FindingsWorkbench';
 import { FrontierView } from './FrontierView';
+import { MissionMonitor } from './MissionMonitor';
 import { TopologyBoard } from './TopologyBoard';
 import { TraceReplay } from './TraceReplay';
 
@@ -40,11 +41,10 @@ export function TasksView({
   const [roomGraph, setRoomGraph] = useState<GraphData | null>(null);
   const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
-  const logEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!selectedTask) return;
-    setRoomTab(selectedTask.status === 'running' ? 'stream' : 'surface');
+    setRoomTab('stream');
     setLogs([]);
     setFocusedFindingId(null);
     setFocusedSessionId(null);
@@ -78,10 +78,6 @@ export function TasksView({
       return () => es.close();
     }
   }, [selectedTask?.task_id, selectedTask?.ws_id]);
-
-  useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [logs]);
 
   // Inside Task Combat Room
   if (selectedTask) {
@@ -163,27 +159,21 @@ export function TasksView({
 
         {/* Inner Room Content */}
         {roomTab === 'stream' ? (
-          <div className="overflow-hidden rounded-lg border border-[#2e2c28] bg-[#1b1a18]">
-            <div className="flex items-center justify-between border-b border-[#2e2c28] bg-[#24221f] px-4 py-2 font-mono text-[11px] text-[#d6cec0]">
-              <span className="inline-flex items-center gap-2">
-                <Terminal className="h-3.5 w-3.5 text-[#86efac]" />
-                {selectedTask.origin === 'console' ? `SSE LIVE STREAM · ${selectedTask.task_id}` : `ARCHIVE · ${ws}`}
-              </span>
-              <span>{logs.length} lines</span>
-            </div>
-            <div className="h-[520px] overflow-auto p-4 font-mono text-[11.5px] leading-relaxed text-[#ece8df]">
-              {logs.length === 0 ? (
-                <div className="text-[#8a8478]">{t('streamWaiting')}</div>
-              ) : (
-                logs.map((ln, idx) => (
-                  <div key={idx} className="whitespace-pre-wrap">
-                    {ln}
-                  </div>
-                ))
-              )}
-              <div ref={logEndRef} />
-            </div>
-          </div>
+          <MissionMonitor
+            ws={ws}
+            taskId={selectedTask.origin === 'console' ? selectedTask.task_id : undefined}
+            isRunning={isRunning}
+            liveLogs={logs}
+            onOpenFinding={(fid) => {
+              setFocusedFindingId(fid);
+              setRoomTab('findings');
+            }}
+            onOpenNode={(nid) => onSelectNode(ws, nid)}
+            onOpenSession={(sid) => {
+              setFocusedSessionId(sid);
+              setRoomTab('sessions');
+            }}
+          />
         ) : roomTab === 'surface' ? (
           <div className="space-y-4">
             <TopologyBoard

@@ -129,8 +129,18 @@ class ObservatoryRuntime:
 
     def __init__(self, config_path: Path | None = None, runs_dir: Path | None = None) -> None:
         self.project_root = PROJECT_ROOT
-        self.runs_dir = (runs_dir or (self.project_root / "runs")).resolve()
         self.config_path = self._resolve_config_path(config_path)
+        if runs_dir is not None:
+            self.runs_dir = runs_dir.resolve()
+        elif (
+            self.config_path is not None
+            and self.config_path.name != "config.example.yaml"
+            and self.config_path.parent != self.project_root
+        ):
+            self.runs_dir = (self.config_path.parent / "runs").resolve()
+        else:
+            self.runs_dir = (self.project_root / "runs").resolve()
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
         self.cfg: AppConfig | None = self._try_load_config(self.config_path)
         self._trace_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self.jobs: dict[str, ManagedJob] = {}
@@ -1618,7 +1628,7 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
 
         # Persist any updated API keys strictly into local gitignored `.env`
         if req.env_updates:
-            env_path = runtime.project_root / ".env"
+            env_path = target_cfg.parent / ".env"
             lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
             updated_keys: set[str] = set()
             clean_updates: dict[str, str] = {}
@@ -1646,6 +1656,10 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
                 if k not in updated_keys:
                     new_lines.append(f'{k}="{v}"')
             env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+            try:
+                env_path.chmod(0o600)
+            except OSError:
+                pass
 
         runtime.config_path = target_cfg
         runtime.cfg = runtime._try_load_config(target_cfg)

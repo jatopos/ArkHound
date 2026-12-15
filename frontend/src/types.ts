@@ -48,6 +48,80 @@ export interface TaskMetrics {
   trace_count: number;
 }
 
+export interface TaskMissionWorker {
+  session_id: string;
+  pattern: string;
+  tier: number;
+  repo: string;
+  active: boolean;
+  turns: number;
+  tool_calls: number;
+  last_tool: string;
+  last_file: string;
+  files_touched: string[];
+  cost_usd: number;
+  started_at: number;
+  updated_at: number;
+}
+
+export interface TaskMissionEvent {
+  id: string;
+  kind: 'mapping' | 'finding_survived' | 'finding_killed' | 'finding_candidate' | 'submission' | 'worker' | 'error' | string;
+  severity: 'ok' | 'warn' | 'error' | 'info' | 'neutral';
+  ts: number;
+  title: string;
+  subtitle: string;
+  detail: string;
+  finding_id?: string;
+  node_id?: string;
+  session_id?: string;
+}
+
+export interface TaskMissionData {
+  ws_id: string;
+  task_id: string | null;
+  status: string;
+  is_running: boolean;
+  stages: {
+    mapping: {
+      status: string;
+      total_nodes: number;
+      pre_auth_nodes: number;
+      repos: string[];
+    };
+    auditing: {
+      status: string;
+      covered_nodes: number;
+      target_nodes: number;
+      total_calls: number;
+      total_cost_usd: number;
+      wall_time_s: number;
+      active_workers: number;
+    };
+    falsifying: {
+      status: string;
+      survived: number;
+      killed_fp: number;
+      pending: number;
+    };
+    delivery: {
+      status: string;
+      bisected: number;
+      submitted: number;
+      hit_tracks: number;
+      blocked_reason: string | null;
+      dry_run: boolean | null;
+    };
+  };
+  workers: TaskMissionWorker[];
+  events: TaskMissionEvent[];
+  raw_log_stats: {
+    total_lines: number;
+    noisy_httpx_filtered: number;
+    clean_lines: string[];
+  };
+}
+
 export interface CombatTask {
   task_id: string;
   title: string;

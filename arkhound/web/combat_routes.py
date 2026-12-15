@@ -548,6 +548,410 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             ops.log_activity(category="task", severity="warn", title=f"Stopped task {task_id}", ref_id=task_id)
         return {"task_id": task_id, "status": "stopped"}
 
+    @app.get("/api/tasks/mission")
+    def api_task_mission(
+        ws: str = Query(...),
+        task_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Return structured combat mission progress, active workers, and human-readable
+        milestone timeline built from arkhound.db + live JSONL traces + filtered console output.
+        Works identically for running console tasks and completed archived runs.
+        """
+        ws_info = runtime.get_workspace(ws)
+        ws_dir = ws_info.db_path.parent
+        task_rec = ops.get_task(task_id) if task_id else None
+        if task_rec is None:
+            for ct in ops.list_tasks(limit=80):
+                if ct["ws_id"] == ws_info.ws_id:
+                    task_rec = ct
+                    break
+
+        is_running = bool(
+            task_rec
+            and task_rec["status"] == "running"
+            and task_rec["task_id"] in live_procs
+            and live_procs[task_rec["task_id"]].process.returncode is None
+        )
+        cfg_dict = task_rec.get("config") if isinstance(task_rec, dict) and isinstance(task_rec.get("config"), dict) else {}
+        target_nodes = int(cfg_dict.get("max_nodes") or 0)
+
+        conn = runtime._connect_ro(ws_info.db_path)
+        try:
+            cov_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_nodes,
+                    SUM(CASE WHEN status != 'UNVISITED' THEN 1 ELSE 0 END) AS covered_nodes,
+                    SUM(CASE WHEN pre_auth_reads > 0 THEN 1 ELSE 0 END) AS pre_auth_nodes
+                FROM surface_nodes
+                """
+            ).fetchone()
+            total_nodes = int(cov_row["total_nodes"] or 0)
+            covered_nodes = int(cov_row["covered_nodes"] or 0)
+            pre_auth_nodes = int(cov_row["pre_auth_nodes"] or 0)
+            repos_rows = conn.execute("SELECT DISTINCT repo FROM surface_nodes").fetchall()
+            repos = [str(r["repo"]) for r in repos_rows if r["repo"]]
+
+            tel_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_calls,
+                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd,
+                    MIN(created_at) AS first_ts,
+                    MAX(created_at) AS last_ts
+                FROM telemetry
+                """
+            ).fetchone()
+            total_calls = int(tel_row["total_calls"] or 0)
+            total_cost_usd = round(float(tel_row["total_cost_usd"] or 0.0), 5)
+            first_ts = float(tel_row["first_ts"] or 0.0)
+            last_ts = float(tel_row["last_ts"] or 0.0)
+            wall_time_s = round(max(0.0, last_ts - first_ts), 1) if first_ts and last_ts else 0.0
+
+            finding_rows = conn.execute(
+                """
+                SELECT finding_id, node_id, repo, file_path, trigger_line, title, cwe_id,
+                       intro_commit, severity_est, confidence, falsify_verdict, falsify_reason,
+                       platform_track, submit_attempts, created_at, updated_at
+                FROM findings
+                ORDER BY updated_at DESC, created_at DESC
+                """
+            ).fetchall()
+            findings = [dict(r) for r in finding_rows]
+        finally:
+            conn.close()
+
+        survived_cnt = sum(1 for f in findings if f["falsify_verdict"] == "SURVIVED")
+        killed_cnt = sum(1 for f in findings if f["falsify_verdict"] == "KILLED_FP")
+        pending_cnt = sum(1 for f in findings if f["falsify_verdict"] in ("PENDING", "NEEDS_CONTEXT"))
+        bisected_cnt = sum(1 for f in findings if f.get("intro_commit"))
+
+        # Parse active & recent workers from ws_dir/logs/*.jsonl
+        workers: list[dict[str, Any]] = []
+        worker_events: list[dict[str, Any]] = []
+        logs_dir = ws_info.logs_dir
+        now = time.time()
+        if logs_dir and logs_dir.is_dir():
+            jsonl_files = sorted(
+                logs_dir.glob("*.jsonl"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )[:18]
+            for idx_w, jf in enumerate(jsonl_files):
+                try:
+                    mtime = jf.stat().st_mtime
+                    raw_lines = [ln.strip() for ln in jf.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+                    session_id = jf.stem
+                    pattern = session_id.split("-")[0]
+                    repo_nm = ""
+                    tier = 2
+                    turns = 0
+                    tool_calls = 0
+                    cost = 0.0
+                    has_end = False
+                    last_tool = ""
+                    last_file = ""
+                    files_touched: list[str] = []
+                    started_at = mtime
+                    ended_at = mtime
+                    for raw_ln in raw_lines:
+                        try:
+                            ev = json.loads(raw_ln)
+                        except ValueError:
+                            continue
+                        et = ev.get("event")
+                        ts_v = float(ev.get("ts") or 0.0)
+                        if ts_v:
+                            if et == "session_start":
+                                started_at = ts_v
+                            ended_at = max(ended_at, ts_v)
+                        if et == "session_start":
+                            session_id = str(ev.get("session_id") or session_id)
+                            pattern = str(ev.get("pattern") or pattern)
+                            repo_nm = str(ev.get("repo") or repo_nm)
+                            tier = int(ev.get("tier") or tier)
+                        elif et == "assistant_turn":
+                            turns += 1
+                            cost += float(ev.get("cost_usd") or 0.0)
+                        elif et == "tool_result":
+                            tool_calls += 1
+                            tname = str(ev.get("tool") or "")
+                            if tname:
+                                last_tool = tname
+                            args = ev.get("args") or {}
+                            if isinstance(args, dict):
+                                fp = str(args.get("file_path") or args.get("path") or "")
+                                if fp:
+                                    last_file = fp
+                                    if fp not in files_touched:
+                                        files_touched.append(fp)
+                        elif et == "session_end":
+                            has_end = True
+                            if ev.get("total_cost_usd") is not None:
+                                cost = float(ev["total_cost_usd"])
+
+                    active = bool(is_running and not has_end and (now - mtime) < 180.0)
+                    short_file = last_file.replace("\\", "/").split("/")[-1] if last_file else (files_touched[0].replace("\\", "/").split("/")[-1] if files_touched else "")
+                    w_info = {
+                        "session_id": session_id,
+                        "pattern": pattern,
+                        "tier": tier,
+                        "repo": repo_nm or (repos[0] if repos else ""),
+                        "active": active,
+                        "turns": turns,
+                        "tool_calls": tool_calls,
+                        "last_tool": last_tool,
+                        "last_file": short_file,
+                        "files_touched": [f.replace("\\", "/").split("/")[-1] for f in files_touched[:4]],
+                        "cost_usd": round(cost, 5),
+                        "started_at": started_at,
+                        "updated_at": mtime,
+                    }
+                    if idx_w < 8:
+                        workers.append(w_info)
+                    worker_events.append(
+                        {
+                            "id": f"wrk-{session_id}",
+                            "kind": "worker",
+                            "severity": "info" if active else "neutral",
+                            "ts": mtime,
+                            "title": f"{'正在执行' if active else '完成会话'} · {pattern}",
+                            "subtitle": f"{short_file or repo_nm or session_id} · {turns} 轮 / {tool_calls} 次工具调用 · ${cost:.4f}",
+                            "detail": f"last_tool={last_tool}" if last_tool else "",
+                            "session_id": session_id,
+                        }
+                    )
+                except Exception:
+                    continue
+
+        # Parse console output for submissions, blocks, errors, and non-httpx milestones
+        raw_console_lines: list[str] = []
+        if task_rec and task_rec["task_id"] in live_procs:
+            raw_console_lines = list(live_procs[task_rec["task_id"]].lines)
+        else:
+            log_file = ws_dir / "console.log"
+            if log_file.is_file():
+                raw_console_lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-1200:]
+
+        noisy_markers = ("httpx: HTTP Request:", "httpcore:", "[DEBUG] httpcore")
+        noisy_count = 0
+        clean_console_lines: list[str] = []
+        for ln in raw_console_lines:
+            if any(m in ln for m in noisy_markers):
+                noisy_count += 1
+            else:
+                clean_console_lines.append(ln)
+
+        result_summary: dict[str, Any] | None = None
+        if clean_console_lines:
+            joined = "\n".join(clean_console_lines)
+            brace_idx = joined.rfind("\n{")
+            if brace_idx == -1 and joined.lstrip().startswith("{"):
+                brace_idx = 0
+            if brace_idx != -1:
+                tail_json = joined[brace_idx:].strip()
+                try:
+                    parsed = json.loads(tail_json)
+                    if isinstance(parsed, dict):
+                        result_summary = parsed
+                except ValueError:
+                    pass
+
+        submissions_list: list[dict[str, Any]] = []
+        blocked_reasons: list[str] = []
+        hit_tracks: list[Any] = []
+        if isinstance(result_summary, dict):
+            if isinstance(result_summary.get("submissions"), list):
+                submissions_list = [s for s in result_summary["submissions"] if isinstance(s, dict)]
+            if isinstance(result_summary.get("hit_tracks"), list):
+                hit_tracks = result_summary["hit_tracks"]
+            for s in submissions_list:
+                if s.get("blocked_reason"):
+                    blocked_reasons.append(str(s["blocked_reason"]))
+
+        events: list[dict[str, Any]] = []
+
+        if total_nodes > 0:
+            map_ts = (task_rec.get("created_at") if task_rec else None) or first_ts or now
+            events.append(
+                {
+                    "id": "milestone-map",
+                    "kind": "mapping",
+                    "severity": "info",
+                    "ts": float(map_ts),
+                    "title": f"OH-TrustSLAM 静态测绘完成 · {total_nodes} 个入口",
+                    "subtitle": f"{', '.join(repos[:2]) or ws_info.ws_id} · 鉴权前高危入口 {pre_auth_nodes} 个",
+                    "detail": "",
+                }
+            )
+
+        for f in findings:
+            verdict = str(f.get("falsify_verdict") or "PENDING")
+            short_loc = f"{str(f.get('file_path') or '').replace(chr(92), '/').split('/')[-1]}:{f.get('trigger_line')}"
+            cwe = f.get("cwe_id") or "CWE-?"
+            conf = float(f.get("confidence") or 0.0)
+            if verdict == "SURVIVED":
+                events.append(
+                    {
+                        "id": f"fnd-{f['finding_id']}",
+                        "kind": "finding_survived",
+                        "severity": "ok",
+                        "ts": float(f.get("updated_at") or f.get("created_at") or now),
+                        "title": f"冷启动证伪通过 (SURVIVED) · {cwe} · {short_loc}",
+                        "subtitle": str(f.get("title") or "")[:120],
+                        "detail": (f"L2 Commit: {str(f['intro_commit'])[:12]} · " if f.get("intro_commit") else "")
+                        + f"置信度 {conf:.2f}"
+                        + (f" · {str(f.get('falsify_reason') or '')[:110]}" if f.get("falsify_reason") else ""),
+                        "finding_id": f["finding_id"],
+                        "node_id": f["node_id"],
+                    }
+                )
+            elif verdict == "KILLED_FP":
+                events.append(
+                    {
+                        "id": f"fnd-{f['finding_id']}",
+                        "kind": "finding_killed",
+                        "severity": "neutral",
+                        "ts": float(f.get("updated_at") or f.get("created_at") or now),
+                        "title": f"证伪拦截误报 (KILLED) · {cwe} · {short_loc}",
+                        "subtitle": str(f.get("title") or "")[:120],
+                        "detail": str(f.get("falsify_reason") or "")[:140],
+                        "finding_id": f["finding_id"],
+                        "node_id": f["node_id"],
+                    }
+                )
+            else:
+                events.append(
+                    {
+                        "id": f"fnd-{f['finding_id']}",
+                        "kind": "finding_candidate",
+                        "severity": "warn",
+                        "ts": float(f.get("updated_at") or f.get("created_at") or now),
+                        "title": f"发现疑似候选 ({verdict}) · {cwe} · {short_loc}",
+                        "subtitle": str(f.get("title") or "")[:120],
+                        "detail": f"置信度 {conf:.2f}",
+                        "finding_id": f["finding_id"],
+                        "node_id": f["node_id"],
+                    }
+                )
+
+        fin_ts = float((task_rec.get("finished_at") if task_rec else None) or last_ts or now)
+        for idx_s, sub in enumerate(submissions_list):
+            fid = sub.get("finding_id")
+            l1 = sub.get("l1") or ""
+            l3 = sub.get("l3") or ""
+            blocked = sub.get("blocked_reason")
+            if blocked:
+                events.append(
+                    {
+                        "id": f"sub-blk-{idx_s}",
+                        "kind": "submission",
+                        "severity": "warn",
+                        "ts": fin_ts + 0.1 + idx_s * 0.01,
+                        "title": f"平台提交风控拦截 · {l3 or 'Candidate'}",
+                        "subtitle": str(blocked),
+                        "detail": f"候选 L1: {l1}",
+                        "finding_id": fid,
+                    }
+                )
+            else:
+                is_dry = bool(result_summary and result_summary.get("dry_run"))
+                events.append(
+                    {
+                        "id": f"sub-ok-{idx_s}",
+                        "kind": "submission",
+                        "severity": "info" if is_dry else "ok",
+                        "ts": fin_ts + 0.1 + idx_s * 0.01,
+                        "title": f"{'预演校验候选 (Dry-Run)' if is_dry else '已执行平台提交'} · {l3 or 'Candidate'}",
+                        "subtitle": f"L1: {l1}" + (f" · L2: {str(sub.get('l2'))[:12]}" if sub.get("l2") else ""),
+                        "detail": f"onsite_score={sub.get('onsite_score')}" if sub.get("onsite_score") is not None else "",
+                        "finding_id": fid,
+                    }
+                )
+
+        for idx_e, ln in enumerate(clean_console_lines):
+            low = ln.lower()
+            if "[error]" in low or "traceback" in low or "submissionguarderror" in low or ln.startswith("error:"):
+                events.append(
+                    {
+                        "id": f"err-{idx_e}",
+                        "kind": "error",
+                        "severity": "error",
+                        "ts": fin_ts + 0.2,
+                        "title": "运行时异常 / 告警",
+                        "subtitle": ln[:180],
+                        "detail": "",
+                    }
+                )
+
+        events.extend(worker_events[:12])
+        events.sort(key=lambda e: float(e.get("ts") or 0.0), reverse=True)
+
+        stage_map_status = "done" if total_nodes > 0 else ("active" if is_running else "idle")
+        stage_audit_status = (
+            "active"
+            if (is_running and (any(w["active"] and "falsif" not in w["pattern"] for w in workers) or (total_nodes > 0 and covered_nodes < max(1, target_nodes or total_nodes))))
+            else ("done" if covered_nodes > 0 else "idle")
+        )
+        stage_falsify_status = (
+            "active"
+            if (is_running and any(w["active"] and "falsif" in w["pattern"] for w in workers))
+            else ("done" if (survived_cnt + killed_cnt) > 0 else ("active" if pending_cnt > 0 and is_running else "idle"))
+        )
+        stage_delivery_status = (
+            "warn"
+            if blocked_reasons
+            else ("done" if (hit_tracks or submissions_list or bisected_cnt > 0) else "idle")
+        )
+
+        return {
+            "ws_id": ws_info.ws_id,
+            "task_id": task_rec["task_id"] if task_rec else task_id,
+            "status": "running" if is_running else (task_rec["status"] if task_rec else "completed"),
+            "is_running": is_running,
+            "stages": {
+                "mapping": {
+                    "status": stage_map_status,
+                    "total_nodes": total_nodes,
+                    "pre_auth_nodes": pre_auth_nodes,
+                    "repos": repos,
+                },
+                "auditing": {
+                    "status": stage_audit_status,
+                    "covered_nodes": covered_nodes,
+                    "target_nodes": target_nodes or total_nodes,
+                    "total_calls": total_calls,
+                    "total_cost_usd": total_cost_usd,
+                    "wall_time_s": wall_time_s,
+                    "active_workers": sum(1 for w in workers if w["active"]),
+                },
+                "falsifying": {
+                    "status": stage_falsify_status,
+                    "survived": survived_cnt,
+                    "killed_fp": killed_cnt,
+                    "pending": pending_cnt,
+                },
+                "delivery": {
+                    "status": stage_delivery_status,
+                    "bisected": bisected_cnt,
+                    "submitted": len(submissions_list),
+                    "hit_tracks": len(hit_tracks),
+                    "blocked_reason": blocked_reasons[0] if blocked_reasons else None,
+                    "dry_run": bool(result_summary.get("dry_run")) if isinstance(result_summary, dict) and "dry_run" in result_summary else None,
+                },
+            },
+            "workers": workers,
+            "events": events[:80],
+            "raw_log_stats": {
+                "total_lines": len(raw_console_lines),
+                "noisy_httpx_filtered": noisy_count,
+                "clean_lines": clean_console_lines[-250:],
+            },
+        }
+
     @app.get("/api/tasks/{task_id}/stream")
     async def api_task_stream(task_id: str) -> StreamingResponse:
         lp = live_procs.get(task_id)
@@ -1424,7 +1828,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
     @app.post("/api/settings/test-model")
     async def api_test_model(req: ModelTestRequest) -> dict[str, Any]:
         cfg = _active_cfg()
-        tc = cfg.tier_config(req.tier)
+        tc = cfg.get_tier_config(req.tier)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_db = StateDB(Path(tmp) / "ping.db")
             router = VOIModelRouter(cfg, tmp_db)
@@ -1445,7 +1849,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "provider": tc.provider,
                     "model": tc.model,
                     "latency_ms": int((time.perf_counter() - t0) * 1000),
-                    "preview": res.content.strip()[:80],
+                    "preview": (res.text or "").strip()[:80],
                 }
             except Exception as exc:
                 return {
