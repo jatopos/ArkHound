@@ -46,6 +46,12 @@ from arkhound.harness.model_router import VOIModelRouter
 from arkhound.harness.patterns import build_falsifier_task
 from arkhound.harness.runner import WorkerRunner
 from arkhound.infra.git_archaeology.advisory_mirror import AdvisoryMirror
+from arkhound.web.main_session import (
+    build_coordinator_brief,
+    clear_session_messages,
+    read_session_messages,
+    run_main_session_turn,
+)
 from arkhound.web.ops_store import ConsoleOpsStore
 
 if TYPE_CHECKING:
@@ -100,6 +106,13 @@ class ModelTestRequest(BaseModel):
 class CookieUpdateRequest(BaseModel):
     token: str = Field(..., min_length=16, max_length=4096)
     cookie_name: str = Field(default="HarmonyCTF_Token", min_length=2, max_length=64)
+
+
+class MainSessionMessageRequest(BaseModel):
+    ws_id: str = Field(..., min_length=1, max_length=200)
+    task_id: str | None = None
+    message: str = Field(..., min_length=1, max_length=8000)
+    tier: int = Field(default=2, ge=1, le=3)
 
 
 class LiveTaskProcess:
@@ -547,6 +560,67 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 pass
             ops.log_activity(category="task", severity="warn", title=f"Stopped task {task_id}", ref_id=task_id)
         return {"task_id": task_id, "status": "stopped"}
+
+    @app.get("/api/tasks/main-session")
+    def api_get_main_session(
+        ws: str = Query(...),
+        task_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        ws_info = runtime.get_workspace(ws)
+        task_rec = ops.get_task(task_id) if task_id else None
+        if task_rec is None:
+            for ct in ops.list_tasks(limit=80):
+                if ct["ws_id"] == ws_info.ws_id:
+                    task_rec = ct
+                    break
+        cfg = _active_cfg()
+        brief = build_coordinator_brief(ws_info.db_path, ws_info.logs_dir, ws_id=ws_info.ws_id, task_rec=task_rec)
+        primary_repo = brief.get("primary_repo")
+        source_enabled = bool(primary_repo and cfg.resolve_repo_path(str(primary_repo)).is_dir())
+        return {
+            "ws_id": ws_info.ws_id,
+            "task_id": brief.get("task_id"),
+            "brief": brief,
+            "source_tools_enabled": source_enabled,
+            "messages": read_session_messages(ws_info.db_path),
+        }
+
+    @app.post("/api/tasks/main-session/message")
+    async def api_post_main_session_message(req: MainSessionMessageRequest) -> dict[str, Any]:
+        ws_info = runtime.get_workspace(req.ws_id)
+        task_rec = ops.get_task(req.task_id) if req.task_id else None
+        if task_rec is None:
+            for ct in ops.list_tasks(limit=80):
+                if ct["ws_id"] == ws_info.ws_id:
+                    task_rec = ct
+                    break
+        cfg = _active_cfg()
+        try:
+            res = await run_main_session_turn(
+                cfg,
+                db_path=ws_info.db_path,
+                logs_dir=ws_info.logs_dir,
+                ws_id=ws_info.ws_id,
+                task_rec=task_rec,
+                user_message=req.message,
+                tier=req.tier,
+            )
+            ops.log_activity(
+                category="session",
+                severity="info",
+                title=f"Main Session · {task_rec['title'] if task_rec else ws_info.ws_id}",
+                detail=f"{req.message.strip()[:80]} (${res['assistant_message'].get('cost_usd', 0):.4f})",
+                ref_id=ws_info.ws_id,
+            )
+            return res
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Main session turn failed: {exc}") from exc
+
+    @app.delete("/api/tasks/main-session")
+    def api_clear_main_session(ws: str = Query(...)) -> dict[str, Any]:
+        ws_info = runtime.get_workspace(ws)
+        clear_session_messages(ws_info.db_path)
+        return {"ws_id": ws_info.ws_id, "cleared": True}
 
     @app.get("/api/tasks/mission")
     def api_task_mission(

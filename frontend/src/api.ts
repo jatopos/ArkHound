@@ -12,6 +12,9 @@ import type {
   GraphData,
   HealthInfo,
   LiveContestOverview,
+  MainSessionData,
+  MainSessionMessage,
+  MainSessionBrief,
   ModelPingResult,
   NodeDetail,
   NodesResponse,
@@ -73,6 +76,22 @@ export const api = {
   tasks: () => fetchJson<{ tasks: CombatTask[] }>('/api/tasks'),
   taskMission: (ws: string, taskId?: string) =>
     fetchJson<TaskMissionData>('/api/tasks/mission', { ws, task_id: taskId }),
+  taskMainSession: (ws: string, taskId?: string) =>
+    fetchJson<MainSessionData>('/api/tasks/main-session', { ws, task_id: taskId }),
+  sendMainSessionMessage: (payload: { ws_id: string; task_id?: string; message: string; tier?: number }) =>
+    postJson<{
+      brief: MainSessionBrief;
+      user_message: MainSessionMessage;
+      assistant_message: MainSessionMessage;
+      source_tools_enabled: boolean;
+    }>('/api/tasks/main-session/message', payload),
+  clearMainSession: async (ws: string) => {
+    const url = new URL('/api/tasks/main-session', window.location.origin);
+    url.searchParams.set('ws', ws);
+    const resp = await fetch(url.toString(), { method: 'DELETE' });
+    if (!resp.ok) throw new Error(await resp.text());
+    return resp.json() as Promise<{ ws_id: string; cleared: boolean }>;
+  },
   createTask: (payload: Record<string, unknown>) => postJson<CombatTask>('/api/tasks', payload),
   stopTask: (taskId: string) => postJson<{ task_id: string; status: string }>(`/api/tasks/${encodeURIComponent(taskId)}/stop`),
 

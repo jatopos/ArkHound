@@ -5,6 +5,7 @@ import { useI18n } from '../i18n';
 import type { CombatTask, FindingItem, GraphData, OverviewData } from '../types';
 import { FindingsWorkbench } from './FindingsWorkbench';
 import { FrontierView } from './FrontierView';
+import { MainSessionPanel } from './MainSessionPanel';
 import { MissionMonitor } from './MissionMonitor';
 import { TopologyBoard } from './TopologyBoard';
 import { TraceReplay } from './TraceReplay';
@@ -21,7 +22,7 @@ interface Props {
 }
 
 type TaskFilter = 'ALL' | 'RUNNING' | 'CONSOLE' | 'ARCHIVE';
-type RoomTab = 'stream' | 'surface' | 'findings' | 'sessions';
+type RoomTab = 'main' | 'stream' | 'surface' | 'findings' | 'sessions';
 
 export function TasksView({
   tasks,
@@ -35,7 +36,7 @@ export function TasksView({
 }: Props) {
   const { t } = useI18n();
   const [filter, setFilter] = useState<TaskFilter>('ALL');
-  const [roomTab, setRoomTab] = useState<RoomTab>('stream');
+  const [roomTab, setRoomTab] = useState<RoomTab>('main');
   const [logs, setLogs] = useState<string[]>([]);
   const [roomOverview, setRoomOverview] = useState<OverviewData | null>(null);
   const [roomGraph, setRoomGraph] = useState<GraphData | null>(null);
@@ -44,7 +45,7 @@ export function TasksView({
 
   useEffect(() => {
     if (!selectedTask) return;
-    setRoomTab('stream');
+    setRoomTab('main');
     setLogs([]);
     setFocusedFindingId(null);
     setFocusedSessionId(null);
@@ -132,10 +133,11 @@ export function TasksView({
             )}
           </div>
 
-          {/* 4 Inner Room Tabs */}
+          {/* 5 Inner Room Tabs */}
           <div className="flex flex-wrap items-center gap-1 border-t border-[#ece8df] pt-3">
             {(
               [
+                ['main', t('roomTabMain')],
                 ['stream', t('roomTabStream')],
                 ['surface', t('roomTabSurface')],
                 ['findings', `${t('roomTabFindings')} (${selectedTask.metrics.findings})`],
@@ -158,7 +160,19 @@ export function TasksView({
         </div>
 
         {/* Inner Room Content */}
-        {roomTab === 'stream' ? (
+        {roomTab === 'main' ? (
+          <MainSessionPanel
+            ws={ws}
+            taskId={selectedTask.origin === 'console' ? selectedTask.task_id : undefined}
+            isRunning={isRunning}
+            onOpenFinding={(fid) => {
+              setFocusedFindingId(fid);
+              setRoomTab('findings');
+            }}
+            onOpenNode={(nid) => onSelectNode(ws, nid)}
+            onOpenMission={() => setRoomTab('stream')}
+          />
+        ) : roomTab === 'stream' ? (
           <MissionMonitor
             ws={ws}
             taskId={selectedTask.origin === 'console' ? selectedTask.task_id : undefined}

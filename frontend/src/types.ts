@@ -48,6 +48,76 @@ export interface TaskMetrics {
   trace_count: number;
 }
 
+export interface MainSessionToolTrace {
+  tool: string;
+  args: Record<string, unknown>;
+  preview: string;
+}
+
+export interface MainSessionMessage {
+  msg_id: string;
+  ts: number;
+  role: 'user' | 'assistant';
+  content: string;
+  tool_calls?: MainSessionToolTrace[];
+  finding_refs?: string[];
+  model?: string;
+  cost_usd?: number;
+  latency_ms?: number;
+  tokens?: { input: number; cached: number; output: number };
+}
+
+export interface MainSessionBrief {
+  ws_id: string;
+  task_id: string | null;
+  title: string;
+  status: string;
+  primary_repo: string | null;
+  repos: string[];
+  total_nodes: number;
+  covered_nodes: number;
+  pre_auth_nodes: number;
+  survived_count: number;
+  killed_count: number;
+  pending_count: number;
+  total_findings: number;
+  worker_count: number;
+  total_calls: number;
+  total_cost_usd: number;
+  top_findings: {
+    finding_id: string;
+    node_id: string;
+    repo: string;
+    file_path: string;
+    trigger_line: number;
+    title: string;
+    cwe_id: string | null;
+    intro_commit: string | null;
+    severity_est: string;
+    confidence: number;
+    falsify_verdict: string;
+    falsify_reason?: string;
+  }[];
+  top_unvisited: {
+    node_id: string;
+    repo: string;
+    file_path: string;
+    start_line: number;
+    end_line: number;
+    symbol: string;
+    priority_score: number;
+    pre_auth_reads: number;
+  }[];
+}
+
+export interface MainSessionData {
+  ws_id: string;
+  task_id: string | null;
+  brief: MainSessionBrief;
+  source_tools_enabled: boolean;
+  messages: MainSessionMessage[];
+}
+
 export interface TaskMissionWorker {
   session_id: string;
   pattern: string;
