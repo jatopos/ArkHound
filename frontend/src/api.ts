@@ -23,6 +23,7 @@ import type {
   PlatformStatus,
   RepoAsset,
   SettingsData,
+  SourceProfile,
   SubmissionsResponse,
   TaskMissionData,
   TraceDetail,
@@ -259,9 +260,14 @@ export const api = {
       ohos_source_exists: boolean;
       sepolicy_root?: string;
       sepolicy_exists: boolean;
+      release_tag?: string;
+      profiles?: SourceProfile[];
       repos: RepoAsset[];
     }>('/api/repos', { ws }),
-  updateSourceRoot: (payload: { ohos_source_root: string; sepolicy_root?: string }, ws?: string) =>
+  updateSourceRoot: (
+    payload: { ohos_source_root: string; sepolicy_root?: string; label?: string; release_tag?: string },
+    ws?: string
+  ) =>
     postJson<{
       ok: boolean;
       discovered_count: number;
@@ -269,8 +275,41 @@ export const api = {
       ohos_source_exists: boolean;
       sepolicy_root?: string;
       sepolicy_exists: boolean;
+      release_tag?: string;
+      profiles?: SourceProfile[];
       repos: RepoAsset[];
     }>('/api/repos/source-root', payload, ws ? { ws } : undefined),
+  deleteSourceProfile: async (profileId: string, ws?: string) => {
+    const url = new URL(`/api/repos/profiles/${encodeURIComponent(profileId)}`, window.location.origin);
+    if (ws) url.searchParams.set('ws', ws);
+    const resp = await fetch(url.toString(), { method: 'DELETE' });
+    if (!resp.ok) throw new Error(await resp.text());
+    return resp.json() as Promise<{
+      ohos_source_root: string;
+      sepolicy_exists: boolean;
+      profiles?: SourceProfile[];
+      repos: RepoAsset[];
+    }>;
+  },
+  manageRepo: (
+    payload: {
+      action: 'add' | 'remove';
+      name: string;
+      rel_path?: string;
+      archetype?: string;
+      subdir?: string;
+      baseline_ref?: string;
+    },
+    ws?: string
+  ) =>
+    postJson<{
+      ok: boolean;
+      message?: string;
+      ohos_source_root: string;
+      sepolicy_exists: boolean;
+      profiles?: SourceProfile[];
+      repos: RepoAsset[];
+    }>('/api/repos/manage', payload, ws ? { ws } : undefined),
 
   // Settings & Diagnostics
   getSettings: () => fetchJson<SettingsData>('/api/settings'),

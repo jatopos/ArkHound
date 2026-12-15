@@ -156,6 +156,17 @@ class ArchiveTaskRequest(BaseModel):
 class SourceRootConfigRequest(BaseModel):
     ohos_source_root: str = Field(..., min_length=1, max_length=1000)
     sepolicy_root: str | None = Field(default=None, max_length=1000)
+    label: str | None = Field(default=None, max_length=120)
+    release_tag: str | None = Field(default=None, max_length=120)
+
+
+class RepoManageRequest(BaseModel):
+    action: str = Field(default="add", pattern="^(add|remove)$")
+    name: str = Field(..., min_length=1, max_length=160)
+    rel_path: str | None = Field(default=None, max_length=500)
+    archetype: str = Field(default="SA_IPC", max_length=40)
+    subdir: str | None = Field(default=None, max_length=300)
+    baseline_ref: str | None = Field(default=None, max_length=120)
 
 
 class DiscoverModelsRequest(BaseModel):
@@ -2517,8 +2528,125 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
         return updated or rec
 
     # ------------------------------------------------------------------
-    # 4. Repository Assets Inventory
+    # 4. Repository Assets Inventory & Multi-Source Profile Switcher
     # ------------------------------------------------------------------
+    def _infer_repo_arch(name: str) -> str:
+        low = name.lower()
+        if "ets_runtime" in low or "ecmascript" in low or "arkcompiler" in low:
+            return "ENGINE_SUBDIR"
+        if "dsoftbus" in low or "netmanager" in low or "wifi" in low:
+            return "DSOFTBUS_NET"
+        if any(k in low for k in ("player", "image", "media", "audio", "camera", "video", "av_codec")):
+            return "MEDIA_PARSER"
+        return "SA_IPC"
+
+    def _profiles_file() -> Path:
+        base_dir = runtime.config_path.parent if runtime.config_path else runtime.runs_dir
+        return base_dir / "source_profiles.json"
+
+    def _load_source_profiles(cfg: Any) -> list[dict[str, Any]]:
+        pfile = _profiles_file()
+        saved: list[dict[str, Any]] = []
+        if pfile.is_file():
+            try:
+                raw = json.loads(pfile.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    saved = [x for x in raw if isinstance(x, dict) and x.get("ohos_source_root")]
+            except Exception:
+                saved = []
+
+        by_path: dict[str, dict[str, Any]] = {}
+        for item in saved:
+            norm = str(Path(str(item["ohos_source_root"])).expanduser())
+            by_path[norm] = {
+                "id": str(item.get("id") or f"prof-{abs(hash(norm)) % 100000:05d}"),
+                "label": str(item.get("label") or Path(norm).name or norm),
+                "ohos_source_root": norm,
+                "sepolicy_root": str(item.get("sepolicy_root") or ""),
+                "release_tag": str(item.get("release_tag") or ""),
+            }
+
+        # Ensure current active ohos_source_root is always present
+        cur_root = str(cfg.ohos_source_root)
+        if cur_root not in by_path:
+            by_path[cur_root] = {
+                "id": f"prof-{abs(hash(cur_root)) % 100000:05d}",
+                "label": cfg.ohos_source_root.name or cur_root,
+                "ohos_source_root": cur_root,
+                "sepolicy_root": str(cfg.sepolicy_root),
+                "release_tag": str(cfg.release_tag),
+            }
+
+        # Auto-discover sibling OpenHarmony baseline directories (e.g. v7.0-Release next to v6.0-Release)
+        parent = cfg.ohos_source_root.parent
+        if parent.is_dir():
+            try:
+                for sib in sorted(parent.iterdir(), key=lambda x: x.name.lower()):
+                    if not sib.is_dir() or sib.name.startswith("."):
+                        continue
+                    s_str = str(sib)
+                    if s_str in by_path:
+                        continue
+                    has_sub_repos = any(
+                        (c / ".git").exists()
+                        for c in list(sib.iterdir())[:20]
+                        if c.is_dir() and not c.name.startswith(".")
+                    )
+                    if has_sub_repos:
+                        sep = sib / "security_selinux_adapter"
+                        tag_guess = f"OpenHarmony-{sib.name}" if sib.name.startswith("v") else ""
+                        by_path[s_str] = {
+                            "id": f"prof-{abs(hash(s_str)) % 100000:05d}",
+                            "label": sib.name,
+                            "ohos_source_root": s_str,
+                            "sepolicy_root": str(sep) if sep.is_dir() else "",
+                            "release_tag": tag_guess,
+                        }
+            except Exception:
+                pass
+
+        out: list[dict[str, Any]] = []
+        for norm, p in by_path.items():
+            rp = Path(norm)
+            exists = rp.is_dir()
+            repo_cnt = 0
+            if exists:
+                try:
+                    repo_cnt = sum(
+                        1
+                        for c in rp.iterdir()
+                        if c.is_dir()
+                        and not c.name.startswith(".")
+                        and c.name != "security_selinux_adapter"
+                        and (c / ".git").exists()
+                    )
+                except Exception:
+                    repo_cnt = 0
+            out.append(
+                {
+                    **p,
+                    "exists": exists,
+                    "active": norm == cur_root,
+                    "repo_count": repo_cnt,
+                }
+            )
+        out.sort(key=lambda x: (0 if x["active"] else 1, x["label"].lower()))
+        return out
+
+    def _save_source_profiles(profiles: list[dict[str, Any]]) -> None:
+        pfile = _profiles_file()
+        clean = [
+            {
+                "id": p["id"],
+                "label": p["label"],
+                "ohos_source_root": p["ohos_source_root"],
+                "sepolicy_root": p.get("sepolicy_root", ""),
+                "release_tag": p.get("release_tag", ""),
+            }
+            for p in profiles
+        ]
+        pfile.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+
     @app.get("/api/repos")
     def api_repos(ws: str | None = Query(default=None)) -> dict[str, Any]:
         cfg = _active_cfg()
@@ -2548,6 +2676,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "subdir": r.subdir,
                     "archetype": r.archetype,
                     "baseline_ref": r.baseline_ref or cfg.release_tag,
+                    "registered": True,
                     "source_exists": exists,
                     "git_head": _git_short_head(p) if exists else None,
                     "nodes_total": int(cov.get("total", 0)),
@@ -2557,6 +2686,36 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "falsified": int(cov.get("falsified", 0)),
                 }
             )
+
+        # Include any unregistered directories on disk under ohos_source_root so users can toggle them in/out freely
+        skip_names = {".git", ".repo", "out", "prebuilts", "third_party", "test", "docs", "build", "security_selinux_adapter"}
+        if cfg.ohos_source_root.is_dir():
+            try:
+                for d in sorted(cfg.ohos_source_root.iterdir(), key=lambda x: x.name.lower()):
+                    if not d.is_dir() or d.name.startswith(".") or d.name in skip_names or d.name in seen:
+                        continue
+                    if (d / ".git").exists():
+                        seen.add(d.name)
+                        cov = cov_by_repo.get(d.name, {})
+                        items.append(
+                            {
+                                "name": d.name,
+                                "rel_path": d.name,
+                                "subdir": None,
+                                "archetype": _infer_repo_arch(d.name),
+                                "baseline_ref": cfg.release_tag,
+                                "registered": False,
+                                "source_exists": True,
+                                "git_head": _git_short_head(d),
+                                "nodes_total": int(cov.get("total", 0)),
+                                "nodes_covered": int(cov.get("covered", 0)),
+                                "pre_auth_nodes": int(cov.get("pre_auth_nodes", 0)),
+                                "survived": int(cov.get("confirmed", 0)),
+                                "falsified": int(cov.get("falsified", 0)),
+                            }
+                        )
+            except Exception:
+                pass
 
         # Include any repos present in active workspace DB even if not listed in config.yaml
         for rname, cov in cov_by_repo.items():
@@ -2570,6 +2729,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "subdir": None,
                     "archetype": "AUTO",
                     "baseline_ref": cfg.release_tag,
+                    "registered": False,
                     "source_exists": bool(p and p.exists()),
                     "git_head": _git_short_head(p) if p else None,
                     "nodes_total": int(cov.get("total", 0)),
@@ -2585,25 +2745,19 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             "ohos_source_exists": cfg.ohos_source_root.exists(),
             "sepolicy_root": str(cfg.sepolicy_root),
             "sepolicy_exists": cfg.sepolicy_root.exists(),
+            "release_tag": str(cfg.release_tag),
+            "profiles": _load_source_profiles(cfg),
             "repos": items,
         }
 
     @app.post("/api/repos/source-root")
     def api_update_source_root(req: SourceRootConfigRequest, ws: str | None = Query(default=None)) -> dict[str, Any]:
-        """Update ohos_source_root (and auto-detect sepolicy_root), auto-scan repositories, save config.yaml."""
+        """Switch or add an ohos_source_root profile, auto-scan repositories, save config.yaml."""
         root_path = Path(req.ohos_source_root.strip()).expanduser()
         if not root_path.exists() or not root_path.is_dir():
             raise HTTPException(status_code=400, detail=f"源码目录不存在或不是有效文件夹: {root_path}")
 
-        def _infer_arch(name: str) -> str:
-            low = name.lower()
-            if "ets_runtime" in low or "ecmascript" in low or "arkcompiler" in low:
-                return "ENGINE_SUBDIR"
-            if "dsoftbus" in low or "netmanager" in low or "wifi" in low:
-                return "DSOFTBUS_NET"
-            if any(k in low for k in ("player", "image", "media", "audio", "camera", "video", "av_codec")):
-                return "MEDIA_PARSER"
-            return "SA_IPC"
+        _infer_arch = _infer_repo_arch
 
         # Auto-detect sepolicy_root
         sepolicy_path: Path | None = None
@@ -2633,7 +2787,6 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
         )
 
         if looks_like_full_ohos:
-            # Standard OpenHarmony full tree (e.g., foundation/<subsys>/<repo>, base/<subsys>/<repo>, arkcompiler/<repo>)
             for sub in subsystem_roots:
                 sdir = root_path / sub
                 if not sdir.is_dir():
@@ -2656,7 +2809,6 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                             discovered.append({"name": rname, "rel_path": rel, "archetype": _infer_arch(rname)})
         else:
             for d in top_dirs:
-                # Treat any directory containing .git or C/C++/IDL files as a repository
                 has_git = (d / ".git").exists()
                 has_code = has_git or any(
                     True
@@ -2666,7 +2818,6 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 if has_code:
                     discovered.append({"name": d.name, "rel_path": d.name, "archetype": _infer_arch(d.name)})
 
-        # Persist to config.yaml while preserving existing per-repo metadata (baseline_ref, subdir, etc.)
         target_cfg = runtime.config_path
         if not target_cfg or target_cfg.name == "config.example.yaml":
             target_cfg = runtime.project_root / "config.yaml"
@@ -2685,11 +2836,20 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
         merged_repos: list[dict[str, Any]] = []
         for item in discovered:
             prev = prev_by_name.get(item["name"], {})
-            merged = {**prev, "name": item["name"], "rel_path": item["rel_path"], "archetype": prev.get("archetype") or item["archetype"]}
+            merged = {
+                **prev,
+                "name": item["name"],
+                "rel_path": item["rel_path"],
+                "archetype": prev.get("archetype") or item["archetype"],
+            }
             merged_repos.append(merged)
 
         existing["ohos_source_root"] = str(root_path)
         existing["sepolicy_root"] = str(sepolicy_path)
+        if req.release_tag and req.release_tag.strip():
+            existing["release_tag"] = req.release_tag.strip()
+        elif root_path.name.startswith("v") and "Release" in root_path.name:
+            existing["release_tag"] = f"OpenHarmony-{root_path.name}"
         if merged_repos:
             existing["repos"] = merged_repos
 
@@ -2699,15 +2859,97 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
         runtime.config_path = target_cfg
         runtime.cfg = runtime._try_load_config(target_cfg)
 
+        # Save / update this source root in persistent profiles list
+        profiles = _load_source_profiles(_active_cfg())
+        norm_root = str(root_path)
+        found_p = False
+        for p in profiles:
+            if p["ohos_source_root"] == norm_root:
+                if req.label and req.label.strip():
+                    p["label"] = req.label.strip()
+                p["sepolicy_root"] = str(sepolicy_path)
+                p["release_tag"] = str(existing.get("release_tag") or "")
+                found_p = True
+                break
+        if not found_p:
+            profiles.append(
+                {
+                    "id": f"prof-{abs(hash(norm_root)) % 100000:05d}",
+                    "label": (req.label or "").strip() or root_path.name or norm_root,
+                    "ohos_source_root": norm_root,
+                    "sepolicy_root": str(sepolicy_path),
+                    "release_tag": str(existing.get("release_tag") or ""),
+                }
+            )
+        _save_source_profiles(profiles)
+
         ops.log_activity(
             category="repos",
             severity="ok",
-            title=f"已更新代码仓根目录并解析 {len(merged_repos)} 个仓库",
+            title=f"已切换代码仓目录并解析 {len(merged_repos)} 个仓库",
             detail=str(root_path),
             ref_id="repos",
         )
         refreshed = api_repos(ws=ws)
         return {**refreshed, "ok": True, "discovered_count": len(merged_repos)}
+
+    @app.delete("/api/repos/profiles/{profile_id}")
+    def api_delete_source_profile(profile_id: str, ws: str | None = Query(default=None)) -> dict[str, Any]:
+        cfg = _active_cfg()
+        profiles = _load_source_profiles(cfg)
+        kept = [p for p in profiles if p["id"] != profile_id or p["active"]]
+        _save_source_profiles(kept)
+        return api_repos(ws=ws)
+
+    @app.post("/api/repos/manage")
+    def api_manage_repo(req: RepoManageRequest, ws: str | None = Query(default=None)) -> dict[str, Any]:
+        """Add or remove/disable a repository entry in config.yaml and reload immediately."""
+        target_cfg = runtime.config_path
+        if not target_cfg or target_cfg.name == "config.example.yaml":
+            target_cfg = runtime.project_root / "config.yaml"
+        existing: dict[str, Any] = {}
+        if target_cfg.is_file():
+            try:
+                existing = yaml.safe_load(target_cfg.read_text(encoding="utf-8")) or {}
+            except Exception:
+                existing = {}
+
+        repos_list = [dict(r) for r in (existing.get("repos") or []) if isinstance(r, dict) and r.get("name")]
+        name = req.name.strip()
+        if req.action == "remove":
+            repos_list = [r for r in repos_list if str(r.get("name")) != name]
+            msg = f"已从启用列表移除代码仓：{name}"
+        else:
+            rel_path = (req.rel_path or name).strip()
+            entry: dict[str, Any] = {
+                "name": name,
+                "rel_path": rel_path,
+                "archetype": req.archetype.strip() or _infer_repo_arch(name),
+            }
+            if req.subdir and req.subdir.strip():
+                entry["subdir"] = req.subdir.strip()
+            if req.baseline_ref and req.baseline_ref.strip():
+                entry["baseline_ref"] = req.baseline_ref.strip()
+            replaced = False
+            for idx, r in enumerate(repos_list):
+                if str(r.get("name")) == name:
+                    repos_list[idx] = {**r, **entry}
+                    replaced = True
+                    break
+            if not replaced:
+                repos_list.append(entry)
+            msg = f"已添加并启用代码仓：{name} ({rel_path})"
+
+        existing["repos"] = repos_list
+        tmp_cfg = target_cfg.with_suffix(".yaml.tmp")
+        tmp_cfg.write_text(yaml.safe_dump(existing, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        tmp_cfg.replace(target_cfg)
+        runtime.config_path = target_cfg
+        runtime.cfg = runtime._try_load_config(target_cfg)
+
+        ops.log_activity(category="repos", severity="info", title=msg, detail=str(existing.get("ohos_source_root") or ""), ref_id=name)
+        refreshed = api_repos(ws=ws)
+        return {**refreshed, "ok": True, "message": msg}
 
     # ------------------------------------------------------------------
     # 5. Actionable Findings Disposal (Advisory Check, Re-Falsify, PII ZIP)

@@ -501,12 +501,24 @@ export interface LiveContestOverview {
   error?: string;
 }
 
+export interface SourceProfile {
+  id: string;
+  label: string;
+  ohos_source_root: string;
+  sepolicy_root: string;
+  release_tag: string;
+  exists: boolean;
+  active: boolean;
+  repo_count: number;
+}
+
 export interface RepoAsset {
   name: string;
   rel_path: string;
   subdir: string | null;
   archetype: string;
   baseline_ref: string;
+  registered?: boolean;
   source_exists: boolean;
   git_head: string | null;
   nodes_total: number;
