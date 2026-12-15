@@ -30,6 +30,7 @@ interface Props {
   taskId?: string;
   isRunning: boolean;
   liveLogs: string[];
+  section?: 'all' | 'progress' | 'report';
   canContinue?: boolean;
   continuing?: boolean;
   onContinueExplore?: () => void;
@@ -91,6 +92,7 @@ export function MissionMonitor({
   taskId,
   isRunning,
   liveLogs,
+  section = 'all',
   canContinue,
   continuing,
   onContinueExplore,
@@ -195,11 +197,10 @@ export function MissionMonitor({
   const st = mission?.stages;
   const auditTarget = Math.max(1, st?.auditing.target_nodes || st?.mapping.total_nodes || 1);
   const auditPct = Math.min(100, Math.round(((st?.auditing.covered_nodes || 0) / auditTarget) * 100));
-  const workers = mission?.workers || [];
   const candidates = mission?.submittable_candidates || [];
   const submissions = mission?.submissions || [];
-  const activeWorkers = workers.filter((w) => w.active);
-  const displayWorkers = activeWorkers.length > 0 ? activeWorkers : workers.slice(0, 4);
+  const showProgress = section === 'all' || section === 'progress';
+  const showReport = section === 'all' || section === 'report';
 
   const handleCopy = (key: string, val: string) => {
     navigator.clipboard?.writeText(val).catch(() => {});
@@ -430,8 +431,8 @@ export function MissionMonitor({
 
   return (
     <div className="space-y-4">
-      {/* 1. Four-Stage Combat Pipeline Stepper */}
-      {st && (
+      {/* 1. Four-Stage Combat Pipeline Stepper (Progress Tab) */}
+      {showProgress && st && (
         <div className="studio-card grid grid-cols-1 divide-y divide-[#e2ddd3] sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0">
           {/* Stage 1: Mapping */}
           <div className="p-4">
@@ -542,8 +543,35 @@ export function MissionMonitor({
         </div>
       )}
 
-      {/* 2. Submittable Candidates List (all SURVIVED findings ranked for 1-click manual submission) */}
-      {candidates.length > 0 && (
+      {/* 2. Submittable Candidates List (Report Tab) */}
+      {showReport && candidates.length === 0 && (
+        <div className="studio-card p-8 text-center space-y-2">
+          <div className="text-sm font-semibold text-[#18181b]">
+            {isZh ? '暂无存活的可提交漏洞候选' : 'No SURVIVED submittable candidates yet'}
+          </div>
+          <div className="font-mono text-xs text-[#78716c]">
+            {isRunning
+              ? isZh
+                ? '任务正在运行，证伪通过（SURVIVED）的候选会实时汇总到这里。'
+                : 'Task is running; SURVIVED candidates will appear here automatically.'
+              : isZh
+              ? '当前尚未确认存活候选，可点击「继续探索 L1 (+10)」扩大挖掘范围。'
+              : 'No confirmed candidates yet. Click Continue Explore (+10 L1) to expand coverage.'}
+          </div>
+          {canContinue && onContinueExplore && (
+            <button
+              type="button"
+              disabled={Boolean(continuing)}
+              onClick={onContinueExplore}
+              className="mt-2 inline-flex items-center gap-1 rounded-md bg-[#1e40af] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-50"
+            >
+              {continuing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+              {isZh ? '继续探索 L1 (+10)' : 'Explore +10 L1'}
+            </button>
+          )}
+        </div>
+      )}
+      {showReport && candidates.length > 0 && (
         <div className="studio-card overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -1121,8 +1149,8 @@ export function MissionMonitor({
         </div>
       )}
 
-      {/* 3. Task Submission Ledger (shown whenever task has submission attempts/blocks/manual receipts) */}
-      {submissions.length > 0 && (
+      {/* 3. Task Submission Ledger (Report Tab — empty by default until real submissions occur) */}
+      {showReport && (
         <div className="studio-card overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#18181b]">
@@ -1130,70 +1158,27 @@ export function MissionMonitor({
               {isZh ? `平台提交记录 (${submissions.length})` : `Platform Submission Records (${submissions.length})`}
             </span>
             <span className="font-mono text-[10.5px] text-[#78716c]">
-              {isZh ? '含自动提交、人工提交与平台回执明细' : 'Auto, manual & platform receipts'}
+              {isZh ? '仅展示实际向平台提交后的真实回执' : 'Only real platform submissions appear here'}
             </span>
           </div>
-          <SubmissionRecordsList
-            records={submissions}
-            compact
-            onOpenFinding={onOpenFinding}
-          />
+          {submissions.length === 0 ? (
+            <div className="px-4 py-6 text-center font-mono text-xs text-[#8c857b]">
+              {isZh
+                ? '暂无平台提交记录 — 在上方点击「提交 L1 / L2 / L3」或开启自动提交后会自动记录于此'
+                : 'No platform submissions yet — records will appear here after submitting L1/L2/L3'}
+            </div>
+          ) : (
+            <SubmissionRecordsList
+              records={submissions}
+              compact
+              onOpenFinding={onOpenFinding}
+            />
+          )}
         </div>
       )}
 
-      {/* 4. Active / Recent Workers Cards */}
-      {displayWorkers.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between px-0.5">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#18181b]">
-              <Radio className={`h-3.5 w-3.5 ${activeWorkers.length > 0 ? 'text-[#157a54] animate-pulse' : 'text-[#78716c]'}`} />
-              {activeWorkers.length > 0
-                ? isZh
-                  ? `当前活跃 Worker (${activeWorkers.length})`
-                  : `Active Workers (${activeWorkers.length})`
-                : isZh
-                ? `最近执行的 Worker 会话 (${workers.length})`
-                : `Recent Worker Sessions (${workers.length})`}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-4">
-            {displayWorkers.map((w) => {
-              const pat = humanPattern(w.pattern, isZh);
-              return (
-                <button
-                  key={w.session_id}
-                  type="button"
-                  onClick={() => onOpenSession(w.session_id)}
-                  className={`studio-card group p-3 text-left transition hover:border-[#18181b] ${
-                    w.active ? 'border-l-2 border-l-[#157a54] bg-[#f8fcfa]' : ''
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${pat.cls}`}>
-                      {pat.label}
-                    </span>
-                    <span className="font-mono text-[10.5px] font-semibold text-[#9a5b13]">
-                      {fmtUsd(w.cost_usd)}
-                    </span>
-                  </div>
-                  <div className="mt-2 truncate font-mono text-xs font-bold text-[#18181b]" title={w.last_file || w.session_id}>
-                    {w.last_file || w.repo || w.session_id}
-                  </div>
-                  <div className="mt-1 flex items-center justify-between font-mono text-[10.5px] text-[#78716c]">
-                    <span>
-                      {w.turns} {isZh ? '轮' : 'turns'} · {w.tool_calls} {isZh ? '工具' : 'tools'}
-                    </span>
-                    {w.last_tool && <span className="truncate max-w-[100px] text-[#1e40af]">{w.last_tool}</span>}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* 3. Main Area: Structured Mission Timeline vs Raw Debug Log */}
+      {/* 4. Progress Area: Structured Mission Timeline vs Raw Debug Log (Progress Tab) */}
+      {showProgress && (
       <div className="studio-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
           {viewMode === 'timeline' ? (
@@ -1357,6 +1342,7 @@ export function MissionMonitor({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

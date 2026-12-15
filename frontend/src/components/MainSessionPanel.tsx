@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Brain,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -34,19 +36,36 @@ function fmtClock(tsSec: number | undefined): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+type LiveStep =
+  | { id: string; kind: 'thinking'; turn: number; text: string }
+  | { id: string; kind: 'thought'; turn: number; text: string }
+  | {
+      id: string;
+      kind: 'tool';
+      turn: number;
+      tool: string;
+      args: Record<string, unknown>;
+      done: boolean;
+      preview?: string;
+      durationMs?: number;
+    };
+
 function ToolTraceAccordion({
   tools,
+  thinkingSteps,
   costUsd,
   latencyMs,
   isZh,
 }: {
   tools: NonNullable<MainSessionMessage['tool_calls']>;
+  thinkingSteps?: MainSessionMessage['thinking_steps'];
   costUsd?: number;
   latencyMs?: number;
   isZh: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  if (!tools.length) return null;
+  const thoughtCount = thinkingSteps?.length || 0;
+  if (!tools.length && !thoughtCount) return null;
 
   return (
     <div className="mb-2.5 rounded-md border border-[#e6e2d8] bg-[#faf8f4]">
@@ -60,8 +79,8 @@ function ToolTraceAccordion({
           <Wrench className="h-3 w-3 text-[#1e40af]" />
           <span>
             {isZh
-              ? `已调用 ${tools.length} 次源码与账本工具`
-              : `Executed ${tools.length} grounded tool call(s)`}
+              ? `思考与执行过程（${tools.length} 次工具调用${thoughtCount ? ` · ${thoughtCount} 段推演` : ''}）`
+              : `Reasoning & Tools (${tools.length} tool call(s))`}
           </span>
         </span>
         <span className="text-[10.5px] text-[#8c857b]">
@@ -71,6 +90,15 @@ function ToolTraceAccordion({
       </button>
       {open && (
         <div className="divide-y divide-[#ece8df] border-t border-[#e6e2d8] px-3 py-1.5 font-mono text-[10.5px]">
+          {(thinkingSteps || []).map((st, idx) => (
+            <div key={`th-${idx}`} className="py-1.5 text-[#57534e]">
+              <div className="mb-0.5 inline-flex items-center gap-1 font-semibold text-[#9a5b13]">
+                <Brain className="h-3 w-3" />
+                {isZh ? `第 ${st.turn || idx + 1} 轮思考` : `Turn ${st.turn || idx + 1} Thought`}
+              </div>
+              <div className="whitespace-pre-wrap text-[10.5px] leading-relaxed">{st.text}</div>
+            </div>
+          ))}
           {tools.map((tc, i) => (
             <div key={i} className="py-1.5">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -108,6 +136,8 @@ export function MainSessionPanel({
   const [sourceEnabled, setSourceEnabled] = useState(false);
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
+  const [liveSteps, setLiveSteps] = useState<LiveStep[]>([]);
+  const [liveModel, setLiveModel] = useState<string>('');
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -148,7 +178,7 @@ export function MainSessionPanel({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, sending]);
+  }, [messages.length, sending, liveSteps.length]);
 
   const sendMessage = async (textOverride?: string) => {
     const text = (textOverride ?? draft).trim();
@@ -156,6 +186,8 @@ export function MainSessionPanel({
     setDraft('');
     setError(null);
     setSending(true);
+    setLiveSteps([]);
+    setLiveModel('');
 
     const optimisticUser: MainSessionMessage = {
       msg_id: `TMP-${Date.now()}`,
@@ -166,25 +198,135 @@ export function MainSessionPanel({
     setMessages((prev) => [...prev, optimisticUser]);
 
     try {
-      const res = await api.sendMainSessionMessage({
-        ws_id: ws,
-        task_id: taskId,
-        message: text,
-        tier: 2,
+      const resp = await fetch('/api/tasks/main-session/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ws_id: ws,
+          task_id: taskId,
+          message: text,
+          tier: 2,
+        }),
       });
-      setBrief(res.brief);
-      setSourceEnabled(res.source_tools_enabled);
-      setMessages((prev) => [
-        ...prev.filter((m) => m.msg_id !== optimisticUser.msg_id),
-        res.user_message,
-        res.assistant_message,
-      ]);
+      if (!resp.ok || !resp.body) {
+        throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let finished = false;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const frames = buf.split('\n\n');
+        buf = frames.pop() || '';
+        for (const frame of frames) {
+          const dataLine = frame
+            .split('\n')
+            .filter((l) => l.startsWith('data:'))
+            .map((l) => l.slice(5).trim())
+            .join('\n');
+          if (!dataLine) continue;
+          let ev: Record<string, unknown>;
+          try {
+            ev = JSON.parse(dataLine);
+          } catch {
+            continue;
+          }
+          const et = String(ev.type || '');
+          if (et === 'start') {
+            if (ev.model) setLiveModel(String(ev.model));
+            if (typeof ev.source_tools_enabled === 'boolean') setSourceEnabled(ev.source_tools_enabled);
+          } else if (et === 'thinking') {
+            setLiveSteps((prev) => [
+              ...prev,
+              {
+                id: `thk-${Date.now()}-${prev.length}`,
+                kind: 'thinking',
+                turn: Number(ev.turn || 1),
+                text: String(ev.text || ''),
+              },
+            ]);
+          } else if (et === 'thought') {
+            setLiveSteps((prev) => [
+              ...prev,
+              {
+                id: `tht-${Date.now()}-${prev.length}`,
+                kind: 'thought',
+                turn: Number(ev.turn || 1),
+                text: String(ev.text || ''),
+              },
+            ]);
+          } else if (et === 'tool_start') {
+            setLiveSteps((prev) => [
+              ...prev,
+              {
+                id: `tl-${Date.now()}-${prev.length}`,
+                kind: 'tool',
+                turn: Number(ev.turn || 1),
+                tool: String(ev.tool || ''),
+                args: (ev.args as Record<string, unknown>) || {},
+                done: false,
+              },
+            ]);
+          } else if (et === 'tool_result') {
+            setLiveSteps((prev) => {
+              const next = [...prev];
+              for (let i = next.length - 1; i >= 0; i--) {
+                const it = next[i];
+                if (it.kind === 'tool' && !it.done && it.tool === String(ev.tool || '')) {
+                  next[i] = {
+                    ...it,
+                    done: true,
+                    preview: String(ev.preview || ''),
+                    durationMs: Number(ev.duration_ms || 0),
+                  };
+                  return next;
+                }
+              }
+              return [
+                ...next,
+                {
+                  id: `tlr-${Date.now()}-${next.length}`,
+                  kind: 'tool',
+                  turn: Number(ev.turn || 1),
+                  tool: String(ev.tool || ''),
+                  args: (ev.args as Record<string, unknown>) || {},
+                  done: true,
+                  preview: String(ev.preview || ''),
+                  durationMs: Number(ev.duration_ms || 0),
+                },
+              ];
+            });
+          } else if (et === 'error') {
+            throw new Error(String(ev.error || 'Main session stream error'));
+          } else if (et === 'done') {
+            finished = true;
+            if (ev.brief) setBrief(ev.brief as MainSessionBrief);
+            if (typeof ev.source_tools_enabled === 'boolean') setSourceEnabled(ev.source_tools_enabled);
+            const uMsg = ev.user_message as MainSessionMessage;
+            const aMsg = ev.assistant_message as MainSessionMessage;
+            setMessages((prev) => [
+              ...prev.filter((m) => m.msg_id !== optimisticUser.msg_id),
+              uMsg,
+              aMsg,
+            ]);
+          }
+        }
+      }
+      if (!finished) {
+        await loadSession();
+      }
     } catch (err) {
       setError(String(err));
       setMessages((prev) => prev.filter((m) => m.msg_id !== optimisticUser.msg_id));
       setDraft(text);
     } finally {
       setSending(false);
+      setLiveSteps([]);
     }
   };
 
@@ -403,9 +545,10 @@ export function MainSessionPanel({
                   </span>
                 </div>
 
-                {!isUser && m.tool_calls && m.tool_calls.length > 0 && (
+                {!isUser && ((m.tool_calls && m.tool_calls.length > 0) || (m.thinking_steps && m.thinking_steps.length > 0)) && (
                   <ToolTraceAccordion
-                    tools={m.tool_calls}
+                    tools={m.tool_calls || []}
+                    thinkingSteps={m.thinking_steps}
                     costUsd={m.cost_usd}
                     latencyMs={m.latency_ms}
                     isZh={isZh}
@@ -436,13 +579,83 @@ export function MainSessionPanel({
 
         {sending && (
           <div className="flex justify-start">
-            <div className="inline-flex items-center gap-2 rounded-lg border border-[#e2ddd3] bg-white px-4 py-2.5 text-xs text-[#57534e]">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#b83b24]" />
-              <span>
-                {isZh
-                  ? '主控审计官正在检索任务账本与本地源码...'
-                  : 'Coordinator is inspecting task StateDB & local source...'}
-              </span>
+            <div className="w-full max-w-[88%] rounded-lg border border-[#dfd9cc] bg-white p-3.5 text-xs shadow-2xs space-y-2.5">
+              <div className="flex items-center justify-between gap-2 border-b border-[#ece8df] pb-2">
+                <span className="inline-flex items-center gap-2 font-semibold text-[#18181b]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#b83b24]" />
+                  {isZh ? '实时思考与执行过程' : 'Live Reasoning & Execution'}
+                  {liveModel && (
+                    <span className="rounded bg-[#f4f2ec] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#57534e]">
+                      {liveModel}
+                    </span>
+                  )}
+                </span>
+                <span className="font-mono text-[10px] text-[#8c857b]">
+                  {isZh ? `已记录 ${liveSteps.length} 步` : `${liveSteps.length} step(s)`}
+                </span>
+              </div>
+
+              {liveSteps.length === 0 ? (
+                <div className="font-mono text-[11px] text-[#78716c]">
+                  {isZh ? '正在建立上下文快照并唤醒主控审计官...' : 'Building context snapshot...'}
+                </div>
+              ) : (
+                <div className="space-y-1.5 font-mono text-[11px]">
+                  {liveSteps.map((st) => {
+                    if (st.kind === 'thinking') {
+                      return (
+                        <div key={st.id} className="flex items-center gap-2 text-[#78716c]">
+                          <Brain className="h-3.5 w-3.5 shrink-0 text-[#9a5b13]" />
+                          <span>{st.text}</span>
+                        </div>
+                      );
+                    }
+                    if (st.kind === 'thought') {
+                      return (
+                        <div
+                          key={st.id}
+                          className="rounded border border-[#ecd5a7] bg-[#fffcf5] px-2.5 py-1.5 text-[11px] text-[#57534e] whitespace-pre-wrap"
+                        >
+                          <div className="mb-0.5 text-[10px] font-bold text-[#9a5b13]">
+                            {isZh ? `第 ${st.turn} 轮推演` : `Turn ${st.turn} Reasoning`}
+                          </div>
+                          {st.text}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div
+                        key={st.id}
+                        className="rounded border border-[#e6e2d8] bg-[#faf8f4] px-2.5 py-1.5 space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5">
+                            {st.done ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[#157a54]" />
+                            ) : (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1e40af]" />
+                            )}
+                            <span className="rounded bg-[#eef2fb] px-1.5 py-0.5 font-semibold text-[#1e40af]">
+                              {st.tool}
+                            </span>
+                            <span className="max-w-[360px] truncate text-[#57534e]">
+                              {JSON.stringify(st.args)}
+                            </span>
+                          </span>
+                          {st.done && st.durationMs !== undefined && (
+                            <span className="text-[10px] text-[#8c857b]">{st.durationMs}ms</span>
+                          )}
+                        </div>
+                        {st.done && st.preview && (
+                          <pre className="max-h-20 overflow-auto whitespace-pre-wrap rounded bg-white p-1.5 text-[10px] text-[#44403c] border border-[#ece8df]">
+                            {st.preview}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}

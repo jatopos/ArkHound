@@ -17,6 +17,7 @@ import datetime as dt
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator
 from urllib.parse import urlparse
 
+import httpx
 import yaml
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
@@ -58,6 +60,7 @@ from arkhound.web.main_session import (
     clear_session_messages,
     read_session_messages,
     run_main_session_turn,
+    run_main_session_turn_stream,
 )
 from arkhound.web.ops_store import ConsoleOpsStore
 
@@ -144,6 +147,22 @@ class ContinueTaskRequest(BaseModel):
     max_nodes: int = Field(default=35, ge=5, le=150)
     reexplore_covered: bool = True
     live: bool | None = None
+
+
+class ArchiveTaskRequest(BaseModel):
+    archived: bool = True
+
+
+class SourceRootConfigRequest(BaseModel):
+    ohos_source_root: str = Field(..., min_length=1, max_length=1000)
+    sepolicy_root: str | None = Field(default=None, max_length=1000)
+
+
+class DiscoverModelsRequest(BaseModel):
+    provider: str = Field(default="anthropic")
+    base_url: str = Field(..., min_length=4, max_length=500)
+    api_key: str | None = Field(default=None, max_length=512)
+    api_key_env: str | None = Field(default=None, max_length=128)
 
 
 class LiveTaskProcess:
@@ -465,6 +484,7 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                     "ws_id": w.ws_id,
                     "config": {},
                     "status": "completed",
+                    "archived": True,
                     "exit_code": 0,
                     "created_at": w.db_path.stat().st_mtime,
                     "finished_at": w.db_path.stat().st_mtime,
@@ -591,6 +611,65 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 pass
             ops.log_activity(category="task", severity="warn", title=f"Stopped task {task_id}", ref_id=task_id)
         return {"task_id": task_id, "status": "stopped"}
+
+    @app.post("/api/tasks/{task_id}/archive")
+    def api_archive_task(task_id: str, req: ArchiveTaskRequest) -> dict[str, Any]:
+        """Archive or unarchive a console task."""
+        lp = live_procs.get(task_id)
+        if req.archived and lp and lp.process.returncode is None:
+            raise HTTPException(status_code=409, detail="无法归档正在运行中的任务，请先停止。")
+        rec = ops.set_task_archived(task_id, archived=req.archived)
+        if not rec:
+            raise HTTPException(status_code=404, detail=f"Task {task_id} not found.")
+        ops.log_activity(
+            category="task",
+            severity="info",
+            title=f"{'已归档任务' if req.archived else '已恢复任务'}: {rec['title']}",
+            detail=f"task_id={task_id}",
+            ref_id=task_id,
+        )
+        return {"ok": True, "task_id": task_id, "archived": bool(rec.get("archived"))}
+
+    @app.delete("/api/tasks/{task_id}")
+    def api_delete_task(task_id: str, delete_workspace: bool = Query(default=True)) -> dict[str, Any]:
+        """Delete a console task or archived workspace safely (must not be running)."""
+        lp = live_procs.get(task_id)
+        if lp and lp.process.returncode is None:
+            ops.update_task_status(task_id, status="stopped", finished_at=time.time())
+            try:
+                lp.process.terminate()
+            except ProcessLookupError:
+                pass
+        live_procs.pop(task_id, None)
+
+        ws_id: str | None = None
+        title = task_id
+        if task_id.startswith("ARCH-"):
+            ws_id = task_id[5:]
+        else:
+            rec = ops.get_task(task_id)
+            if not rec:
+                raise HTTPException(status_code=404, detail=f"Task {task_id} not found.")
+            ws_id = str(rec["ws_id"])
+            title = str(rec.get("title") or task_id)
+            ops.delete_task(task_id)
+
+        removed_ws = False
+        if delete_workspace and ws_id:
+            runs_root = runtime.runs_dir.resolve()
+            cand_dir = (runs_root / ws_id).resolve()
+            if cand_dir != runs_root and cand_dir.is_relative_to(runs_root) and cand_dir.is_dir():
+                shutil.rmtree(cand_dir, ignore_errors=True)
+                removed_ws = not cand_dir.exists()
+
+        ops.log_activity(
+            category="task",
+            severity="warn",
+            title=f"已删除任务: {title}",
+            detail=f"ws={ws_id or ''} · workspace_removed={removed_ws}",
+            ref_id=task_id,
+        )
+        return {"ok": True, "task_id": task_id, "ws_id": ws_id, "removed_workspace": removed_ws}
 
     @app.post("/api/tasks/{task_id}/continue")
     async def api_continue_task(task_id: str, req: ContinueTaskRequest) -> dict[str, Any]:
@@ -843,6 +922,9 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             cid = blk.get("challenge_id")
             repo_nm = blk.get("repo") or (task_rec.get("repo") if task_rec else "")
             blk_dry = bool(blk.get("dry_run"))
+            # Only record real platform submissions; leave ledger empty until actual submissions occur
+            if blk_dry:
+                continue
             for s_idx, sub in enumerate(blk.get("submissions") or []):
                 if not isinstance(sub, dict):
                     continue
@@ -1283,6 +1365,40 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             return res
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Main session turn failed: {exc}") from exc
+
+    @app.post("/api/tasks/main-session/stream")
+    async def api_stream_main_session_message(req: MainSessionMessageRequest) -> StreamingResponse:
+        ws_info = runtime.get_workspace(req.ws_id)
+        task_rec = ops.get_task(req.task_id) if req.task_id else None
+        if task_rec is None:
+            for ct in ops.list_tasks(limit=80):
+                if ct["ws_id"] == ws_info.ws_id:
+                    task_rec = ct
+                    break
+        cfg = _active_cfg()
+
+        async def _sse() -> AsyncIterator[str]:
+            async for ev in run_main_session_turn_stream(
+                cfg,
+                db_path=ws_info.db_path,
+                logs_dir=ws_info.logs_dir,
+                ws_id=ws_info.ws_id,
+                task_rec=task_rec,
+                user_message=req.message,
+                tier=req.tier,
+            ):
+                if ev.get("type") == "done":
+                    amsg = ev.get("assistant_message") or {}
+                    ops.log_activity(
+                        category="session",
+                        severity="info",
+                        title=f"主会话 · {task_rec['title'] if task_rec else ws_info.ws_id}",
+                        detail=f"{req.message.strip()[:80]} (${float(amsg.get('cost_usd') or 0):.4f})",
+                        ref_id=ws_info.ws_id,
+                    )
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(_sse(), media_type="text/event-stream")
 
     @app.delete("/api/tasks/main-session")
     def api_clear_main_session(ws: str = Query(...)) -> dict[str, Any]:
@@ -2467,9 +2583,131 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
         return {
             "ohos_source_root": str(cfg.ohos_source_root),
             "ohos_source_exists": cfg.ohos_source_root.exists(),
+            "sepolicy_root": str(cfg.sepolicy_root),
             "sepolicy_exists": cfg.sepolicy_root.exists(),
             "repos": items,
         }
+
+    @app.post("/api/repos/source-root")
+    def api_update_source_root(req: SourceRootConfigRequest, ws: str | None = Query(default=None)) -> dict[str, Any]:
+        """Update ohos_source_root (and auto-detect sepolicy_root), auto-scan repositories, save config.yaml."""
+        root_path = Path(req.ohos_source_root.strip()).expanduser()
+        if not root_path.exists() or not root_path.is_dir():
+            raise HTTPException(status_code=400, detail=f"源码目录不存在或不是有效文件夹: {root_path}")
+
+        def _infer_arch(name: str) -> str:
+            low = name.lower()
+            if "ets_runtime" in low or "ecmascript" in low or "arkcompiler" in low:
+                return "ENGINE_SUBDIR"
+            if "dsoftbus" in low or "netmanager" in low or "wifi" in low:
+                return "DSOFTBUS_NET"
+            if any(k in low for k in ("player", "image", "media", "audio", "camera", "video", "av_codec")):
+                return "MEDIA_PARSER"
+            return "SA_IPC"
+
+        # Auto-detect sepolicy_root
+        sepolicy_path: Path | None = None
+        if req.sepolicy_root and req.sepolicy_root.strip():
+            sepolicy_path = Path(req.sepolicy_root.strip()).expanduser()
+        else:
+            for cand in (
+                root_path / "security_selinux_adapter",
+                root_path / "base" / "security" / "selinux_adapter",
+            ):
+                if cand.is_dir():
+                    sepolicy_path = cand
+                    break
+            if sepolicy_path is None:
+                sepolicy_path = root_path / "security_selinux_adapter"
+
+        # Scan top-level git repos or code directories; fallback to OpenHarmony subsystem layout
+        discovered: list[dict[str, Any]] = []
+        skip_names = {".git", ".repo", "out", "prebuilts", "third_party", "test", "docs", "build", "security_selinux_adapter"}
+        top_dirs = sorted(
+            [p for p in root_path.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name not in skip_names],
+            key=lambda p: p.name.lower(),
+        )
+        subsystem_roots = {"foundation", "base", "arkcompiler", "drivers", "domains", "developtools"}
+        looks_like_full_ohos = any((root_path / s).is_dir() for s in ("foundation", "base")) and not any(
+            (p / ".git").exists() for p in top_dirs[:10]
+        )
+
+        if looks_like_full_ohos:
+            # Standard OpenHarmony full tree (e.g., foundation/<subsys>/<repo>, base/<subsys>/<repo>, arkcompiler/<repo>)
+            for sub in subsystem_roots:
+                sdir = root_path / sub
+                if not sdir.is_dir():
+                    continue
+                if sub in ("arkcompiler", "drivers"):
+                    for child in sorted(sdir.iterdir(), key=lambda p: p.name.lower()):
+                        if child.is_dir() and not child.name.startswith("."):
+                            rel = child.relative_to(root_path).as_posix()
+                            rname = f"{sub}_{child.name}"
+                            discovered.append({"name": rname, "rel_path": rel, "archetype": _infer_arch(rname)})
+                else:
+                    for group in sorted(sdir.iterdir(), key=lambda p: p.name.lower()):
+                        if not group.is_dir() or group.name.startswith("."):
+                            continue
+                        for child in sorted(group.iterdir(), key=lambda p: p.name.lower()):
+                            if not child.is_dir() or child.name.startswith(".") or child.name == "selinux_adapter":
+                                continue
+                            rel = child.relative_to(root_path).as_posix()
+                            rname = f"{group.name}_{child.name}"
+                            discovered.append({"name": rname, "rel_path": rel, "archetype": _infer_arch(rname)})
+        else:
+            for d in top_dirs:
+                # Treat any directory containing .git or C/C++/IDL files as a repository
+                has_git = (d / ".git").exists()
+                has_code = has_git or any(
+                    True
+                    for f in d.rglob("*")
+                    if f.is_file() and f.suffix.lower() in {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".idl", ".gn"}
+                )
+                if has_code:
+                    discovered.append({"name": d.name, "rel_path": d.name, "archetype": _infer_arch(d.name)})
+
+        # Persist to config.yaml while preserving existing per-repo metadata (baseline_ref, subdir, etc.)
+        target_cfg = runtime.config_path
+        if not target_cfg or target_cfg.name == "config.example.yaml":
+            target_cfg = runtime.project_root / "config.yaml"
+        existing: dict[str, Any] = {}
+        if target_cfg.is_file():
+            try:
+                existing = yaml.safe_load(target_cfg.read_text(encoding="utf-8")) or {}
+            except Exception:
+                existing = {}
+
+        prev_by_name = {
+            str(r.get("name")): dict(r)
+            for r in (existing.get("repos") or [])
+            if isinstance(r, dict) and r.get("name")
+        }
+        merged_repos: list[dict[str, Any]] = []
+        for item in discovered:
+            prev = prev_by_name.get(item["name"], {})
+            merged = {**prev, "name": item["name"], "rel_path": item["rel_path"], "archetype": prev.get("archetype") or item["archetype"]}
+            merged_repos.append(merged)
+
+        existing["ohos_source_root"] = str(root_path)
+        existing["sepolicy_root"] = str(sepolicy_path)
+        if merged_repos:
+            existing["repos"] = merged_repos
+
+        tmp_cfg = target_cfg.with_suffix(".yaml.tmp")
+        tmp_cfg.write_text(yaml.safe_dump(existing, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        tmp_cfg.replace(target_cfg)
+        runtime.config_path = target_cfg
+        runtime.cfg = runtime._try_load_config(target_cfg)
+
+        ops.log_activity(
+            category="repos",
+            severity="ok",
+            title=f"已更新代码仓根目录并解析 {len(merged_repos)} 个仓库",
+            detail=str(root_path),
+            ref_id="repos",
+        )
+        refreshed = api_repos(ws=ws)
+        return {**refreshed, "ok": True, "discovered_count": len(merged_repos)}
 
     # ------------------------------------------------------------------
     # 5. Actionable Findings Disposal (Advisory Check, Re-Falsify, PII ZIP)
@@ -2631,6 +2869,83 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
     # ------------------------------------------------------------------
     # 6. Settings Diagnostics (Live Model Ping & Cookie Injection)
     # ------------------------------------------------------------------
+    @app.post("/api/settings/discover-models")
+    async def api_discover_models(req: DiscoverModelsRequest) -> dict[str, Any]:
+        """Auto-fetch available model IDs from provider's /models endpoint using Base URL + API Key."""
+        base = req.base_url.strip().rstrip("/")
+        api_key = (req.api_key or "").strip()
+        if not api_key and req.api_key_env:
+            api_key = os.environ.get(req.api_key_env.strip(), "").strip()
+        if not api_key:
+            # Fall back to configured tier2 key if available
+            try:
+                cfg = _active_cfg()
+                for env_nm in cfg.get_tier_config(2).api_key_envs:
+                    val = os.environ.get(env_nm, "").strip()
+                    if val:
+                        api_key = val
+                        break
+            except Exception:
+                pass
+        if not api_key:
+            return {"ok": False, "models": [], "error": "请先输入 API Key 或配置对应环境变量后再自动加载模型"}
+
+        prov = req.provider.strip().lower()
+        urls: list[str] = []
+        if prov == "gemini":
+            urls.append(f"{base}/v1beta/models?key={api_key}")
+            urls.append(f"{base}/models?key={api_key}")
+        else:
+            if base.endswith("/v1"):
+                urls.append(f"{base}/models")
+            else:
+                urls.append(f"{base}/v1/models")
+                urls.append(f"{base}/models")
+
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if prov == "anthropic":
+            headers["x-api-key"] = api_key
+            headers["Authorization"] = f"Bearer {api_key}"
+            headers["anthropic-version"] = "2023-06-01"
+        elif prov != "gemini":
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        last_err = ""
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for url in urls:
+                try:
+                    resp = await client.get(url, headers=headers)
+                    if resp.status_code != 200:
+                        last_err = f"HTTP {resp.status_code}: {resp.text[:160]}"
+                        continue
+                    data = resp.json()
+                    raw_list = (
+                        data.get("data")
+                        if isinstance(data, dict) and isinstance(data.get("data"), list)
+                        else data.get("models")
+                        if isinstance(data, dict) and isinstance(data.get("models"), list)
+                        else data
+                        if isinstance(data, list)
+                        else []
+                    )
+                    models: list[str] = []
+                    for item in raw_list:
+                        mid = ""
+                        if isinstance(item, str):
+                            mid = item
+                        elif isinstance(item, dict):
+                            mid = str(item.get("id") or item.get("name") or "").strip()
+                        if mid.startswith("models/"):
+                            mid = mid[7:]
+                        if mid and mid not in models:
+                            models.append(mid)
+                    if models:
+                        return {"ok": True, "models": models, "endpoint": url}
+                    last_err = "接口返回成功，但模型列表为空"
+                except Exception as exc:  # noqa: BLE001
+                    last_err = str(exc)
+        return {"ok": False, "models": [], "error": last_err or "自动拉取模型列表失败，可点击「+ 添加模型」手动录入"}
+
     @app.post("/api/settings/test-model")
     async def api_test_model(req: ModelTestRequest) -> dict[str, Any]:
         cfg = _active_cfg()

@@ -135,6 +135,18 @@ export const api = {
   },
   createTask: (payload: Record<string, unknown>) => postJson<CombatTask>('/api/tasks', payload),
   stopTask: (taskId: string) => postJson<{ task_id: string; status: string }>(`/api/tasks/${encodeURIComponent(taskId)}/stop`),
+  archiveTask: (taskId: string, archived = true) =>
+    postJson<{ ok: boolean; task_id: string; archived: boolean }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/archive`,
+      { archived }
+    ),
+  deleteTask: async (taskId: string, deleteWorkspace = true) => {
+    const url = new URL(`/api/tasks/${encodeURIComponent(taskId)}`, window.location.origin);
+    url.searchParams.set('delete_workspace', String(deleteWorkspace));
+    const resp = await fetch(url.toString(), { method: 'DELETE' });
+    if (!resp.ok) throw new Error(await resp.text());
+    return resp.json() as Promise<{ ok: boolean; task_id: string; ws_id?: string; removed_workspace: boolean }>;
+  },
   continueTask: (
     taskId: string,
     payload: {
@@ -245,9 +257,20 @@ export const api = {
     fetchJson<{
       ohos_source_root: string;
       ohos_source_exists: boolean;
+      sepolicy_root?: string;
       sepolicy_exists: boolean;
       repos: RepoAsset[];
     }>('/api/repos', { ws }),
+  updateSourceRoot: (payload: { ohos_source_root: string; sepolicy_root?: string }, ws?: string) =>
+    postJson<{
+      ok: boolean;
+      discovered_count: number;
+      ohos_source_root: string;
+      ohos_source_exists: boolean;
+      sepolicy_root?: string;
+      sepolicy_exists: boolean;
+      repos: RepoAsset[];
+    }>('/api/repos/source-root', payload, ws ? { ws } : undefined),
 
   // Settings & Diagnostics
   getSettings: () => fetchJson<SettingsData>('/api/settings'),
@@ -262,6 +285,16 @@ export const api = {
   },
   platformStatus: () => fetchJson<PlatformStatus>('/api/platform/status'),
   testModel: (tier: number) => postJson<ModelPingResult>('/api/settings/test-model', { tier }),
+  discoverModels: (payload: {
+    provider: string;
+    base_url: string;
+    api_key?: string;
+    api_key_env?: string;
+  }) =>
+    postJson<{ ok: boolean; models: string[]; endpoint?: string; error?: string }>(
+      '/api/settings/discover-models',
+      payload
+    ),
   updateCookie: (token: string, cookieName = 'HarmonyCTF_Token') =>
     postJson<{ saved: boolean; host: string; cookie_jar_exists: boolean }>('/api/settings/cookie', {
       token,

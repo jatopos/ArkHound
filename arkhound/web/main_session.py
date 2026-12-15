@@ -18,7 +18,7 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 from arkhound.config import AppConfig
 from arkhound.controller.state_db import StateDB
@@ -494,6 +494,202 @@ async def run_main_session_turn(
 
     updated_brief = build_coordinator_brief(db_path, logs_dir, ws_id=ws_id, task_rec=task_rec)
     return {
+        "brief": updated_brief,
+        "user_message": user_rec,
+        "assistant_message": assistant_rec,
+        "source_tools_enabled": repo_root is not None,
+    }
+
+
+async def run_main_session_turn_stream(
+    cfg: AppConfig,
+    *,
+    db_path: Path,
+    logs_dir: Path | None,
+    ws_id: str,
+    task_rec: dict[str, Any] | None,
+    user_message: str,
+    tier: int = 2,
+) -> AsyncIterator[dict[str, Any]]:
+    """Stream real-time thinking, tool execution, and final answer events for one Coordinator turn."""
+    log_path = _session_log_path(db_path)
+    brief = build_coordinator_brief(db_path, logs_dir, ws_id=ws_id, task_rec=task_rec)
+
+    prior_msgs = read_session_messages(db_path)
+    user_rec = {
+        "msg_id": f"MSG-{uuid.uuid4().hex[:8]}",
+        "ts": time.time(),
+        "role": "user",
+        "content": user_message.strip(),
+    }
+    _append_message(log_path, user_rec)
+
+    primary_repo = brief.get("primary_repo")
+    repo_root: Path | None = None
+    if primary_repo:
+        cand = cfg.resolve_repo_path(str(primary_repo))
+        if cand.is_dir():
+            repo_root = cand
+    repo_tools = RepoReadOnlyTools(repo_root) if repo_root is not None else None
+
+    active_tool_schemas: list[dict[str, Any]] = list(TASK_DB_TOOL_SCHEMAS)
+    if repo_tools is not None:
+        active_tool_schemas.extend(
+            s for s in OPENAI_TOOL_SCHEMAS if s.get("function", {}).get("name") != "prune_context"
+        )
+
+    llm_messages: list[dict[str, Any]] = []
+    for m in prior_msgs[-10:]:
+        role = m.get("role")
+        content = str(m.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            llm_messages.append({"role": role, "content": content[:6000]})
+    llm_messages.append({"role": "user", "content": user_rec["content"]})
+
+    cached_prefix = _build_context_snapshot(brief)
+    state_db = StateDB(db_path)
+    router = VOIModelRouter(cfg, state_db)
+    t0 = time.perf_counter()
+    tool_trace: list[dict[str, Any]] = []
+    thinking_steps: list[dict[str, Any]] = []
+    total_cost = 0.0
+    total_in = 0
+    total_cached = 0
+    total_out = 0
+    tier_cfg = cfg.get_tier_config(tier)
+    model_name = tier_cfg.model
+    final_text = ""
+
+    yield {
+        "type": "start",
+        "user_message": user_rec,
+        "model": model_name,
+        "source_tools_enabled": repo_root is not None,
+    }
+
+    async def _run_one_tool(t_name: str, t_args: dict[str, Any]) -> str:
+        if t_name in {"list_task_findings", "inspect_finding", "query_surface_nodes"}:
+            return await asyncio.to_thread(_dispatch_db_tool, db_path, t_name, t_args)
+        if repo_tools is not None:
+            return await asyncio.to_thread(repo_tools.dispatch, t_name, t_args)
+        return f"Source repository '{primary_repo}' is not mounted locally; cannot run {t_name}."
+
+    try:
+        max_turns = 6
+        for turn in range(1, max_turns + 1):
+            is_last = turn == max_turns
+            yield {
+                "type": "thinking",
+                "turn": turn,
+                "model": model_name,
+                "text": f"第 {turn} 轮思考与规划中（{model_name}）...",
+            }
+            kwargs: dict[str, Any] = {
+                "tier": tier,
+                "system_prompt": COMMANDER_SYSTEM_PROMPT,
+                "cached_prefix": cached_prefix,
+                "messages": llm_messages,
+                "worker_session": f"main-{ws_id}",
+                "pattern": "main_session",
+                "repo": str(primary_repo or ws_id),
+                "tools": None if (is_last and tier_cfg.provider != "anthropic") else active_tool_schemas,
+            }
+            if is_last and tier_cfg.provider == "anthropic" and tool_trace:
+                kwargs["tool_choice"] = "none"
+
+            resp = await router.complete(**kwargs)
+            model_name = resp.model_name
+            total_cost += resp.cost_usd
+            total_in += resp.input_tokens
+            total_cached += resp.cached_tokens
+            total_out += resp.output_tokens
+            final_text = resp.text or ""
+
+            if not is_last and resp.tool_calls:
+                batch = resp.tool_calls[:6]
+                if final_text.strip():
+                    thought_ev = {
+                        "type": "thought",
+                        "turn": turn,
+                        "text": final_text.strip()[:800],
+                        "cost_usd": round(resp.cost_usd, 5),
+                    }
+                    thinking_steps.append(thought_ev)
+                    yield thought_ev
+                llm_messages.append(
+                    {
+                        "role": "assistant",
+                        "content": final_text,
+                        "tool_calls": [tc["raw"] for tc in batch],
+                    }
+                )
+                for tc in batch:
+                    yield {"type": "tool_start", "turn": turn, "tool": tc["name"], "args": tc["args"]}
+                    t_tool0 = time.perf_counter()
+                    out_str = await _run_one_tool(tc["name"], tc["args"])
+                    dur_ms = int((time.perf_counter() - t_tool0) * 1000)
+                    tr_item = {
+                        "tool": tc["name"],
+                        "args": tc["args"],
+                        "preview": out_str[:280],
+                        "duration_ms": dur_ms,
+                    }
+                    tool_trace.append(tr_item)
+                    yield {"type": "tool_result", "turn": turn, **tr_item}
+                    llm_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "name": tc["name"],
+                            "content": out_str[:10000],
+                        }
+                    )
+                continue
+
+            if not is_last:
+                parsed_calls = extract_tool_calls(final_text)
+                if parsed_calls:
+                    llm_messages.append({"role": "assistant", "content": final_text})
+                    obs_chunks = []
+                    for t_name, t_args in parsed_calls[:6]:
+                        yield {"type": "tool_start", "turn": turn, "tool": t_name, "args": t_args}
+                        t_tool0 = time.perf_counter()
+                        out_str = await _run_one_tool(t_name, t_args)
+                        dur_ms = int((time.perf_counter() - t_tool0) * 1000)
+                        tr_item = {"tool": t_name, "args": t_args, "preview": out_str[:280], "duration_ms": dur_ms}
+                        tool_trace.append(tr_item)
+                        yield {"type": "tool_result", "turn": turn, **tr_item}
+                        obs_chunks.append(f"[TOOL_RESULT {t_name}]\n{out_str[:8000]}")
+                    llm_messages.append({"role": "user", "content": "\n\n".join(obs_chunks)})
+                    continue
+
+            break
+    except Exception as exc:  # noqa: BLE001
+        yield {"type": "error", "error": str(exc)}
+        return
+    finally:
+        await router.aclose()
+        state_db.close()
+
+    finding_refs = list(dict.fromkeys(FINDING_ID_RE.findall(final_text)))
+    assistant_rec = {
+        "msg_id": f"MSG-{uuid.uuid4().hex[:8]}",
+        "ts": time.time(),
+        "role": "assistant",
+        "content": final_text.strip() or "(Empty response)",
+        "tool_calls": tool_trace,
+        "thinking_steps": thinking_steps,
+        "finding_refs": finding_refs,
+        "model": model_name,
+        "cost_usd": round(total_cost, 5),
+        "latency_ms": int((time.perf_counter() - t0) * 1000),
+        "tokens": {"input": total_in, "cached": total_cached, "output": total_out},
+    }
+    _append_message(log_path, assistant_rec)
+
+    updated_brief = build_coordinator_brief(db_path, logs_dir, ws_id=ws_id, task_rec=task_rec)
+    yield {
+        "type": "done",
         "brief": updated_brief,
         "user_message": user_rec,
         "assistant_message": assistant_rec,

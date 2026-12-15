@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, Loader2, Play, Plus, Square } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, Loader2, Play, Plus, Square, Trash2 } from 'lucide-react';
 import { api, fmtAgo, fmtUsd } from '../api';
 import { useI18n } from '../i18n';
 import type { CombatTask, FindingItem, GraphData, OverviewData } from '../types';
@@ -22,7 +22,7 @@ interface Props {
 }
 
 type TaskFilter = 'ALL' | 'RUNNING' | 'CONSOLE' | 'ARCHIVE';
-type RoomTab = 'main' | 'stream' | 'surface' | 'findings' | 'sessions';
+type RoomTab = 'main' | 'progress' | 'report' | 'surface' | 'findings' | 'sessions';
 
 export function TasksView({
   tasks,
@@ -46,6 +46,7 @@ export function TasksView({
   const [continuing, setContinuing] = useState(false);
   const [continueErr, setContinueErr] = useState<string | null>(null);
   const [streamNonce, setStreamNonce] = useState(0);
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedTask) return;
@@ -97,12 +98,45 @@ export function TasksView({
         reexplore_covered: true,
       });
       setStreamNonce((n) => n + 1);
-      setRoomTab('stream');
+      setRoomTab('progress');
       onRefresh();
     } catch (err) {
       setContinueErr(String(err));
     } finally {
       setContinuing(false);
+    }
+  };
+
+  const handleArchiveToggle = async (tk: CombatTask) => {
+    setBusyTaskId(tk.task_id);
+    try {
+      await api.archiveTask(tk.task_id, !tk.archived);
+      onRefresh();
+    } catch (err) {
+      window.alert(String(err));
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const handleDeleteTask = async (tk: CombatTask) => {
+    const ok = window.confirm(
+      isZh
+        ? `确定要永久删除任务「${tk.title}」及其工作区数据吗？此操作不可撤销。`
+        : `Permanently delete task "${tk.title}" and its workspace? This cannot be undone.`
+    );
+    if (!ok) return;
+    setBusyTaskId(tk.task_id);
+    try {
+      await api.deleteTask(tk.task_id, true);
+      if (selectedTask?.task_id === tk.task_id) {
+        onSelectTask(null);
+      }
+      onRefresh();
+    } catch (err) {
+      window.alert(String(err));
+    } finally {
+      setBusyTaskId(null);
     }
   };
 
@@ -190,12 +224,13 @@ export function TasksView({
             </div>
           )}
 
-          {/* 5 Inner Room Tabs */}
+          {/* 6 Inner Room Tabs (Progress & Report split cleanly) */}
           <div className="flex flex-wrap items-center gap-1 border-t border-[#ece8df] pt-3">
             {(
               [
                 ['main', t('roomTabMain')],
-                ['stream', t('roomTabStream')],
+                ['progress', isZh ? '作战进度' : 'Progress'],
+                ['report', isZh ? `战报与提交 (${selectedTask.metrics.survived})` : `Report & Submit (${selectedTask.metrics.survived})`],
                 ['surface', t('roomTabSurface')],
                 ['findings', `${t('roomTabFindings')} (${selectedTask.metrics.findings})`],
                 ['sessions', `${t('roomTabSessions')} (${selectedTask.metrics.trace_count})`],
@@ -227,14 +262,15 @@ export function TasksView({
               setRoomTab('findings');
             }}
             onOpenNode={(nid) => onSelectNode(ws, nid)}
-            onOpenMission={() => setRoomTab('stream')}
+            onOpenMission={() => setRoomTab('report')}
           />
-        ) : roomTab === 'stream' ? (
+        ) : roomTab === 'progress' || roomTab === 'report' ? (
           <MissionMonitor
             ws={ws}
             taskId={selectedTask.origin === 'console' ? selectedTask.task_id : undefined}
             isRunning={isRunning}
             liveLogs={logs}
+            section={roomTab}
             canContinue={
               !isRunning &&
               selectedTask.origin === 'console' &&
@@ -283,10 +319,11 @@ export function TasksView({
 
   // Task Center List View
   const filtered = tasks.filter((tk) => {
+    const isArchived = Boolean(tk.archived || tk.origin === 'archive');
     if (filter === 'RUNNING') return tk.status === 'running';
-    if (filter === 'CONSOLE') return tk.origin === 'console';
-    if (filter === 'ARCHIVE') return tk.origin === 'archive';
-    return true;
+    if (filter === 'CONSOLE') return tk.origin === 'console' && !tk.archived;
+    if (filter === 'ARCHIVE') return isArchived;
+    return !isArchived;
   });
 
   return (
@@ -376,13 +413,40 @@ export function TasksView({
                       >
                         {t('openRoom')} <ArrowUpRight className="h-3 w-3" />
                       </button>
-                      {tk.status === 'running' && (
+                      {tk.status === 'running' ? (
                         <button
                           onClick={() => onStopTask(tk.task_id)}
                           className="rounded border border-[#ecc3b8] bg-[#fbece8] px-2 py-1 font-mono text-[10.5px] font-semibold text-[#a6341f]"
                         >
                           {t('stopTask')}
                         </button>
+                      ) : (
+                        <>
+                          {tk.origin === 'console' && (
+                            <button
+                              type="button"
+                              disabled={busyTaskId === tk.task_id}
+                              onClick={() => handleArchiveToggle(tk)}
+                              className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2 py-1 text-[10.5px] font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b] disabled:opacity-45"
+                            >
+                              {tk.archived ? (
+                                <ArchiveRestore className="h-3 w-3" />
+                              ) : (
+                                <Archive className="h-3 w-3" />
+                              )}
+                              {tk.archived ? (isZh ? '恢复' : 'Restore') : isZh ? '归档' : 'Archive'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyTaskId === tk.task_id}
+                            onClick={() => handleDeleteTask(tk)}
+                            className="inline-flex items-center gap-1 rounded border border-[#ecc3b8] bg-[#fdf5f3] px-2 py-1 text-[10.5px] font-medium text-[#a6341f] hover:bg-[#fbe6e0] disabled:opacity-45"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            {isZh ? '删除' : 'Delete'}
+                          </button>
+                        </>
                       )}
                     </div>
                   </td>

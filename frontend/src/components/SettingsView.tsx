@@ -1,12 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Box,
+  Check,
   CheckCircle2,
-  KeyRound,
+  Eye,
+  EyeOff,
+  Loader2,
   Plus,
   Radio,
   RefreshCw,
   Save,
+  Sparkles,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
@@ -17,13 +23,31 @@ interface Props {
   onSettingsSaved: () => void;
 }
 
+const API_FORMAT_OPTIONS: Array<{ value: TierSetting['provider']; label: string; defaultEnv: string }> = [
+  { value: 'anthropic', label: 'Anthropic Messages (/v1/messages)', defaultEnv: 'GLM_API_KEY' },
+  { value: 'openai_compat', label: 'OpenAI Chat Completions (/v1/chat/completions)', defaultEnv: 'OPENAI_API_KEY' },
+  { value: 'gemini', label: 'Google Gemini (generateContent)', defaultEnv: 'GEMINI_API_KEY' },
+];
+
 export function SettingsView({ onSettingsSaved }: Props) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const isZh = lang === 'zh';
+
   const [settings, setSettings] = useState<SettingsData | null>(null);
   const [envDraft, setEnvDraft] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  // VOI-Router unified vs split configuration state
+  const [routeMode, setRouteMode] = useState<'unified' | 'split'>('unified');
+  const [providerEnabled, setProviderEnabled] = useState(true);
+  const [showKey, setShowKey] = useState<Record<string, boolean>>({});
+  const [modelPool, setModelPool] = useState<string[]>([]);
+  const [addingModel, setAddingModel] = useState(false);
+  const [newModelInput, setNewModelInput] = useState('');
+  const [discovering, setDiscovering] = useState(false);
+  const [discoverMsg, setDiscoverMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [platStatus, setPlatStatus] = useState<PlatformStatus | null>(null);
   const [checkingPlat, setCheckingPlat] = useState(false);
@@ -36,17 +60,44 @@ export function SettingsView({ onSettingsSaved }: Props) {
   useEffect(() => {
     api
       .getSettings()
-      .then((s) => setSettings(s))
+      .then((s) => {
+        setSettings(s);
+        const t1 = s.models.tier1;
+        const t2 = s.models.tier2;
+        const t3 = s.models.tier3;
+        const sameAll =
+          t1.provider === t2.provider &&
+          t2.provider === t3.provider &&
+          t1.model === t2.model &&
+          t2.model === t3.model &&
+          t1.base_url === t2.base_url &&
+          t2.base_url === t3.base_url;
+        setRouteMode(sameAll ? 'unified' : 'split');
+        const initialModels = Array.from(new Set([t1.model, t2.model, t3.model].filter(Boolean)));
+        setModelPool(initialModels);
+      })
       .catch((e) => setErrMsg(String(e)));
   }, []);
 
   if (!settings) {
     return (
       <div className="studio-card flex h-72 items-center justify-center font-mono text-xs text-[#78716c]">
-        {errMsg || 'Loading settings...'}
+        {errMsg || (isZh ? '正在加载系统配置...' : 'Loading settings...')}
       </div>
     );
   }
+
+  const primaryTier = settings.models.tier2;
+  const primaryEnvKey =
+    primaryTier.api_key_envs?.[0] ||
+    API_FORMAT_OPTIONS.find((o) => o.value === primaryTier.provider)?.defaultEnv ||
+    'GLM_API_KEY';
+
+  const configuredEnvs = new Set([
+    ...(settings.models.tier1.configured_env_names || []),
+    ...(settings.models.tier2.configured_env_names || []),
+    ...(settings.models.tier3.configured_env_names || []),
+  ]);
 
   const updateTier = (tierKey: 'tier1' | 'tier2' | 'tier3', patch: Partial<TierSetting>) => {
     setSettings((prev) =>
@@ -62,35 +113,91 @@ export function SettingsView({ onSettingsSaved }: Props) {
     );
   };
 
-  const uniqueEnvNames = Array.from(
-    new Set([
-      ...settings.models.tier1.api_key_envs,
-      ...settings.models.tier2.api_key_envs,
-      ...settings.models.tier3.api_key_envs,
-      'GLM_API_KEY',
-      'DEEPSEEK_API_KEY',
-      'ANTHROPIC_API_KEY',
-    ])
-  );
+  const updateAllTiers = (patch: Partial<TierSetting>) => {
+    setSettings((prev) =>
+      prev
+        ? {
+            ...prev,
+            models: {
+              tier1: { ...prev.models.tier1, ...patch },
+              tier2: { ...prev.models.tier2, ...patch },
+              tier3: { ...prev.models.tier3, ...patch },
+            },
+          }
+        : prev
+    );
+  };
 
-  const configuredEnvs = new Set([
-    ...(settings.models.tier1.configured_env_names || []),
-    ...(settings.models.tier2.configured_env_names || []),
-    ...(settings.models.tier3.configured_env_names || []),
-  ]);
+  const handleSelectModelUnified = (modelId: string) => {
+    updateAllTiers({ model: modelId });
+  };
+
+  const handleAddManualModel = () => {
+    const m = newModelInput.trim();
+    if (!m) return;
+    setModelPool((prev) => (prev.includes(m) ? prev : [...prev, m]));
+    if (routeMode === 'unified') {
+      updateAllTiers({ model: m });
+    }
+    setNewModelInput('');
+    setAddingModel(false);
+  };
+
+  const handleDiscoverModels = async () => {
+    if (!primaryTier.base_url.trim()) {
+      setDiscoverMsg({ ok: false, text: isZh ? '请先填写 Base URL' : 'Enter Base URL first' });
+      return;
+    }
+    setDiscovering(true);
+    setDiscoverMsg(null);
+    try {
+      const res = await api.discoverModels({
+        provider: primaryTier.provider,
+        base_url: primaryTier.base_url,
+        api_key: envDraft[primaryEnvKey] || undefined,
+        api_key_env: primaryEnvKey,
+      });
+      if (res.ok && res.models.length > 0) {
+        setModelPool((prev) => Array.from(new Set([...res.models, ...prev])));
+        setDiscoverMsg({
+          ok: true,
+          text: isZh ? `已自动加载 ${res.models.length} 个可用模型` : `Loaded ${res.models.length} models`,
+        });
+      } else {
+        setDiscoverMsg({
+          ok: false,
+          text: res.error || (isZh ? '该供应商暂不支持 /models 自动拉取，请点击「+ 添加模型」手动录入' : 'Auto-discovery unsupported; add manually'),
+        });
+      }
+    } catch (e) {
+      setDiscoverMsg({ ok: false, text: String(e) });
+    } finally {
+      setDiscovering(false);
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
     setSavedMsg(null);
     setErrMsg(null);
     try {
+      // Ensure unified mode syncs tier1/tier2/tier3 cleanly before saving
+      const modelsPayload =
+        routeMode === 'unified'
+          ? {
+              tier1: { ...settings.models.tier1, provider: primaryTier.provider, model: primaryTier.model, base_url: primaryTier.base_url, api_key_envs: [primaryEnvKey] },
+              tier2: { ...primaryTier, api_key_envs: [primaryEnvKey] },
+              tier3: { ...settings.models.tier3, provider: primaryTier.provider, model: primaryTier.model, base_url: primaryTier.base_url, api_key_envs: [primaryEnvKey] },
+            }
+          : settings.models;
+
       const res = await api.saveSettings({
         workspace_root: settings.workspace_root,
         ohos_source_root: settings.ohos_source_root,
         sepolicy_root: settings.sepolicy_root,
         release_tag: settings.release_tag,
         upstream_ref: settings.upstream_ref,
-        models: settings.models,
+        models: modelsPayload,
         budget: settings.budget,
         platform: settings.platform,
         sanitizer: settings.sanitizer,
@@ -99,7 +206,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
       });
       setSettings(res.settings);
       setEnvDraft({});
-      setSavedMsg(t('savedOk'));
+      setSavedMsg(isZh ? '配置已保存并立即生效 ✓' : t('savedOk'));
       onSettingsSaved();
     } catch (e) {
       setErrMsg(String(e));
@@ -140,7 +247,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
     try {
       const res = await api.updateCookie(cookieInput.trim());
       setCookieInput('');
-      setCookieSavedMsg(`Saved cookie for ${res.host}`);
+      setCookieSavedMsg(isZh ? `已保存 ${res.host} 会话 Cookie` : `Saved cookie for ${res.host}`);
       setSettings((s) =>
         s ? { ...s, platform: { ...s.platform, cookie_jar_exists: res.cookie_jar_exists } } : s
       );
@@ -167,140 +274,463 @@ export function SettingsView({ onSettingsSaved }: Props) {
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-4 py-2 text-xs font-semibold text-[#faf8f4] hover:bg-[#2c2a27] disabled:opacity-50"
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? t('saving') : t('saveSettings')}
+            {saving ? t('saving') : isZh ? '保存全部配置' : t('saveSettings')}
           </button>
         </div>
       </div>
 
-      {/* 1. Model Routing + Live Connectivity Ping */}
+      {/* 1. Model Routing Configuration (VOI-Router: Unified Single-Model OR Split 3-Tier) */}
       <section className="studio-card p-5 space-y-4">
-        <div>
-          <h3 className="text-sm font-semibold text-[#18181b]">{t('secModels')}</h3>
-          <p className="mt-0.5 text-xs text-[#78716c]">{t('secModelsDesc')}</p>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ece8df] pb-3.5">
+          <div>
+            <h3 className="text-sm font-bold text-[#18181b]">
+              {isZh ? '模型路由配置 (VOI-Router)' : t('secModels')}
+            </h3>
+            <p className="mt-0.5 text-xs text-[#78716c]">
+              {isZh
+                ? '支持一个主模型统一驱动三个 Tier，也可切为分开配置；API Key 内置保存至本地加密权限 .env'
+                : t('secModelsDesc')}
+            </p>
+          </div>
+
+          {/* Unified vs Split Mode Switch */}
+          <div className="flex items-center gap-1 rounded-lg border border-[#dcd7cb] bg-[#f4f2ec] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setRouteMode('unified')}
+              className={`rounded-md px-3 py-1.5 font-semibold transition ${
+                routeMode === 'unified'
+                  ? 'bg-white text-[#18181b] shadow-2xs'
+                  : 'text-[#78716c] hover:text-[#18181b]'
+              }`}
+            >
+              {isZh ? '统一总配置（一模三用）' : 'Unified (All 3 Tiers)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRouteMode('split')}
+              className={`rounded-md px-3 py-1.5 font-semibold transition ${
+                routeMode === 'split'
+                  ? 'bg-white text-[#18181b] shadow-2xs'
+                  : 'text-[#78716c] hover:text-[#18181b]'
+              }`}
+            >
+              {isZh ? '分 Tier 独立配置' : 'Per-Tier Split'}
+            </button>
+          </div>
         </div>
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          {(
-            [
-              ['tier1', 1, 'Tier 1 · Batch Triage'],
-              ['tier2', 2, 'Tier 2 · Deep Audit'],
-              ['tier3', 3, 'Tier 3 · Cold-Start Falsifier'],
-            ] as const
-          ).map(([key, tierNum, title]) => {
-            const tc = settings.models[key];
-            const pr = pingRes[tierNum];
-            return (
-              <div key={key} className="rounded-lg border border-[#e2ddd3] bg-[#faf8f4] p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] font-bold text-[#18181b]">{title}</span>
+
+        {/* Unified Provider Card (matches reference fields cleanly) */}
+        {routeMode === 'unified' ? (
+          <div className="rounded-xl border border-[#dfd9cc] bg-[#faf8f4] p-4 space-y-4">
+            {/* Provider Header Row */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Box className="h-4 w-4 text-[#18181b]" />
+                <span className="text-sm font-bold text-[#18181b]">
+                  {isZh ? '统一模型供应商（自动同步至 Tier 1 / Tier 2 / Tier 3）' : 'Unified Provider (Tier 1 / 2 / 3)'}
+                </span>
+                <span className="rounded border border-[#b7dfc8] bg-[#eef8f2] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#156a49]">
+                  {primaryTier.model || '未选择模型'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={providerEnabled}
+                  onClick={() => setProviderEnabled((v) => !v)}
+                  className={`relative inline-flex h-5 w-9 items-center rounded-full transition ${
+                    providerEnabled ? 'bg-[#18181b]' : 'bg-[#d6d0c4]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition ${
+                      providerEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  disabled={pingLoading === 2}
+                  onClick={() => handlePingTier(2)}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-[#18181b] hover:border-[#18181b] disabled:opacity-50"
+                >
+                  <Radio className={`h-3 w-3 ${pingLoading === 2 ? 'animate-spin text-[#b83b24]' : 'text-[#157a54]'}`} />
+                  {pingLoading === 2 ? (isZh ? '测试中...' : 'Testing...') : isZh ? '测试连通' : 'Ping'}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleSave}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#18181b] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#2c2a27] disabled:opacity-50"
+                >
+                  <Save className="h-3 w-3" />
+                  {isZh ? '保存模型配置' : 'Save Model'}
+                </button>
+              </div>
+            </div>
+
+            {pingRes[2] && (
+              <div
+                className={`rounded-md border px-3 py-1.5 font-mono text-[11px] ${
+                  pingRes[2].ok
+                    ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
+                    : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
+                }`}
+              >
+                {pingRes[2].ok
+                  ? `连通正常 ✓ · ${pingRes[2].model} · ${pingRes[2].latency_ms}ms · "${pingRes[2].preview}"`
+                  : `连通失败：${pingRes[2].error}`}
+              </div>
+            )}
+
+            {/* Base URL */}
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[#57534e]">Base URL</span>
+              <input
+                value={primaryTier.base_url}
+                onChange={(e) => updateAllTiers({ base_url: e.target.value })}
+                placeholder="https://api.example.com/v1"
+                className="w-full rounded-lg border border-[#d6d0c4] bg-white px-3 py-2 font-mono text-xs text-[#18181b] focus:border-[#18181b] focus:outline-none"
+              />
+            </label>
+
+            {/* API Format */}
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[#57534e]">{isZh ? 'API 格式' : 'API Format'}</span>
+              <select
+                value={primaryTier.provider}
+                onChange={(e) => {
+                  const prov = e.target.value as TierSetting['provider'];
+                  const defEnv = API_FORMAT_OPTIONS.find((o) => o.value === prov)?.defaultEnv || primaryEnvKey;
+                  updateAllTiers({ provider: prov, api_key_envs: [defEnv] });
+                }}
+                className="w-full rounded-lg border border-[#d6d0c4] bg-white px-3 py-2 font-mono text-xs text-[#18181b] focus:border-[#18181b] focus:outline-none"
+              >
+                {API_FORMAT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {/* Inline API Key with Show/Hide Eye Toggle */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-[#57534e]">
+                  API Key <span className="font-mono text-[10.5px] text-[#8c857b]">({primaryEnvKey})</span>
+                </span>
+                <span
+                  className={`font-mono text-[10.5px] font-semibold ${
+                    configuredEnvs.has(primaryEnvKey) || envDraft[primaryEnvKey]
+                      ? 'text-[#157a54]'
+                      : 'text-[#9a5b13]'
+                  }`}
+                >
+                  {envDraft[primaryEnvKey]
+                    ? isZh
+                      ? '待保存新密钥'
+                      : 'Unsaved key'
+                    : configuredEnvs.has(primaryEnvKey)
+                    ? isZh
+                      ? '● 已配置密钥（留空则保持不变）'
+                      : '● Configured (leave blank to keep)'
+                    : isZh
+                    ? '○ 未配置'
+                    : '○ Missing'}
+                </span>
+              </div>
+              <div className="relative">
+                <input
+                  type={showKey['unified'] ? 'text' : 'password'}
+                  value={envDraft[primaryEnvKey] || ''}
+                  onChange={(e) => setEnvDraft((d) => ({ ...d, [primaryEnvKey]: e.target.value }))}
+                  placeholder={
+                    configuredEnvs.has(primaryEnvKey)
+                      ? isZh
+                        ? '已安全保存在 .env，如需更换请直接输入新 API Key'
+                        : 'Saved in .env; paste new API key to replace'
+                      : isZh
+                      ? '输入 API Key'
+                      : 'Enter API Key'
+                  }
+                  className="w-full rounded-lg border border-[#d6d0c4] bg-white py-2 pl-3 pr-10 font-mono text-xs text-[#18181b] focus:border-[#18181b] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((s) => ({ ...s, unified: !s.unified }))}
+                  className="absolute right-2.5 top-2 text-[#78716c] hover:text-[#18181b]"
+                >
+                  {showKey['unified'] ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            {/* Model List with Auto-Discover & + Add Model */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#57534e]">
+                  {isZh ? '模型列表（点击选中为当前生效模型）' : 'Model List (click to activate)'}
+                </span>
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={pingLoading === tierNum}
-                    onClick={() => handlePingTier(tierNum)}
-                    className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-[#18181b] hover:border-[#18181b] disabled:opacity-50"
+                    disabled={discovering}
+                    onClick={handleDiscoverModels}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#1e40af] bg-[#eef2fb] px-2.5 py-1 text-[11px] font-semibold text-[#1e40af] hover:bg-[#dfe7f9] disabled:opacity-50"
                   >
-                    <Radio className={`h-2.5 w-2.5 ${pingLoading === tierNum ? 'animate-spin text-[#b83b24]' : 'text-[#157a54]'}`} />
-                    {pingLoading === tierNum ? t('testing') : t('testPing')}
+                    {discovering ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3 w-3" />
+                    )}
+                    {discovering ? (isZh ? '加载中...' : 'Loading...') : isZh ? '自动加载模型' : 'Auto Load Models'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAddingModel((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#18181b] hover:border-[#18181b]"
+                  >
+                    <Plus className="h-3 w-3" />
+                    {isZh ? '添加模型' : 'Add Model'}
                   </button>
                 </div>
+              </div>
 
-                {pr && (
-                  <div
-                    className={`rounded border px-2 py-1 font-mono text-[10px] ${
-                      pr.ok
-                        ? 'border-[#b7dfc8] bg-[#e8f5ee] text-[#156a49]'
-                        : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
-                    }`}
+              {addingModel && (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newModelInput}
+                    onChange={(e) => setNewModelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddManualModel();
+                      }
+                    }}
+                    placeholder={isZh ? '输入模型 ID，如 GLM-5.3-Flash / claude-sonnet-4' : 'Enter model ID...'}
+                    className="flex-1 rounded-md border border-[#d6d0c4] bg-white px-3 py-1.5 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddManualModel}
+                    className="rounded-md bg-[#18181b] px-3 py-1.5 text-xs font-semibold text-white"
                   >
-                    {pr.ok ? `OK · ${pr.latency_ms}ms · "${pr.preview}"` : `FAIL: ${pr.error}`}
-                  </div>
-                )}
+                    {isZh ? '确认添加' : 'Add'}
+                  </button>
+                </div>
+              )}
 
-                <div className="space-y-2 text-xs">
-                  <label className="block">
-                    <span className="text-[10.5px] text-[#78716c]">Provider</span>
-                    <select
-                      value={tc.provider}
-                      onChange={(e) => updateTier(key, { provider: e.target.value as TierSetting['provider'] })}
-                      className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
-                    >
-                      <option value="anthropic">anthropic</option>
-                      <option value="openai_compat">openai_compat</option>
-                      <option value="gemini">gemini</option>
-                    </select>
-                  </label>
-                  <label className="block">
-                    <span className="text-[10.5px] text-[#78716c]">Model</span>
-                    <input
-                      value={tc.model}
-                      onChange={(e) => updateTier(key, { model: e.target.value })}
-                      className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="text-[10.5px] text-[#78716c]">Base URL</span>
-                    <input
-                      value={tc.base_url}
-                      onChange={(e) => updateTier(key, { base_url: e.target.value })}
-                      className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-[11px]"
-                    />
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="block">
-                      <span className="text-[10.5px] text-[#78716c]">Thinking</span>
-                      <select
-                        value={tc.thinking}
-                        onChange={(e) => updateTier(key, { thinking: e.target.value as TierSetting['thinking'] })}
-                        className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+              {discoverMsg && (
+                <div
+                  className={`rounded-md border px-2.5 py-1.5 font-mono text-[11px] ${
+                    discoverMsg.ok
+                      ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
+                      : 'border-[#ecd5a7] bg-[#fdf4e3] text-[#945611]'
+                  }`}
+                >
+                  {discoverMsg.text}
+                </div>
+              )}
+
+              {modelPool.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-[#d6d0c4] bg-white px-4 py-4 text-center text-xs text-[#8c857b]">
+                  {isZh
+                    ? '当前没有配置模型，请点击「自动加载模型」或「+ 添加模型」后选中启用。'
+                    : 'No models configured. Click Auto Load or + Add Model.'}
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2 rounded-lg border border-[#e6e2d8] bg-white p-3">
+                  {modelPool.map((mid) => {
+                    const active = primaryTier.model === mid;
+                    return (
+                      <div
+                        key={mid}
+                        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-xs transition ${
+                          active
+                            ? 'border-[#18181b] bg-[#18181b] font-semibold text-white'
+                            : 'border-[#dcd7cb] bg-[#faf8f4] text-[#18181b] hover:border-[#18181b]'
+                        }`}
                       >
-                        <option value="disabled">disabled</option>
-                        <option value="hybrid">hybrid</option>
-                        <option value="auto">auto</option>
-                        <option value="enabled">enabled</option>
-                      </select>
-                    </label>
-                    <label className="block">
-                      <span className="text-[10.5px] text-[#78716c]">Temp</span>
-                      <input
-                        type="number"
-                        step="0.05"
-                        value={tc.temperature}
-                        onChange={(e) => updateTier(key, { temperature: Number(e.target.value) })}
-                        className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
-                      />
-                    </label>
-                  </div>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectModelUnified(mid)}
+                          className="inline-flex items-center gap-1"
+                        >
+                          {active && <Check className="h-3 w-3 text-[#6ee7b7]" />}
+                          <span>{mid}</span>
+                        </button>
+                        {!active && (
+                          <button
+                            type="button"
+                            onClick={() => setModelPool((prev) => prev.filter((x) => x !== mid))}
+                            className="text-[#8c857b] hover:text-[#b83b24]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* Split 3-Tier Independent Configuration Mode */
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-[#78716c]">
+                {isZh ? '可为 Tier 1 / 2 / 3 分别指定不同供应商、模型、Base URL 与 API Key' : 'Configure each tier independently'}
+              </span>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleSave}
+                className="inline-flex items-center gap-1 rounded-md bg-[#18181b] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2c2a27] disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {isZh ? '保存模型配置' : 'Save Models'}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              {(
+                [
+                  ['tier1', 1, isZh ? 'Tier 1 · 快速批筛' : 'Tier 1 · Batch Triage'],
+                  ['tier2', 2, isZh ? 'Tier 2 · 深度审计' : 'Tier 2 · Deep Audit'],
+                  ['tier3', 3, isZh ? 'Tier 3 · 冷启动反证' : 'Tier 3 · Falsifier'],
+                ] as const
+              ).map(([key, tierNum, title]) => {
+                const tc = settings.models[key];
+                const pr = pingRes[tierNum];
+                const envKey =
+                  tc.api_key_envs?.[0] ||
+                  API_FORMAT_OPTIONS.find((o) => o.value === tc.provider)?.defaultEnv ||
+                  `TIER${tierNum}_API_KEY`;
+                return (
+                  <div key={key} className="rounded-lg border border-[#e2ddd3] bg-[#faf8f4] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-bold text-[#18181b]">{title}</span>
+                      <button
+                        type="button"
+                        disabled={pingLoading === tierNum}
+                        onClick={() => handlePingTier(tierNum)}
+                        className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-[#18181b] hover:border-[#18181b] disabled:opacity-50"
+                      >
+                        <Radio className={`h-2.5 w-2.5 ${pingLoading === tierNum ? 'animate-spin text-[#b83b24]' : 'text-[#157a54]'}`} />
+                        {pingLoading === tierNum ? t('testing') : t('testPing')}
+                      </button>
+                    </div>
 
-        {/* .env API Keys */}
-        <div className="border-t border-[#ece8df] pt-4">
-          <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-[#18181b]">
-            <KeyRound className="h-3.5 w-3.5 text-[#9a5b13]" />
-            <span>{t('secApiKeys')}</span>
+                    {pr && (
+                      <div
+                        className={`rounded border px-2 py-1 font-mono text-[10px] ${
+                          pr.ok
+                            ? 'border-[#b7dfc8] bg-[#e8f5ee] text-[#156a49]'
+                            : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
+                        }`}
+                      >
+                        {pr.ok ? `OK · ${pr.latency_ms}ms · "${pr.preview}"` : `FAIL: ${pr.error}`}
+                      </div>
+                    )}
+
+                    <div className="space-y-2 text-xs">
+                      <label className="block">
+                        <span className="text-[10.5px] text-[#78716c]">{isZh ? 'API 格式' : 'API Format'}</span>
+                        <select
+                          value={tc.provider}
+                          onChange={(e) => updateTier(key, { provider: e.target.value as TierSetting['provider'] })}
+                          className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                        >
+                          {API_FORMAT_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className="text-[10.5px] text-[#78716c]">Base URL</span>
+                        <input
+                          value={tc.base_url}
+                          onChange={(e) => updateTier(key, { base_url: e.target.value })}
+                          className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-[11px]"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-[10.5px] text-[#78716c]">{isZh ? '模型 ID' : 'Model'}</span>
+                        <input
+                          list={`models-list-${key}`}
+                          value={tc.model}
+                          onChange={(e) => updateTier(key, { model: e.target.value })}
+                          className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                        />
+                        <datalist id={`models-list-${key}`}>
+                          {modelPool.map((m) => (
+                            <option key={m} value={m} />
+                          ))}
+                        </datalist>
+                      </label>
+                      <div className="block">
+                        <div className="flex items-center justify-between text-[10.5px] text-[#78716c]">
+                          <span>API Key ({envKey})</span>
+                          <span className={configuredEnvs.has(envKey) ? 'text-[#157a54]' : 'text-[#8c857b]'}>
+                            {configuredEnvs.has(envKey) ? '● 已配' : '○ 未配'}
+                          </span>
+                        </div>
+                        <div className="relative mt-0.5">
+                          <input
+                            type={showKey[key] ? 'text' : 'password'}
+                            value={envDraft[envKey] || ''}
+                            onChange={(e) => setEnvDraft((d) => ({ ...d, [envKey]: e.target.value }))}
+                            placeholder={configuredEnvs.has(envKey) ? '留空保持不变' : '输入 API Key'}
+                            className="w-full rounded border border-[#d6d0c4] bg-white py-1.5 pl-2 pr-7 font-mono text-[11px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowKey((s) => ({ ...s, [key]: !s[key] }))}
+                            className="absolute right-2 top-1.5 text-[#78716c] hover:text-[#18181b]"
+                          >
+                            {showKey[key] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block">
+                          <span className="text-[10.5px] text-[#78716c]">Thinking</span>
+                          <select
+                            value={tc.thinking}
+                            onChange={(e) => updateTier(key, { thinking: e.target.value as TierSetting['thinking'] })}
+                            className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                          >
+                            <option value="disabled">disabled</option>
+                            <option value="hybrid">hybrid</option>
+                            <option value="auto">auto</option>
+                            <option value="enabled">enabled</option>
+                          </select>
+                        </label>
+                        <label className="block">
+                          <span className="text-[10.5px] text-[#78716c]">Temp</span>
+                          <input
+                            type="number"
+                            step="0.05"
+                            value={tc.temperature}
+                            onChange={(e) => updateTier(key, { temperature: Number(e.target.value) })}
+                            className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
-            {uniqueEnvNames.slice(0, 6).map((envKey) => (
-              <div key={envKey} className="rounded-md border border-[#e6e2d8] bg-[#faf8f4] p-2.5">
-                <div className="mb-1 flex items-center justify-between font-mono text-[10.5px]">
-                  <span className="font-semibold text-[#18181b]">{envKey}</span>
-                  <span className={configuredEnvs.has(envKey) ? 'text-[#157a54]' : 'text-[#8c857b]'}>
-                    {configuredEnvs.has(envKey) ? `● ${t('envConfigured')}` : `○ ${t('envMissing')}`}
-                  </span>
-                </div>
-                <input
-                  type="password"
-                  value={envDraft[envKey] || ''}
-                  onChange={(e) => setEnvDraft((d) => ({ ...d, [envKey]: e.target.value }))}
-                  placeholder={t('envPlaceholder')}
-                  className="w-full rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono text-[11px]"
-                />
-              </div>
-            ))}
-          </div>
-        </div>
+        )}
       </section>
 
       {/* 2. Platform + Cookie Injection & Baselines */}
@@ -327,14 +757,14 @@ export function SettingsView({ onSettingsSaved }: Props) {
               }`}
             >
               {platStatus.logged_in
-                ? `Authenticated: ${platStatus.profile?.userName || 'OK'}`
-                : platStatus.error || 'Not logged in'}
+                ? `已认证：${platStatus.profile?.userName || 'OK'}`
+                : platStatus.error || '未登录'}
             </div>
           )}
 
           <div className="space-y-2.5 text-xs">
             <label className="block">
-              <span className="text-[11px] text-[#78716c]">base_url</span>
+              <span className="text-[11px] text-[#78716c]">平台 Base URL</span>
               <input
                 value={settings.platform.base_url}
                 onChange={(e) =>
@@ -356,7 +786,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   type="password"
                   value={cookieInput}
                   onChange={(e) => setCookieInput(e.target.value)}
-                  placeholder="Paste HarmonyCTF_Token value..."
+                  placeholder="粘贴 HarmonyCTF_Token..."
                   className="flex-1 rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono text-[11px]"
                 />
                 <button
@@ -372,7 +802,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
 
             <div className="grid grid-cols-3 gap-2">
               <label className="block">
-                <span className="text-[11px] text-[#78716c]">game_id</span>
+                <span className="text-[11px] text-[#78716c]">默认赛事 ID</span>
                 <input
                   type="number"
                   value={settings.platform.game_id ?? ''}
@@ -386,7 +816,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                 />
               </label>
               <label className="block">
-                <span className="text-[11px] text-[#78716c]">safe_cap</span>
+                <span className="text-[11px] text-[#78716c]">安全上限</span>
                 <input
                   type="number"
                   value={settings.platform.safe_attempt_cap}
@@ -408,7 +838,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   }
                   className="accent-[#b83b24]"
                 />
-                <span className="font-mono text-[11px]">auto_submit</span>
+                <span className="font-mono text-[11px]">自动提交</span>
               </label>
             </div>
           </div>
@@ -454,7 +884,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                 />
               </label>
               <label className="block">
-                <span className="text-[11px] text-[#78716c]">max_total_usd / concurrency</span>
+                <span className="text-[11px] text-[#78716c]">预算上限($) / 并发数</span>
                 <div className="mt-1 grid grid-cols-2 gap-1.5">
                   <input
                     type="number"
@@ -482,7 +912,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
         </section>
       </div>
 
-      {/* 3. Sanitizer & Target Repos */}
+      {/* 3. Target Repos */}
       <section className="studio-card p-5 space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-[#18181b]">
@@ -529,7 +959,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   next[idx] = { ...r, archetype: e.target.value };
                   setSettings({ ...settings, repos: next });
                 }}
-                className="rounded border border-[#d6d0c4] bg-white px-2 py-1.5 sm:col-span-2"
+                className="rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 sm:col-span-2"
               >
                 {['SA_IPC', 'DSOFTBUS_NET', 'MEDIA_PARSER', 'ENGINE_SUBDIR'].map((a) => (
                   <option key={a} value={a}>

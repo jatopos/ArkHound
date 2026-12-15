@@ -76,6 +76,9 @@ class ConsoleOpsStore:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(CONSOLE_SCHEMA_SQL)
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(console_tasks)").fetchall()}
+            if "archived" not in cols:
+                self._conn.execute("ALTER TABLE console_tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
             self._conn.commit()
 
     def close(self) -> None:
@@ -136,6 +139,7 @@ class ConsoleOpsStore:
                 return None
             d = dict(row)
             d["config"] = json.loads(d.pop("config_json", "{}") or "{}")
+            d["archived"] = bool(d.get("archived", 0))
             return d
 
     def list_tasks(self, limit: int = 80) -> list[dict[str, Any]]:
@@ -147,8 +151,24 @@ class ConsoleOpsStore:
             for r in rows:
                 d = dict(r)
                 d["config"] = json.loads(d.pop("config_json", "{}") or "{}")
+                d["archived"] = bool(d.get("archived", 0))
                 out.append(d)
             return out
+
+    def set_task_archived(self, task_id: str, archived: bool = True) -> dict[str, Any] | None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE console_tasks SET archived = ? WHERE task_id = ?",
+                (1 if archived else 0, task_id),
+            )
+            self._conn.commit()
+        return self.get_task(task_id)
+
+    def delete_task(self, task_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM console_tasks WHERE task_id = ?", (task_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
 
     # ------------------------------------------------------------------
     # Human-in-the-Loop Submission Approvals

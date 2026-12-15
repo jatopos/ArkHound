@@ -60,6 +60,7 @@ export interface MainSessionMessage {
   role: 'user' | 'assistant';
   content: string;
   tool_calls?: MainSessionToolTrace[];
+  thinking_steps?: Array<{ turn?: number; text: string; cost_usd?: number }>;
   finding_refs?: string[];
   model?: string;
   cost_usd?: number;
@@ -292,6 +293,7 @@ export interface CombatTask {
   ws_id: string;
   config: Record<string, unknown>;
   status: 'running' | 'completed' | 'failed' | 'stopped';
+  archived?: boolean;
   exit_code: number | null;
   created_at: number;
   finished_at: number | null;
