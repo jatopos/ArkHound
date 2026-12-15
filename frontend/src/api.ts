@@ -22,6 +22,7 @@ import type {
   PlatformStatus,
   RepoAsset,
   SettingsData,
+  SubmissionsResponse,
   TaskMissionData,
   TraceDetail,
   TraceSummary,
@@ -167,6 +168,7 @@ export const api = {
       `/api/contest/${gameId}/challenges/${challengeId}`
     ),
   approvals: (status = 'ALL') => fetchJson<{ approvals: ApprovalRecord[] }>('/api/approvals', { status }),
+  submissions: (ws?: string, limit = 100) => fetchJson<SubmissionsResponse>('/api/submissions', { ws, limit }),
   createApproval: (payload: {
     ws_id: string;
     finding_id: string;

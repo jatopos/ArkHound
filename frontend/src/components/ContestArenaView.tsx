@@ -15,14 +15,17 @@ import type {
   ContestChallenge,
   ContestChallengeState,
   ContestGame,
+  SubmissionRecord,
 } from '../types';
 import type { TaskDraftPreset } from './NewTaskModal';
+import { SubmissionRecordsList } from './SubmissionRecordsList';
 
 interface Props {
-  initialSubTab?: 'challenges' | 'approvals';
+  initialSubTab?: 'challenges' | 'approvals' | 'submissions';
   onLaunchTask: (preset: TaskDraftPreset) => void;
   onGoSettings: () => void;
   onApprovalsChanged: () => void;
+  onOpenTask?: (wsId: string, taskId?: string) => void;
 }
 
 export function ContestArenaView({
@@ -30,9 +33,11 @@ export function ContestArenaView({
   onLaunchTask,
   onGoSettings,
   onApprovalsChanged,
+  onOpenTask,
 }: Props) {
-  const { t } = useI18n();
-  const [subTab, setSubTab] = useState<'challenges' | 'approvals'>(initialSubTab);
+  const { lang, t } = useI18n();
+  const isZh = lang === 'zh';
+  const [subTab, setSubTab] = useState<'challenges' | 'approvals' | 'submissions'>(initialSubTab);
   const [auth, setAuth] = useState<boolean>(true);
   const [user, setUser] = useState<string>('');
   const [authError, setAuthError] = useState<string>('');
@@ -45,6 +50,8 @@ export function ContestArenaView({
   const [loadingState, setLoadingState] = useState(false);
 
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
+  const [subFilter, setSubFilter] = useState<'ALL' | 'ACCEPTED' | 'BLOCKED' | 'DRY_RUN'>('ALL');
   const [decidingId, setDecidingId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -75,9 +82,17 @@ export function ContestArenaView({
       .catch(() => {});
   };
 
+  const loadSubmissions = () => {
+    api
+      .submissions(undefined, 120)
+      .then((res) => setSubmissions(res.submissions || []))
+      .catch(() => {});
+  };
+
   useEffect(() => {
     loadGames();
     loadApprovals();
+    loadSubmissions();
   }, []);
 
   useEffect(() => {
@@ -162,6 +177,14 @@ export function ContestArenaView({
                 </span>
               )}
             </button>
+            <button
+              onClick={() => setSubTab('submissions')}
+              className={`rounded px-3 py-1 font-semibold transition ${
+                subTab === 'submissions' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+              }`}
+            >
+              {t('arenaTabSubmissions')} ({submissions.length})
+            </button>
           </div>
 
           {auth && games.length > 0 && (
@@ -205,6 +228,7 @@ export function ContestArenaView({
             onClick={() => {
               loadGames();
               loadApprovals();
+              loadSubmissions();
             }}
             className="rounded-md border border-[#d6d0c4] bg-white p-1.5 text-[#57534e] hover:border-[#18181b]"
           >
@@ -408,7 +432,7 @@ export function ContestArenaView({
             </div>
           </div>
         )
-      ) : (
+      ) : subTab === 'approvals' ? (
         /* Sub-Tab B: Human-in-the-Loop Approval Gate */
         <div className="studio-card overflow-hidden">
           {approvals.length === 0 ? (
@@ -479,6 +503,46 @@ export function ContestArenaView({
               })}
             </div>
           )}
+        </div>
+      ) : (
+        /* Sub-Tab C: Full Submission History */
+        <div className="studio-card overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+            <span className="text-xs font-bold text-[#18181b]">
+              {t('arenaTabSubmissions')} ({submissions.length})
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {(
+                [
+                  ['ALL', isZh ? '全部' : 'All'],
+                  ['ACCEPTED', isZh ? '命中通过' : 'Accepted'],
+                  ['BLOCKED', isZh ? '风控/未命中' : 'Blocked / Wrong'],
+                  ['DRY_RUN', isZh ? '安全预演' : 'Dry-Run'],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  onClick={() => setSubFilter(k)}
+                  className={`rounded px-2.5 py-1 font-medium transition ${
+                    subFilter === k
+                      ? 'bg-[#18181b] text-white'
+                      : 'border border-[#dcd7cb] bg-white text-[#57534e] hover:border-[#18181b]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+          <SubmissionRecordsList
+            records={submissions.filter((s) => {
+              if (subFilter === 'ALL') return true;
+              if (subFilter === 'ACCEPTED') return s.status === 'ACCEPTED' || s.status === 'PARTIAL';
+              if (subFilter === 'BLOCKED') return s.status === 'BLOCKED' || s.status === 'WRONG';
+              return s.status === 'DRY_RUN';
+            })}
+            onOpenTask={onOpenTask}
+          />
         </div>
       )}
     </div>

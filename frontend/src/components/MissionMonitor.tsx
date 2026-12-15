@@ -15,6 +15,7 @@ import {
 import { api, fmtDuration, fmtUsd } from '../api';
 import { useI18n } from '../i18n';
 import type { TaskMissionData, TaskMissionEvent } from '../types';
+import { SubmissionRecordsList } from './SubmissionRecordsList';
 
 interface Props {
   ws: string;
@@ -166,6 +167,7 @@ export function MissionMonitor({
   const auditTarget = Math.max(1, st?.auditing.target_nodes || st?.mapping.total_nodes || 1);
   const auditPct = Math.min(100, Math.round(((st?.auditing.covered_nodes || 0) / auditTarget) * 100));
   const workers = mission?.workers || [];
+  const submissions = mission?.submissions || [];
   const activeWorkers = workers.filter((w) => w.active);
   const displayWorkers = activeWorkers.length > 0 ? activeWorkers : workers.slice(0, 4);
 
@@ -314,7 +316,27 @@ export function MissionMonitor({
         </div>
       )}
 
-      {/* 2. Active / Recent Workers Cards */}
+      {/* 2. Task Submission Ledger (shown whenever task has submission attempts/blocks/dry-runs) */}
+      {submissions.length > 0 && (
+        <div className="studio-card overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#18181b]">
+              <Send className="h-3.5 w-3.5 text-[#1e40af]" />
+              {isZh ? `平台提交记录 (${submissions.length})` : `Platform Submission Records (${submissions.length})`}
+            </span>
+            <span className="font-mono text-[10.5px] text-[#78716c]">
+              {isZh ? '含自动提交、预演校验与风控拦截明细' : 'Auto-submit, dry-run & guard receipts'}
+            </span>
+          </div>
+          <SubmissionRecordsList
+            records={submissions}
+            compact
+            onOpenFinding={onOpenFinding}
+          />
+        </div>
+      )}
+
+      {/* 3. Active / Recent Workers Cards */}
       {displayWorkers.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center justify-between px-0.5">

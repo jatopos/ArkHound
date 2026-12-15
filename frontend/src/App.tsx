@@ -283,6 +283,7 @@ export function App() {
               onLaunchTask={(preset) => openTaskModal(preset)}
               onGoSettings={() => handleSelectTab('settings')}
               onApprovalsChanged={reloadAll}
+              onOpenTask={openTaskRoomByWs}
             />
           ) : activeTab === 'repos' ? (
             <ReposView

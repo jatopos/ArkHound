@@ -118,6 +118,49 @@ export interface MainSessionData {
   messages: MainSessionMessage[];
 }
 
+export interface SubmissionLevelResult {
+  level: number;
+  answer: string;
+  status: string;
+  message: string;
+  track_id: string | null;
+  ban_detected: boolean;
+  dry_run: boolean;
+}
+
+export interface SubmissionRecord {
+  submission_id: string;
+  source: 'auto_compete' | 'approval_gate' | string;
+  ws_id: string;
+  task_id: string | null;
+  task_title: string;
+  game_id: number | null;
+  challenge_id: number | null;
+  repo: string | null;
+  finding_id: string | null;
+  onsite_score: number | null;
+  dry_run: boolean;
+  status: 'ACCEPTED' | 'PARTIAL' | 'BLOCKED' | 'WRONG' | 'DRY_RUN' | 'SUBMITTED' | 'PENDING' | 'REJECTED' | string;
+  l1: string | null;
+  l2: string | null;
+  l3: string | null;
+  track_id: string | null;
+  blocked_reason: string | null;
+  level_results: SubmissionLevelResult[];
+  ts: number;
+}
+
+export interface SubmissionsResponse {
+  summary: {
+    total: number;
+    accepted: number;
+    blocked: number;
+    wrong: number;
+    dry_run: number;
+  };
+  submissions: SubmissionRecord[];
+}
+
 export interface TaskMissionWorker {
   session_id: string;
   pattern: string;
@@ -184,6 +227,7 @@ export interface TaskMissionData {
     };
   };
   workers: TaskMissionWorker[];
+  submissions?: SubmissionRecord[];
   events: TaskMissionEvent[];
   raw_log_stats: {
     total_lines: number;

@@ -561,6 +561,252 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             ops.log_activity(category="task", severity="warn", title=f"Stopped task {task_id}", ref_id=task_id)
         return {"task_id": task_id, "status": "stopped"}
 
+    def _extract_cli_json(lines: list[str]) -> dict[str, Any] | None:
+        if not lines:
+            return None
+        joined = "\n".join(lines)
+        brace_idx = joined.rfind("\n{")
+        if brace_idx == -1 and joined.lstrip().startswith("{"):
+            brace_idx = 0
+        if brace_idx == -1:
+            return None
+        try:
+            parsed = json.loads(joined[brace_idx:].strip())
+            return parsed if isinstance(parsed, dict) else None
+        except ValueError:
+            return None
+
+    def _collect_task_submissions(
+        ws_id: str,
+        ws_dir: Path,
+        task_rec: dict[str, Any] | None,
+        result_summary: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        if result_summary is None:
+            raw_lines: list[str] = []
+            if task_rec and task_rec["task_id"] in live_procs:
+                raw_lines = list(live_procs[task_rec["task_id"]].lines)
+            else:
+                lf = ws_dir / "console.log"
+                if lf.is_file():
+                    raw_lines = lf.read_text(encoding="utf-8", errors="replace").splitlines()[-1200:]
+            clean = [
+                ln for ln in raw_lines
+                if not any(m in ln for m in ("httpx: HTTP Request:", "httpcore:", "[DEBUG] httpcore"))
+            ]
+            result_summary = _extract_cli_json(clean)
+
+        records: list[dict[str, Any]] = []
+        base_ts = float(
+            (task_rec.get("finished_at") if task_rec else None)
+            or (task_rec.get("created_at") if task_rec else None)
+            or time.time()
+        )
+        task_id_val = task_rec["task_id"] if task_rec else None
+        task_title = task_rec["title"] if task_rec else ws_id
+
+        # Support both single-challenge (`compete`) and multi-challenge (`compete-all`) JSON structures
+        blocks: list[dict[str, Any]] = []
+        if isinstance(result_summary, dict):
+            if isinstance(result_summary.get("submissions"), list):
+                blocks.append(result_summary)
+            elif isinstance(result_summary.get("results"), list):
+                for ch_res in result_summary["results"]:
+                    if isinstance(ch_res, dict) and isinstance(ch_res.get("submissions"), list):
+                        blocks.append(ch_res)
+
+        def _resp_status(resp: Any) -> tuple[str, str, str | None, bool, bool]:
+            if not isinstance(resp, dict):
+                return ("UNKNOWN", str(resp or ""), None, False, False)
+            is_dry = bool(resp.get("dry_run"))
+            polled = resp.get("polledStatus")
+            st = ""
+            msg = ""
+            tid = resp.get("trackId") or resp.get("activeTrackId")
+            if isinstance(polled, dict):
+                st = str(polled.get("status") or "")
+                msg = str(polled.get("message") or "")
+                tid = tid or polled.get("trackId") or polled.get("activeTrackId")
+            elif isinstance(polled, str):
+                st = polled
+            msg = msg or str(resp.get("message") or "")
+            if not st and is_dry:
+                st = "DryRun"
+            if not st and msg:
+                st = msg[:32]
+            return (st or "Submitted", msg, str(tid) if tid else None, bool(resp.get("banDetected")), is_dry)
+
+        for b_idx, blk in enumerate(blocks):
+            gid = blk.get("game_id")
+            cid = blk.get("challenge_id")
+            repo_nm = blk.get("repo") or (task_rec.get("repo") if task_rec else "")
+            blk_dry = bool(blk.get("dry_run"))
+            for s_idx, sub in enumerate(blk.get("submissions") or []):
+                if not isinstance(sub, dict):
+                    continue
+                lvl_results: list[dict[str, Any]] = []
+                track_id: str | None = None
+                any_accepted = False
+                any_wrong = False
+                any_ban = False
+                for lr in sub.get("results") or []:
+                    if not isinstance(lr, dict):
+                        continue
+                    lv = int(lr.get("level") or 0)
+                    ans = lr.get("answer") or (sub.get(f"l{lv}") if lv in (1, 2, 3) else "")
+                    st_lbl, msg_lbl, tid_lbl, ban_flag, lr_dry = _resp_status(lr.get("response"))
+                    if tid_lbl and not track_id:
+                        track_id = tid_lbl
+                    if st_lbl in {"Accepted", "FlagSubmitted"}:
+                        any_accepted = True
+                    elif st_lbl not in {"DryRun", "Submitted", ""}:
+                        any_wrong = True
+                    if ban_flag:
+                        any_ban = True
+                    lvl_results.append(
+                        {
+                            "level": lv,
+                            "answer": str(ans or ""),
+                            "status": st_lbl,
+                            "message": msg_lbl,
+                            "track_id": tid_lbl,
+                            "ban_detected": ban_flag,
+                            "dry_run": lr_dry or blk_dry,
+                        }
+                    )
+
+                blocked = str(sub.get("blocked_reason") or "").strip() or None
+                if any_ban or blocked:
+                    overall = "BLOCKED"
+                elif blk_dry:
+                    overall = "DRY_RUN"
+                elif any_accepted and not any_wrong:
+                    overall = "ACCEPTED"
+                elif any_accepted:
+                    overall = "PARTIAL"
+                elif any_wrong:
+                    overall = "WRONG"
+                else:
+                    overall = "SUBMITTED"
+
+                records.append(
+                    {
+                        "submission_id": f"SUB-{task_id_val or ws_id[:10]}-{b_idx}-{s_idx}",
+                        "source": "auto_compete",
+                        "ws_id": ws_id,
+                        "task_id": task_id_val,
+                        "task_title": task_title,
+                        "game_id": gid,
+                        "challenge_id": cid,
+                        "repo": repo_nm,
+                        "finding_id": sub.get("finding_id"),
+                        "onsite_score": sub.get("onsite_score"),
+                        "dry_run": blk_dry,
+                        "status": overall,
+                        "l1": sub.get("l1"),
+                        "l2": sub.get("l2"),
+                        "l3": sub.get("l3"),
+                        "track_id": track_id,
+                        "blocked_reason": blocked,
+                        "level_results": lvl_results,
+                        "ts": base_ts + s_idx * 0.01,
+                    }
+                )
+
+        # Merge Approval Gate records targeting this workspace
+        for a in ops.list_approvals(status="ALL", limit=200):
+            if a["ws_id"] != ws_id:
+                continue
+            resp = a.get("response") if isinstance(a.get("response"), dict) else {}
+            st_lbl, msg_lbl, tid_lbl, ban_flag, lr_dry = _resp_status(resp) if resp else (a["status"], "", a.get("track_id"), False, False)
+            apr_st = str(a["status"])
+            if apr_st == "SUBMITTED":
+                overall = "ACCEPTED" if st_lbl in {"Accepted", "FlagSubmitted"} else ("BLOCKED" if ban_flag else "SUBMITTED")
+            elif apr_st == "APPROVED":
+                overall = "DRY_RUN"
+            elif apr_st == "FAILED":
+                overall = "BLOCKED"
+            elif apr_st == "REJECTED":
+                overall = "REJECTED"
+            else:
+                overall = "PENDING"
+            lv = int(a.get("level") or 1)
+            records.append(
+                {
+                    "submission_id": a["approval_id"],
+                    "source": "approval_gate",
+                    "ws_id": ws_id,
+                    "task_id": task_id_val,
+                    "task_title": task_title,
+                    "game_id": a.get("game_id"),
+                    "challenge_id": a.get("challenge_id"),
+                    "repo": a.get("repo"),
+                    "finding_id": a.get("finding_id"),
+                    "onsite_score": a.get("confidence"),
+                    "dry_run": overall == "DRY_RUN" or lr_dry,
+                    "status": overall,
+                    "l1": a["answer"] if lv == 1 else None,
+                    "l2": a["answer"] if lv == 2 else None,
+                    "l3": a["answer"] if lv == 3 else a.get("cwe_id"),
+                    "track_id": tid_lbl or a.get("track_id"),
+                    "blocked_reason": str(resp.get("error") or "") or None if apr_st == "FAILED" else None,
+                    "level_results": [
+                        {
+                            "level": lv,
+                            "answer": a["answer"],
+                            "status": st_lbl or apr_st,
+                            "message": msg_lbl or str(resp.get("error") or ""),
+                            "track_id": tid_lbl or a.get("track_id"),
+                            "ban_detected": ban_flag,
+                            "dry_run": overall == "DRY_RUN" or lr_dry,
+                        }
+                    ],
+                    "ts": float(a.get("decided_at") or a.get("created_at") or base_ts),
+                }
+            )
+
+        records.sort(key=lambda r: float(r.get("ts") or 0.0), reverse=True)
+        return records
+
+    @app.get("/api/submissions")
+    def api_list_submissions(
+        ws: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=300),
+    ) -> dict[str, Any]:
+        """Aggregate all submission records across console tasks (auto-compete) and Approval Gate."""
+        all_records: list[dict[str, Any]] = []
+        seen_ws: set[str] = set()
+
+        for ct in ops.list_tasks(limit=120):
+            if ws and ct["ws_id"] != ws:
+                continue
+            ws_dir = runtime.runs_dir / ct["ws_id"]
+            if not ws_dir.exists():
+                continue
+            seen_ws.add(ct["ws_id"])
+            all_records.extend(_collect_task_submissions(ct["ws_id"], ws_dir, ct))
+
+        # Include Approval Gate records whose workspace wasn't a console task (e.g. archived runs)
+        extra_ws = {
+            a["ws_id"]
+            for a in ops.list_approvals(status="ALL", limit=200)
+            if (not ws or a["ws_id"] == ws) and a["ws_id"] not in seen_ws
+        }
+        for ews in extra_ws:
+            ws_dir = runtime.runs_dir / ews
+            all_records.extend(_collect_task_submissions(ews, ws_dir, None))
+
+        all_records.sort(key=lambda r: float(r.get("ts") or 0.0), reverse=True)
+        sliced = all_records[:limit]
+        summary = {
+            "total": len(all_records),
+            "accepted": sum(1 for r in all_records if r["status"] in {"ACCEPTED", "PARTIAL"}),
+            "blocked": sum(1 for r in all_records if r["status"] == "BLOCKED"),
+            "wrong": sum(1 for r in all_records if r["status"] == "WRONG"),
+            "dry_run": sum(1 for r in all_records if r["status"] == "DRY_RUN"),
+        }
+        return {"summary": summary, "submissions": sliced}
+
     @app.get("/api/tasks/main-session")
     def api_get_main_session(
         ws: str = Query(...),
@@ -981,6 +1227,8 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
             else ("done" if (hit_tracks or submissions_list or bisected_cnt > 0) else "idle")
         )
 
+        task_submissions = _collect_task_submissions(ws_info.ws_id, ws_dir, task_rec, result_summary=result_summary)
+
         return {
             "ws_id": ws_info.ws_id,
             "task_id": task_rec["task_id"] if task_rec else task_id,
@@ -1011,13 +1259,14 @@ def register_combat_routes(app: FastAPI, runtime: ObservatoryRuntime) -> None:
                 "delivery": {
                     "status": stage_delivery_status,
                     "bisected": bisected_cnt,
-                    "submitted": len(submissions_list),
+                    "submitted": len(task_submissions),
                     "hit_tracks": len(hit_tracks),
                     "blocked_reason": blocked_reasons[0] if blocked_reasons else None,
                     "dry_run": bool(result_summary.get("dry_run")) if isinstance(result_summary, dict) and "dry_run" in result_summary else None,
                 },
             },
             "workers": workers,
+            "submissions": task_submissions,
             "events": events[:80],
             "raw_log_stats": {
                 "total_lines": len(raw_console_lines),

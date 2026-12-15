@@ -250,6 +250,10 @@ class TestObservatoryWebAPI(unittest.TestCase):
         self.assertEqual(apr_dry.status_code, 200)
         self.assertEqual(apr_dry.json()["status"], "APPROVED")
 
+        subs_r = self.client.get("/api/submissions")
+        self.assertEqual(subs_r.status_code, 200)
+        self.assertGreaterEqual(subs_r.json()["summary"]["total"], 1)
+
         adv = self.client.post("/api/findings/FND-TEST01/advisory-check", params={"ws": "run_a"})
         self.assertEqual(adv.status_code, 200)
 
