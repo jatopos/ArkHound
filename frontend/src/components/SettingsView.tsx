@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Box,
   Check,
-  CheckCircle2,
   Eye,
   EyeOff,
   Loader2,
@@ -11,9 +10,7 @@ import {
   RefreshCw,
   Save,
   Sparkles,
-  Trash2,
   X,
-  XCircle,
 } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
@@ -845,138 +842,67 @@ export function SettingsView({ onSettingsSaved }: Props) {
         </section>
 
         <section className="studio-card p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-[#18181b]">{t('secPaths')}</h3>
+          <h3 className="text-sm font-semibold text-[#18181b]">
+            {isZh ? '审计预算与基线参数' : 'Budget & Baseline Defaults'}
+          </h3>
+          <p className="text-xs text-[#78716c]">
+            {isZh
+              ? 'OpenHarmony 本地源码路径与仓库列表已统一移至「代码仓资产」页面管理。'
+              : 'Local OpenHarmony source root & repos are managed under Repository Assets.'}
+          </p>
           <div className="space-y-2.5 text-xs">
             <label className="block">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] text-[#78716c]">ohos_source_root</span>
-                <span className={`inline-flex items-center gap-1 font-mono text-[10px] ${settings.ohos_source_exists ? 'text-[#157a54]' : 'text-[#b83b24]'}`}>
-                  {settings.ohos_source_exists ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
-                  {settings.ohos_source_exists ? t('pathOk') : t('pathMissing')}
-                </span>
-              </div>
+              <span className="text-[11px] text-[#78716c]">{isZh ? '默认基线 Tag (release_tag)' : 'release_tag'}</span>
               <input
-                value={settings.ohos_source_root}
-                onChange={(e) => setSettings({ ...settings, ohos_source_root: e.target.value })}
+                value={settings.release_tag}
+                onChange={(e) => setSettings({ ...settings, release_tag: e.target.value })}
                 className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
               />
             </label>
-            <label className="block">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] text-[#78716c]">sepolicy_root</span>
-                <span className={`font-mono text-[10px] ${settings.sepolicy_exists ? 'text-[#157a54]' : 'text-[#b83b24]'}`}>
-                  {settings.sepolicy_exists ? t('pathOk') : t('pathMissing')}
-                </span>
-              </div>
-              <input
-                value={settings.sepolicy_root}
-                onChange={(e) => setSettings({ ...settings, sepolicy_root: e.target.value })}
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
-              />
-            </label>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2.5">
               <label className="block">
-                <span className="text-[11px] text-[#78716c]">release_tag</span>
+                <span className="text-[11px] text-[#78716c]">{isZh ? '预算上限 ($)' : 'Max USD'}</span>
                 <input
-                  value={settings.release_tag}
-                  onChange={(e) => setSettings({ ...settings, release_tag: e.target.value })}
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
+                  type="number"
+                  value={settings.budget.max_total_usd}
+                  onChange={(e) =>
+                    setSettings({ ...settings, budget: { ...settings.budget, max_total_usd: Number(e.target.value) } })
+                  }
+                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
                 />
               </label>
               <label className="block">
-                <span className="text-[11px] text-[#78716c]">预算上限($) / 并发数</span>
-                <div className="mt-1 grid grid-cols-2 gap-1.5">
-                  <input
-                    type="number"
-                    value={settings.budget.max_total_usd}
-                    onChange={(e) =>
-                      setSettings({ ...settings, budget: { ...settings.budget, max_total_usd: Number(e.target.value) } })
-                    }
-                    className="w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
-                  />
-                  <input
-                    type="number"
-                    value={settings.budget.max_concurrency}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        budget: { ...settings.budget, max_concurrency: Number(e.target.value) },
-                      })
-                    }
-                    className="w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
-                  />
-                </div>
+                <span className="text-[11px] text-[#78716c]">{isZh ? '默认并发数' : 'Concurrency'}</span>
+                <input
+                  type="number"
+                  value={settings.budget.max_concurrency}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      budget: { ...settings.budget, max_concurrency: Number(e.target.value) },
+                    })
+                  }
+                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-[#78716c]">{isZh ? '单节点最大轮次' : 'Max Turns'}</span>
+                <input
+                  type="number"
+                  value={settings.budget.max_worker_turns}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      budget: { ...settings.budget, max_worker_turns: Number(e.target.value) },
+                    })
+                  }
+                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                />
               </label>
             </div>
           </div>
         </section>
       </div>
-
-      {/* 3. Target Repos */}
-      <section className="studio-card p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-[#18181b]">
-            {t('secRepos')} ({settings.repos.length})
-          </h3>
-          <button
-            onClick={() =>
-              setSettings({
-                ...settings,
-                repos: [...settings.repos, { name: 'new_repo', rel_path: 'foundation/new_repo', archetype: 'SA_IPC' }],
-              })
-            }
-            className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-[#faf8f4] px-2.5 py-1 text-xs font-medium hover:bg-white"
-          >
-            <Plus className="h-3.5 w-3.5" /> {t('addRepo')}
-          </button>
-        </div>
-
-        <div className="space-y-2">
-          {settings.repos.map((r, idx) => (
-            <div key={idx} className="grid grid-cols-1 items-center gap-2 font-mono text-xs sm:grid-cols-12">
-              <input
-                value={r.name}
-                onChange={(e) => {
-                  const next = [...settings.repos];
-                  next[idx] = { ...r, name: e.target.value };
-                  setSettings({ ...settings, repos: next });
-                }}
-                className="rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 sm:col-span-4"
-              />
-              <input
-                value={r.rel_path}
-                onChange={(e) => {
-                  const next = [...settings.repos];
-                  next[idx] = { ...r, rel_path: e.target.value };
-                  setSettings({ ...settings, repos: next });
-                }}
-                className="rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 sm:col-span-5"
-              />
-              <select
-                value={r.archetype}
-                onChange={(e) => {
-                  const next = [...settings.repos];
-                  next[idx] = { ...r, archetype: e.target.value };
-                  setSettings({ ...settings, repos: next });
-                }}
-                className="rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 sm:col-span-2"
-              >
-                {['SA_IPC', 'DSOFTBUS_NET', 'MEDIA_PARSER', 'ENGINE_SUBDIR'].map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
-                ))}
-              </select>
-              <button
-                onClick={() => setSettings({ ...settings, repos: settings.repos.filter((_, i) => i !== idx) })}
-                className="flex items-center justify-center rounded border border-[#e6e2d8] p-1.5 text-[#8c857b] hover:border-[#b83b24] hover:text-[#b83b24] sm:col-span-1"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
-        </div>
-      </section>
     </div>
   );
 }
