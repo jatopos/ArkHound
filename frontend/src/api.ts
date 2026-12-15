@@ -78,7 +78,15 @@ export const api = {
   graph: (ws: string, repo?: string, limit = 120) => fetchJson<GraphData>('/api/graph', { ws, repo, limit }),
   nodes: (
     ws: string,
-    opts?: { repo?: string; archetype?: string; status?: string; pre_auth?: boolean; q?: string; limit?: number }
+    opts?: {
+      repo?: string;
+      archetype?: string;
+      status?: string;
+      focus?: 'all' | 'audited' | 'hits' | 'unvisited';
+      pre_auth?: boolean;
+      q?: string;
+      limit?: number;
+    }
   ) => fetchJson<NodesResponse>('/api/nodes', { ws, ...opts }),
   nodeDetail: (ws: string, nodeId: string) =>
     fetchJson<NodeDetail>(`/api/nodes/${encodeURIComponent(nodeId)}`, { ws }),

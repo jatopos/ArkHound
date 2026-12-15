@@ -911,6 +911,7 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
         repo: str | None = Query(default=None),
         archetype: str | None = Query(default=None),
         status: str | None = Query(default=None),
+        focus: str | None = Query(default=None, pattern="^(all|audited|hits|unvisited)$"),
         pre_auth: bool = Query(default=False),
         q: str | None = Query(default=None),
         limit: int = Query(default=120, ge=1, le=500),
@@ -919,31 +920,74 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
         info = runtime.get_workspace(ws)
         conn = runtime._connect_ro(info.db_path)
         try:
-            clauses: list[str] = []
-            params: list[Any] = []
+            base_clauses: list[str] = []
+            base_params: list[Any] = []
             if repo:
-                clauses.append("repo = ?")
-                params.append(repo)
+                base_clauses.append("repo = ?")
+                base_params.append(repo)
             if archetype:
-                clauses.append("archetype = ?")
-                params.append(archetype)
+                base_clauses.append("archetype = ?")
+                base_params.append(archetype)
+            if pre_auth:
+                base_clauses.append("pre_auth_reads > 0")
+            if q:
+                base_clauses.append("(file_path LIKE ? OR symbol LIKE ? OR module_group LIKE ?)")
+                like = f"%{q}%"
+                base_params.extend([like, like, like])
+            base_where = f"WHERE {' AND '.join(base_clauses)}" if base_clauses else ""
+
+            # Status breakdown counts across base filter (used for human-friendly tabs)
+            cnt_row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS all_count,
+                    SUM(CASE WHEN status IN ('CONFIRMED', 'CANDIDATE') THEN 1 ELSE 0 END) AS hits_count,
+                    SUM(CASE WHEN status != 'UNVISITED' THEN 1 ELSE 0 END) AS audited_count,
+                    SUM(CASE WHEN status = 'UNVISITED' THEN 1 ELSE 0 END) AS unvisited_count
+                FROM surface_nodes
+                {base_where}
+                """,
+                base_params,
+            ).fetchone()
+            status_counts = {
+                "all": int(cnt_row["all_count"] or 0),
+                "hits": int(cnt_row["hits_count"] or 0),
+                "audited": int(cnt_row["audited_count"] or 0),
+                "unvisited": int(cnt_row["unvisited_count"] or 0),
+            }
+
+            clauses = list(base_clauses)
+            params = list(base_params)
             if status:
                 clauses.append("status = ?")
                 params.append(status)
-            if pre_auth:
-                clauses.append("pre_auth_reads > 0")
-            if q:
-                clauses.append("(file_path LIKE ? OR symbol LIKE ? OR module_group LIKE ?)")
-                like = f"%{q}%"
-                params.extend([like, like, like])
+            elif focus == "hits":
+                clauses.append("status IN ('CONFIRMED', 'CANDIDATE')")
+            elif focus == "audited":
+                clauses.append("status != 'UNVISITED'")
+            elif focus == "unvisited":
+                clauses.append("status = 'UNVISITED'")
             where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
             total = int(conn.execute(f"SELECT COUNT(*) FROM surface_nodes {where}", params).fetchone()[0])
             rows = conn.execute(
                 f"""
-                SELECT * FROM surface_nodes
+                SELECT s.*,
+                       (SELECT COUNT(*) FROM findings f WHERE f.node_id = s.node_id) AS finding_count,
+                       (SELECT COUNT(*) FROM findings f WHERE f.node_id = s.node_id AND f.falsify_verdict = 'SURVIVED') AS survived_count
+                FROM surface_nodes s
                 {where}
-                ORDER BY priority_score DESC, updated_at DESC
+                ORDER BY
+                    CASE s.status
+                        WHEN 'CONFIRMED' THEN 0
+                        WHEN 'CANDIDATE' THEN 1
+                        WHEN 'FALSIFIED' THEN 2
+                        WHEN 'AUDITED_CLEAN' THEN 3
+                        WHEN 'TRIAGED' THEN 4
+                        ELSE 5
+                    END,
+                    s.priority_score DESC,
+                    s.updated_at DESC
                 LIMIT ? OFFSET ?
                 """,
                 [*params, limit, offset],
@@ -955,6 +999,8 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
                 d["selinux_callers"] = json.loads(d["selinux_callers"] or "[]")
                 d["auth_summary"] = json.loads(d["auth_summary"] or "{}")
                 d["privilege_delta"] = bool(d["privilege_delta"])
+                d["finding_count"] = int(d.get("finding_count") or 0)
+                d["survived_count"] = int(d.get("survived_count") or 0)
                 nodes.append(d)
 
             div_rows = conn.execute(
@@ -966,7 +1012,7 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
                 FROM surface_nodes
                 {where}
                 GROUP BY file_path
-                ORDER BY covered DESC, total DESC
+                ORDER BY covered DESC, max_priority DESC, total DESC
                 LIMIT 18
                 """,
                 params,
@@ -975,6 +1021,7 @@ def create_app(config_path: Path | None = None, runs_dir: Path | None = None) ->
             return {
                 "ws_id": info.ws_id,
                 "total": total,
+                "status_counts": status_counts,
                 "nodes": nodes,
                 "file_diversity": [dict(r) for r in div_rows],
             }

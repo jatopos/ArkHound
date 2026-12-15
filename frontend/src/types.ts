@@ -428,6 +428,8 @@ export interface SurfaceNodeRow {
   status: string;
   assigned_tier: number;
   updated_at: number;
+  finding_count?: number;
+  survived_count?: number;
 }
 
 export interface FileDiversityItem {
@@ -440,6 +442,12 @@ export interface FileDiversityItem {
 export interface NodesResponse {
   ws_id: string;
   total: number;
+  status_counts?: {
+    all: number;
+    hits: number;
+    audited: number;
+    unvisited: number;
+  };
   nodes: SurfaceNodeRow[];
   file_diversity: FileDiversityItem[];
 }
