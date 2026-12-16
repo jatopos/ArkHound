@@ -83,7 +83,7 @@
   <circle cx="566" cy="492" r="135" fill="url(#originGlow)"/>
   <circle cx="1104" cy="142" r="145" fill="url(#targetGlow)"/>
 
-  <!-- Subtle Active SLAM Coordinate Radar Arcs (Background Texture) -->
+  <!-- Subtle Boundary Atlas Coordinate Radar Arcs (Background Texture) -->
   <g fill="none" stroke="#1e293b" opacity="0.45">
     <circle cx="845" cy="320" r="140" stroke-width="0.8" stroke-dasharray="3 6"/>
     <circle cx="845" cy="320" r="240" stroke-width="0.8" stroke-dasharray="2 8"/>
@@ -92,56 +92,56 @@
 
   <!-- ================= LEFT HERO TYPOGRAPHY ================= -->
   <!-- Eyebrow Micro Tag -->
-  <text x="64" y="136" class="mono" font-size="11.5" font-weight="600" letter-spacing="2.4" fill="#64748b">OPENHARMONY CYBERNETIC ENGINE · v0.9.1</text>
+  <text x="64" y="136" class="mono" font-size="11.5" font-weight="600" letter-spacing="2.4" fill="#64748b">OPENHARMONY SOURCE HUNTING ENGINE · v0.9.1</text>
 
   <!-- Main Spaced Title -->
   <text x="60" y="214" class="sans" font-size="60" font-weight="700" letter-spacing="10" fill="url(#titleGrad)">ARKHOUND</text>
 
   <!-- Two-line Subtitle -->
-  <text x="64" y="264" class="sans" font-size="22" font-weight="500" fill="#e2e8f0">AI Autonomous Source Auditing Agent</text>
-  <text x="64" y="297" class="sans" font-size="22" font-weight="500" fill="url(#subAccent)">Active SLAM × Minimal-Intrusion Harness</text>
+  <text x="64" y="264" class="sans" font-size="22" font-weight="500" fill="#e2e8f0">Autonomous OpenHarmony C/C++ Auditing</text>
+  <text x="64" y="297" class="sans" font-size="22" font-weight="500" fill="url(#subAccent)">Boundary Atlas × Cold-Bench Adjudication</text>
 
   <!-- Minimal Accent Rule -->
   <rect x="64" y="332" width="54" height="2" rx="1" fill="#2dd4bf" opacity="0.8"/>
 
-  <!-- 3 Core Primitive Pillars (CAIRN-style Minimal Legend) -->
-  <!-- Pillar 1: MAP (∀) -->
+  <!-- 3 Core ArkTrace Pillars -->
+  <!-- Pillar 1: ATLAS -->
   <g transform="translate(64, 378)">
     <circle cx="12" cy="14" r="11" fill="#0c2635" stroke="#38bdf8" stroke-width="1.3"/>
     <circle cx="12" cy="14" r="3.6" fill="#38bdf8"/>
-    <text x="34" y="10" class="mono" font-size="12" font-weight="700" letter-spacing="1.2" fill="#38bdf8">SLAM (∀)</text>
-    <text x="34" y="27" class="sans" font-size="11.5" fill="#94a3b8">Zero-token cartography.</text>
-    <text x="34" y="43" class="sans" font-size="11.5" fill="#64748b">Trust-boundary frontier.</text>
+    <text x="34" y="10" class="mono" font-size="12" font-weight="700" letter-spacing="1.2" fill="#38bdf8">ATLAS</text>
+    <text x="34" y="27" class="sans" font-size="11.5" fill="#94a3b8">Zero-token terrain.</text>
+    <text x="34" y="43" class="sans" font-size="11.5" fill="#64748b">IPC &amp; SELinux boundaries.</text>
   </g>
 
   <line x1="238" y1="382" x2="238" y2="424" stroke="#1e293b" stroke-width="1"/>
 
-  <!-- Pillar 2: AUDIT (∃) -->
+  <!-- Pillar 2: HUNT -->
   <g transform="translate(254, 378)">
     <circle cx="12" cy="14" r="11" fill="#181b3a" stroke="#818cf8" stroke-width="1.3"/>
     <polygon points="12,7 16,14 12,21 8,14" fill="#a5b4fc"/>
-    <text x="34" y="10" class="mono" font-size="12" font-weight="700" letter-spacing="1.2" fill="#a5b4fc">AUDIT (∃)</text>
-    <text x="34" y="27" class="sans" font-size="11.5" fill="#94a3b8">Parallel native tools.</text>
-    <text x="34" y="43" class="sans" font-size="11.5" fill="#64748b">Grounded evidence.</text>
+    <text x="34" y="10" class="mono" font-size="12" font-weight="700" letter-spacing="1.2" fill="#a5b4fc">HUNT</text>
+    <text x="34" y="27" class="sans" font-size="11.5" fill="#94a3b8">Light-Rein kernel.</text>
+    <text x="34" y="43" class="sans" font-size="11.5" fill="#64748b">Split-Rail ledger.</text>
   </g>
 
   <line x1="414" y1="382" x2="414" y2="424" stroke="#1e293b" stroke-width="1"/>
 
-  <!-- Pillar 3: FALSIFY & BISECT -->
+  <!-- Pillar 3: ADJUDICATE -->
   <g transform="translate(430, 378)">
     <circle cx="12" cy="14" r="11" fill="#291d0e" stroke="#f59e0b" stroke-width="1.3"/>
     <path d="M 12 7 L 14 12 L 19 14 L 14 16 L 12 21 L 10 16 L 5 14 L 10 12 Z" fill="#fbbf24"/>
-    <text x="34" y="10" class="mono" font-size="12" font-weight="700" letter-spacing="1.2" fill="#fbbf24">FALSIFY</text>
-    <text x="34" y="27" class="sans" font-size="11.5" fill="#94a3b8">Cold-start disproof.</text>
-    <text x="34" y="43" class="sans" font-size="11.5" fill="#64748b">O(log k) Git bisect.</text>
+    <text x="34" y="10" class="mono" font-size="12" font-weight="700" letter-spacing="1.2" fill="#fbbf24">ADJUDICATE</text>
+    <text x="34" y="27" class="sans" font-size="11.5" fill="#94a3b8">Cold-Bench disproof.</text>
+    <text x="34" y="43" class="sans" font-size="11.5" fill="#64748b">Chrono-Bisect L2.</text>
   </g>
 
   <!-- Bottom Motto -->
-  <text x="64" y="514" class="mono" font-size="12.5" font-weight="600" letter-spacing="3.5" fill="#64748b">
-    MAP.  AUDIT.  FALSIFY.  <tspan fill="#38bdf8">PINPOINT.</tspan>
+  <text x="64" y="514" class="mono" font-size="12.5" font-weight="600" letter-spacing="3.2" fill="#64748b">
+    ATLAS.  HUNT.  DISPROVE.  <tspan fill="#38bdf8">ATTRIBUTE.</tspan>
   </text>
 
-  <!-- ================= RIGHT LUMINOUS CYBERNETIC CONSTELLATION GRAPH ================= -->
+  <!-- ================= RIGHT LUMINOUS BOUNDARY CONSTELLATION GRAPH ================= -->
   <!-- Background Unexplored / Secondary Exploration Mesh Edges -->
   <g stroke="#29384d" stroke-width="1.25" fill="none" opacity="0.72">
     <!-- Lower mesh -->
@@ -238,8 +238,8 @@
     <circle cx="1094" cy="282" r="9" fill="#1c1509" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="2.5 2"/>
     <circle cx="1094" cy="282" r="3.6" fill="#fbbf24"/>
   </g>
-  <text x="920" y="132" text-anchor="end" class="mono" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#fbbf24" opacity="0.92">O(log k) BISECT</text>
-  <text x="920" y="146" text-anchor="end" class="sans" font-size="10" fill="#94a3b8">Commit attribution</text>
+  <text x="920" y="132" text-anchor="end" class="mono" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#fbbf24" opacity="0.92">CHRONO-BISECT</text>
+  <text x="920" y="146" text-anchor="end" class="sans" font-size="10" fill="#94a3b8">O(log k) commit origin</text>
 
   <!-- Active Winning Path Intermediate Nodes -->
   <g filter="url(#softGlow)">
@@ -278,8 +278,8 @@
     <circle cx="566" cy="492" r="12" fill="#0c2a44" stroke="#38bdf8" stroke-width="2" filter="url(#nodeGlow)"/>
     <circle cx="566" cy="492" r="5.5" fill="#7dd3fc"/>
     <circle cx="566" cy="492" r="2.4" fill="#ffffff"/>
-    <text x="588" y="538" class="mono" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#38bdf8">SURFACE (∀)</text>
-    <text x="588" y="553" class="sans" font-size="10.5" fill="#64748b">Trust-boundary frontier</text>
+    <text x="588" y="538" class="mono" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#38bdf8">BOUNDARY ATLAS</text>
+    <text x="588" y="553" class="sans" font-size="10.5" fill="#64748b">Static entry terrain</text>
   </g>
 
   <!-- DESTINATION Beacon: ROOT CAUSE (∃) -->

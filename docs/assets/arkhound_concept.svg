@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 780" width="1280" height="780" role="img" aria-label="ArkHound v0.9.1 Cybernetic Architecture Concept Diagram">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 780" width="1280" height="780" role="img" aria-label="ArkHound v0.9.1 ArkTrace Architecture Blueprint">
   <defs>
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#090f1d"/>
@@ -68,23 +68,23 @@
   <!-- Header Banner -->
   <rect x="24" y="18" width="1232" height="66" rx="12" fill="url(#headerGrad)" stroke="#334155" stroke-width="1"/>
   <text x="46" y="47" class="sans title">ArkHound v0.9.1</text>
-  <rect x="274" y="29" width="120" height="22" rx="11" fill="#0f766e" stroke="#2dd4bf" stroke-width="1"/>
-  <text x="334" y="44" text-anchor="middle" class="mono badgeText" fill="#ccfbf1">ACTIVE SLAM</text>
-  <rect x="404" y="29" width="150" height="22" rx="11" fill="#1e3a8a" stroke="#60a5fa" stroke-width="1"/>
-  <text x="479" y="44" text-anchor="middle" class="mono badgeText" fill="#dbeafe">MINIMAL HARNESS</text>
-  <rect x="564" y="29" width="142" height="22" rx="11" fill="#78350f" stroke="#f59e0b" stroke-width="1"/>
-  <text x="635" y="44" text-anchor="middle" class="mono badgeText" fill="#fef3c7">ZERO-BIAS FALSIFY</text>
-  <text x="46" y="70" class="sans subtitle">Cybernetic OpenHarmony C/C++ Source Auditing · Dual-Ledger Coverage (∀) &amp; Grounded Evidence (∃) · O(log k) Git Semantic Archaeology</text>
-  <text x="1234" y="44" text-anchor="end" class="mono muted" fill="#64748b">OpenHarmony v6.0 / v7.0 · Zero-Human Onsite Ready</text>
+  <rect x="274" y="29" width="136" height="22" rx="11" fill="#0f766e" stroke="#2dd4bf" stroke-width="1"/>
+  <text x="342" y="44" text-anchor="middle" class="mono badgeText" fill="#ccfbf1">BOUNDARY ATLAS</text>
+  <rect x="420" y="29" width="146" height="22" rx="11" fill="#1e3a8a" stroke="#60a5fa" stroke-width="1"/>
+  <text x="493" y="44" text-anchor="middle" class="mono badgeText" fill="#dbeafe">LIGHT-REIN KERNEL</text>
+  <rect x="576" y="29" width="126" height="22" rx="11" fill="#78350f" stroke="#f59e0b" stroke-width="1"/>
+  <text x="639" y="44" text-anchor="middle" class="mono badgeText" fill="#fef3c7">COLD-BENCH</text>
+  <text x="46" y="70" class="sans subtitle">ArkTrace Architecture · Boundary Atlas · Split-Rail Ledger · Cold-Bench Adjudication · Chrono-Bisect &amp; Command Console</text>
+  <text x="1234" y="44" text-anchor="end" class="mono muted" fill="#64748b">OpenHarmony v6.0 / v7.0 · CLI + Web Console</text>
 
-  <!-- ================= COLUMN 1: TIER 0 STATIC CARTOGRAPHY ================= -->
+  <!-- ================= COLUMN 1: TIER 0 STATIC BOUNDARY ATLAS ================= -->
   <g filter="url(#softGlow)">
     <rect x="24" y="112" width="330" height="468" rx="14" fill="url(#tealCard)" stroke="#14b8a6" stroke-width="1.5"/>
   </g>
   <rect x="40" y="126" width="108" height="20" rx="10" fill="#134e4a"/>
-  <text x="94" y="140" text-anchor="middle" class="mono badgeText" fill="#5eead4">TIER 0 · 0 TOKEN</text>
-  <text x="40" y="168" class="sans secTitle">OH-TrustSLAM Cartographer</text>
-  <text x="40" y="185" class="sans secSub">Deterministic 5-Layer Surface Mapping</text>
+  <text x="94" y="140" text-anchor="middle" class="mono badgeText" fill="#5eead4">STAGE 0 · 0 TOKEN</text>
+  <text x="40" y="168" class="sans secTitle">Boundary Atlas Engine</text>
+  <text x="40" y="185" class="sans secSub">Deterministic 5-Layer Terrain Cartography</text>
 
   <!-- Layer cards inside Col 1 -->
   <rect x="40" y="200" width="298" height="62" rx="8" fill="#0b1522" stroke="#1e3a4a" stroke-width="1"/>
@@ -112,67 +112,67 @@
   <text x="54" y="540" class="sans cardLine">blob:none-safe churn (&lt;0.2s) + L4b fallback</text>
   <text x="54" y="555" class="mono muted">git log --no-renames &lt;= baseline_ref</text>
 
-  <!-- ================= COLUMN 2: CYBERNETIC CONTROL PLANE ================= -->
+  <!-- ================= COLUMN 2: SPLIT-RAIL LEDGER ================= -->
   <g filter="url(#softGlow)">
     <rect x="410" y="112" width="420" height="468" rx="14" fill="url(#blueCard)" stroke="#38bdf8" stroke-width="1.5"/>
   </g>
-  <rect x="426" y="126" width="166" height="20" rx="10" fill="#0c4a6e"/>
-  <text x="509" y="140" text-anchor="middle" class="mono badgeText" fill="#7dd3fc">CYBERNETIC CONTROLLER</text>
-  <text x="426" y="168" class="sans secTitle">Dual-Ledger State Plane (SQLite WAL)</text>
-  <text x="426" y="185" class="sans secSub">Decouples Frontier Coverage (∀) from Raw Evidence (∃)</text>
+  <rect x="426" y="126" width="154" height="20" rx="10" fill="#0c4a6e"/>
+  <text x="503" y="140" text-anchor="middle" class="mono badgeText" fill="#7dd3fc">SPLIT-RAIL LEDGER</text>
+  <text x="426" y="168" class="sans secTitle">Dual-Track State Store (SQLite WAL)</text>
+  <text x="426" y="185" class="sans secSub">Isolates Terrain Coverage Rail from Grounded Evidence Rail</text>
 
-  <!-- Upper Ledger: Coverage Frontier -->
+  <!-- Upper Ledger: Coverage Rail -->
   <rect x="426" y="200" width="388" height="122" rx="10" fill="#0a1426" stroke="#0284c7" stroke-width="1.2"/>
-  <text x="442" y="222" class="sans cardTitle" fill="#38bdf8">Coverage Frontier (∀) · surface_nodes</text>
-  <text x="442" y="242" class="sans cardLine">• Active SLAM Per-File Diversity Decay (-6.0 × file_seen)</text>
-  <text x="442" y="260" class="sans cardLine">• Async Continuous Worker Pool (Zero Batch Barriers)</text>
+  <text x="442" y="222" class="sans cardTitle" fill="#38bdf8">Rail A · Terrain Coverage (surface_nodes)</text>
+  <text x="442" y="242" class="sans cardLine">• Same-File Cooldown Decay (-6.0 × file_seen)</text>
+  <text x="442" y="260" class="sans cardLine">• Async Continuous Pool + Deep Re-Explore (+10)</text>
   <text x="442" y="278" class="sans cardLine">• Module-Cluster Prefix Affinity (KV Cache Reuse)</text>
   <text x="442" y="296" class="mono muted">UNVISITED → TRIAGED → CANDIDATE → CONFIRMED / CLEAN</text>
-  <text x="442" y="312" class="mono muted">ZeroStrategyWatchdog: crash recovery &amp; budget halt</text>
+  <text x="442" y="312" class="mono muted">Watchdog crash recovery &amp; budget checkpointing</text>
 
   <!-- Observer Bridge -->
   <rect x="426" y="335" width="388" height="60" rx="9" fill="#0f2537" stroke="#22d3ee" stroke-width="1.2"/>
-  <text x="620" y="355" text-anchor="middle" class="sans cardTitle" fill="#67e8f9">Deterministic Observer Grounding Gate</text>
+  <text x="620" y="355" text-anchor="middle" class="sans cardTitle" fill="#67e8f9">Baseline Anchor Gate (Observer)</text>
   <text x="620" y="373" text-anchor="middle" class="sans cardLine">Verify file:line in baseline · Reject out-of-scope · Snap comments</text>
   <text x="620" y="388" text-anchor="middle" class="mono muted">Truncated JSON salvage · Zero hallucinated refs</text>
 
-  <!-- Lower Ledger: Evidence & Findings -->
+  <!-- Lower Ledger: Evidence Rail -->
   <rect x="426" y="408" width="388" height="156" rx="10" fill="#0a1426" stroke="#3b82f6" stroke-width="1.2"/>
-  <text x="442" y="430" class="sans cardTitle" fill="#60a5fa">Grounded Evidence &amp; Findings (∃)</text>
-  <text x="442" y="450" class="sans cardLine">• evidence_ledger: append-only raw file:line observations</text>
-  <text x="442" y="468" class="sans cardLine">• findings: root_cause, root_predicate, CWE, verdict</text>
+  <text x="442" y="430" class="sans cardTitle" fill="#60a5fa">Rail B · Grounded Evidence &amp; Findings</text>
+  <text x="442" y="450" class="sans cardLine">• evidence_ledger: append-only raw file:line facts</text>
+  <text x="442" y="468" class="sans cardLine">• findings: Chinese root_cause, predicate, CWE, verdict</text>
   <text x="442" y="486" class="sans cardLine">• llm_telemetry: tokens, cached_ratio, latency, USD cost</text>
   <text x="442" y="504" class="sans cardLine">• variant_hunter: bounded twin-file / sibling expansion</text>
   <rect x="442" y="518" width="356" height="32" rx="6" fill="#132642" stroke="#1d4ed8" stroke-width="1"/>
   <text x="620" y="538" text-anchor="middle" class="mono" font-size="10.2" fill="#93c5fd">JSONL full audit trajectories · Live [METER] cost feedback</text>
 
-  <!-- ================= COLUMN 3: MINIMAL-INTRUSION HARNESS ================= -->
+  <!-- ================= COLUMN 3: LIGHT-REIN KERNEL ================= -->
   <g filter="url(#softGlow)">
     <rect x="886" y="112" width="370" height="468" rx="14" fill="url(#amberCard)" stroke="#f59e0b" stroke-width="1.5"/>
   </g>
-  <rect x="902" y="126" width="182" height="20" rx="10" fill="#78350f"/>
-  <text x="993" y="140" text-anchor="middle" class="mono badgeText" fill="#fde68a">VOI-ROUTER · FREEHAND LOOP</text>
-  <text x="902" y="168" class="sans secTitle">Minimal-Intrusion Execution Pool</text>
+  <rect x="902" y="126" width="196" height="20" rx="10" fill="#78350f"/>
+  <text x="1000" y="140" text-anchor="middle" class="mono badgeText" fill="#fde68a">LIGHT-REIN · TIERED ROUTER</text>
+  <text x="902" y="168" class="sans secTitle">Light-Rein Hunting Kernel</text>
   <text x="902" y="185" class="sans secSub">Anthropic &amp; OpenAI Native Tools · Adaptive 429 Pacing</text>
 
   <!-- Tier 1 -->
   <rect x="902" y="200" width="338" height="72" rx="8" fill="#14110d" stroke="#92400e" stroke-width="1"/>
-  <text x="916" y="220" class="sans cardTitle" fill="#fbbf24">Tier 1 · Zero-Tool Batch Triage</text>
+  <text x="916" y="220" class="sans cardTitle" fill="#fbbf24">Tier 1 · Zero-Tool Batch Screening</text>
   <text x="916" y="238" class="sans cardLine">5-in-1 screening of short boilerplate IPC wrappers</text>
-  <text x="916" y="256" class="mono muted">Fast CLEAN pruning · Preserves suspect nodes</text>
+  <text x="916" y="256" class="mono muted">Fast CLEAN pruning · Escalates suspect nodes</text>
 
   <!-- Tier 2 -->
   <rect x="902" y="284" width="338" height="122" rx="8" fill="#14110d" stroke="#d97706" stroke-width="1.2"/>
-  <text x="916" y="304" class="sans cardTitle" fill="#fbbf24">Tier 2 · Deep Interprocedural Audit</text>
+  <text x="916" y="304" class="sans cardTitle" fill="#fbbf24">Tier 2 · Deep Interprocedural Hunt</text>
   <text x="916" y="322" class="sans cardLine">• 3–6× Parallel Native Tools (Anthropic / OpenAI)</text>
-  <text x="916" y="340" class="sans cardLine">• IDE Peek find_definition (inline C++ + 16L body)</text>
+  <text x="916" y="340" class="sans cardLine">• Inline C++ Definition Preview (≤16L snippet)</text>
   <text x="916" y="358" class="sans cardLine">• Rolling KV Cache + thinking: disabled | hybrid | auto</text>
   <text x="916" y="376" class="sans cardLine">• Self-managed prune_context + 1-turn JSON repair</text>
   <text x="916" y="394" class="mono muted">read_lines · search_code · find_callers · git_blame</text>
 
   <!-- Tier 3 -->
   <rect x="902" y="418" width="338" height="146" rx="8" fill="#1b120c" stroke="#f97316" stroke-width="1.4"/>
-  <text x="916" y="440" class="sans cardTitle" fill="#fb923c">Tier 3 · Cold-Start Adversarial Falsifier</text>
+  <text x="916" y="440" class="sans cardTitle" fill="#fb923c">Tier 3 · Cold-Bench Adjudication</text>
   <text x="916" y="458" class="sans cardLine">Zero prior chat history · Disprove-first protocol</text>
   <text x="916" y="476" class="sans cardLine">• Filters speculative drafts (&lt;0.50 conf in onsite)</text>
   <text x="916" y="494" class="sans cardLine">• Checks hidden guards, locks, caller boundaries</text>
@@ -188,35 +188,35 @@
   <g filter="url(#softGlow)">
     <rect x="24" y="614" width="1232" height="146" rx="14" fill="url(#violetCard)" stroke="#8b5cf6" stroke-width="1.5"/>
   </g>
-  <text x="42" y="640" class="sans secTitle" fill="#ddd6fe">Precision Ranking, Lazy Git Archaeology &amp; Autonomous Competition / Governance Output</text>
+  <text x="42" y="640" class="sans secTitle" fill="#ddd6fe">Precision Ranking, Chrono-Bisect &amp; Command Console Delivery</text>
 
   <!-- Bottom Box 1 -->
   <rect x="42" y="654" width="280" height="90" rx="9" fill="#100e1e" stroke="#6d28d9" stroke-width="1"/>
-  <text x="56" y="675" class="sans cardTitle" fill="#c4b5fd">1. Onsite Precision Re-Ranker</text>
+  <text x="56" y="675" class="sans cardTitle" fill="#c4b5fd">1. Precision Re-Ranker</text>
   <text x="56" y="694" class="sans cardLine">Soft file-repeat decay (-0.03·k)</text>
   <text x="56" y="711" class="sans cardLine">Server-vs-Client &amp; Primary-vs-Fallback</text>
   <text x="56" y="728" class="mono muted">Cross-wave file:line dedup (±3L)</text>
 
   <!-- Bottom Box 2 -->
   <rect x="348" y="654" width="280" height="90" rx="9" fill="#100e1e" stroke="#6d28d9" stroke-width="1"/>
-  <text x="362" y="675" class="sans cardTitle" fill="#c4b5fd">2. Lazy SemBisect-Blame (L2)</text>
-  <text x="362" y="694" class="sans cardLine">Triggered ONLY after L1 Track hit</text>
-  <text x="362" y="711" class="sans cardLine">O(log k) rename &amp; symbol-anchored bisect</text>
-  <text x="362" y="728" class="mono muted">blob:none-safe + AdvisoryMirror dedup</text>
+  <text x="362" y="675" class="sans cardTitle" fill="#c4b5fd">2. Chrono-Bisect &amp; .git Hydration</text>
+  <text x="362" y="694" class="sans cardLine">On-demand L2 O(log k) bisect + (+5) rounds</text>
+  <text x="362" y="711" class="sans cardLine">Auto/manual .git cache for tar.gz sources</text>
+  <text x="362" y="728" class="mono muted">AdvisoryMirror dedup + upstream check</text>
 
   <!-- Bottom Box 3 -->
   <rect x="654" y="654" width="286" height="90" rx="9" fill="#100e1e" stroke="#6d28d9" stroke-width="1"/>
-  <text x="668" y="675" class="sans cardTitle" fill="#c4b5fd">3. Competition Orchestrator</text>
-  <text x="668" y="694" class="sans cardLine">compete-all --live (0-Human Contest)</text>
+  <text x="668" y="675" class="sans cardTitle" fill="#c4b5fd">3. Progressive L1 → L2 → L3 Ops</text>
+  <text x="668" y="694" class="sans cardLine">Manual / Auto submit + cooldown resume</text>
   <text x="668" y="711" class="sans cardLine">X25519+AES-GCM · trackId L1 → L2 → L3</text>
-  <text x="668" y="728" class="mono muted">Cooldown / Lock / Trap guards enforced</text>
+  <text x="668" y="728" class="mono muted">Strict platform lock / ban guardrails</text>
 
   <!-- Bottom Box 4 -->
   <rect x="966" y="654" width="272" height="90" rx="9" fill="#100e1e" stroke="#6d28d9" stroke-width="1"/>
-  <text x="980" y="675" class="sans cardTitle" fill="#c4b5fd">4. Portfolio &amp; Observatory</text>
-  <text x="980" y="694" class="sans cardLine">TrustChainAnalyzer cross-repo chains</text>
-  <text x="980" y="711" class="sans cardLine">Top-3 Portfolio + PII Sanitizer gate</text>
-  <text x="980" y="728" class="mono muted">Single-file HTML Dashboard &amp; Eval</text>
+  <text x="980" y="675" class="sans cardTitle" fill="#c4b5fd">4. ArkHound Command Console</text>
+  <text x="980" y="694" class="sans cardLine">Global Commander Chat (14 native tools)</text>
+  <text x="980" y="711" class="sans cardLine">Task Rooms (#1..#N) · Bilingual Reports</text>
+  <text x="980" y="728" class="mono muted">TrustChain + PII-sanitized ZIP delivery</text>
 
   <!-- ================= CONNECTING ARROWS ================= -->
   <!-- Col 1 -> Col 2 (Surface Nodes) -->
