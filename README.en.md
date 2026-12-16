@@ -25,6 +25,7 @@
 
 <p>
   <a href="#core-engineering-architecture">Architecture</a> ·
+  <a href="#three-task-modes">Task Modes</a> ·
   <a href="#system-architecture-blueprint">Blueprint</a> ·
   <a href="#operations-console">Operations Console</a> ·
   <a href="#representative-benchmark-results">Benchmarks</a> ·
@@ -85,6 +86,18 @@ Engineered around C++ audit economics and deterministic coordinate verification 
 - **$O(\log k)$ Semantic Git Bisect**: Given a grounded L1 coordinate and root-cause predicate, bisects Git history across file renames and function symbol anchors to pinpoint the introducing commit (L2), pairing PR merges with author commits and supporting unlimited `+5` progressive L2/L3 exploration rounds.
 - **Zero-Pollution `.git` Hydration for Full `tar.gz` Archives**: For official gitless OpenHarmony source tarballs, triggering L2 bisect or PR-Delta automatically runs `git clone --no-checkout` into a shared `.arkhound_git_cache/<repo>` without touching the extracted source tree—also triggerable manually from the console or global chat.
 - **Advisory Deduplication, Capability Chains & Sanitized Delivery**: Produces native bilingual Chinese/English reports with per-workspace caching, backed by `AdvisoryMirror` deduplication, `TrustChainAnalyzer` cross-repo capability chaining, `PortfolioOptimizer` selection, and `PIISanitizer` zero-leak ZIP packaging.
+
+---
+
+## Three Task Modes
+
+ArkHound streamlines white-box auditing and arena operations into three ready-to-run task modes, launchable directly from the console's **New Combat Task** dialog or natural-language chat:
+
+| Task Mode | Best For | How to Launch | Core Execution Workflow |
+| --- | --- | --- | --- |
+| **1. Quick Start (`prompt`)** | Ad-hoc investigations & natural-language dispatch | One plain-language prompt box—zero extra fields | Automatically parses intent, matches the target repository, subdirectory, or challenge ID, and starts auditing immediately (e.g., *"Hunt concurrency races and null derefs in `multimedia_audio_framework`"* or *"Solve `#154 ecmascript/containers` with manual submission"*) |
+| **2. 0day Mining (`0day`)** | Deep unknown-vulnerability hunting & release diffs | Pick a repository (optional subdirectory; defaults to full repo) | Runs the complete 5-layer zero-token dissector → tiered cross-function deep audit → isolated guard verification, with PR-Delta diff scoping, bounded variant expansion, and one-click **Continue Exploring L1 (+10)** deep passes |
+| **3. Nday Contest (`nday`)** | Timed OpenHarmony CTF tracks & baseline attribution | Auto-matches challenge ID from repo/subdir or launches from **Contest Ops** | Grounds coordinates against `v6.0 / v7.0` release tags with precision re-ranking; supports **Manual** and **Auto** submission (automatically waiting through cooldowns and resuming), progressive **L1 → L2 → L3** delivery, and unlimited **`+5`** L2/L3 expansion rounds |
 
 ---
 
