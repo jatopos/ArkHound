@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
@@ -620,9 +619,11 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
         {/* Chat Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#121b1a] text-[#f8fafa]">
-              <Bot className="h-4 w-4" />
-            </div>
+            <img
+              src="/arkhound_icon.svg?v=1.0.0-celadon"
+              alt="ArkHound"
+              className="h-7 w-7 shrink-0 rounded-md border border-[#c4d2ce]"
+            />
             <div className="min-w-0">
               <div className="truncate text-xs font-bold text-[#121b1a]">
                 {activeChat?.title || (isZh ? 'ArkHound 全局总控对话' : 'ArkHound Global Commander')}
@@ -661,9 +662,11 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
           ) : messages.length === 0 && !streaming ? (
             <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center space-y-5 py-6">
               <div className="text-center space-y-1.5">
-                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#121b1a] text-[#f8fafa] shadow-xs">
-                  <Bot className="h-6 w-6" />
-                </div>
+                <img
+                  src="/arkhound_icon.svg?v=1.0.0-celadon"
+                  alt="ArkHound"
+                  className="mx-auto h-12 w-12 rounded-xl border border-[#c4d2ce] shadow-xs"
+                />
                 <h3 className="font-editorial text-lg font-bold text-[#121b1a]">
                   {isZh ? 'ArkHound 全局总控 Agent' : 'ArkHound Global Commander'}
                 </h3>
@@ -717,9 +720,11 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
 
                 return (
                   <div key={m.msg_id} className="flex items-start gap-2.5">
-                    <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#c4d2ce] bg-[#f8fafa] text-[#121b1a]">
-                      <Bot className="h-4 w-4" />
-                    </div>
+                    <img
+                      src="/arkhound_icon.svg?v=1.0.0-celadon"
+                      alt="ArkHound"
+                      className="mt-0.5 h-7 w-7 shrink-0 rounded-md border border-[#c4d2ce]"
+                    />
                     <div className="min-w-0 flex-1 space-y-2">
                       {/* Collapsible Execution Trace */}
                       {hasTrace && (
@@ -842,11 +847,11 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
               {/* Live Streaming Execution Card */}
               {streaming && (
                 <div className="flex items-start gap-2.5">
-                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#1d4f8a] text-white">
+                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0f665d] text-white">
                     <Loader2 className="h-4 w-4 animate-spin" />
                   </div>
-                  <div className="min-w-0 flex-1 rounded-xl border border-[#b3cdee] bg-[#f0f5fc] p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between text-xs font-semibold text-[#174072]">
+                  <div className="min-w-0 flex-1 rounded-xl border border-[#9ed2cb] bg-[#e2f2f0]/65 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs font-semibold text-[#0f665d]">
                       <span className="inline-flex items-center gap-1.5">
                         <Sparkles className="h-3.5 w-3.5" />
                         {liveStatus || (isZh ? '全局总控 Agent 思考中...' : 'Thinking...')}

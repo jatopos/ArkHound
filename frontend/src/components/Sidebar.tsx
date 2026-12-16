@@ -95,7 +95,7 @@ export function Sidebar({ activeTab, onSelectTab, health, dashboard, onNewTask }
       {/* Brand Lockup */}
       <div className="flex items-center gap-3 border-b border-[#d5dfdc] px-4 py-4">
         <img
-          src="/arkhound_icon.svg"
+          src="/arkhound_icon.svg?v=1.0.0-celadon"
           alt="ArkHound"
           className="h-9 w-9 rounded-lg border border-[#c4d2ce]"
         />
