@@ -11,7 +11,7 @@
 *OHOS Surface Dissection · Baseline-Anchored Compute Funnel · Semantic Git Bisect · Tarball `.git` Hydration*
 
 <p>
-  <a href="https://github.com/jatopos/ArkHound"><img src="https://img.shields.io/badge/version-v0.9.1-14b8a6?style=flat-square" alt="Version"></a>
+  <a href="https://github.com/jatopos/ArkHound"><img src="https://img.shields.io/badge/version-v1.0.0-14b8a6?style=flat-square" alt="Version"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
   <a href="https://gitcode.com/openharmony"><img src="https://img.shields.io/badge/OpenHarmony-v6.0%20%7C%20v7.0-0ea5e9?style=flat-square" alt="OpenHarmony"></a>
   <img src="https://img.shields.io/badge/tools-Anthropic%20%26%20OpenAI%20Native-f59e0b?style=flat-square" alt="Native Tools">
@@ -87,14 +87,14 @@ OpenHarmony 系统仓包含数百万行 C/C++ 原生代码，跨越 SELinux 策�
 ## 系统架构蓝图
 
 <div align="center">
-  <img src="docs/assets/arkhound_concept.svg" alt="ArkHound v0.9.1 OpenHarmony Architecture Blueprint" width="100%">
+  <img src="docs/assets/arkhound_concept.svg" alt="ArkHound v1.0.0 OpenHarmony Architecture Blueprint" width="100%">
 </div>
 
 ---
 
 ## 实战控制台
 
-`feat/web-ui` 分支内置 **FastAPI + React 19 + Tailwind** 实战控制台，提供 7 个核心模块（`main` 分支保持纯无前端 CLI 核心）：
+内置 **FastAPI + React 19 + Tailwind** 实战控制台，提供 7 个核心模块（同时完整支持无前端纯 CLI 批跑模式）：
 
 - **战情总览**：运行中任务、累计存活漏洞、节点覆盖率与花费统计，实时同步竞赛排名、解题矩阵、积分走势与赛场播报。
 - **全局总控对话（侧边栏「对话」）**：内置 **14 个控制台原生工具**，一句话完成态势盘点、发起/停止/继续/归档/删除任意 `#编号` 任务、跨任务查漏洞、跑隔离核验与 L2/L3 溯源、直读本地源码、切换源码路径与补齐 `.git`、调整模型与预算；支持多会话置顶/重命名/删除、SSE 实时思考与工具执行卡片、完整 GFM Markdown 渲染及一键跳转作战室。
@@ -125,7 +125,7 @@ ArkHound 坚持 **“所有架构改动均经受控 A/B 对比，负向或零收
 | `v0.9.0` | 克制 Layer 4b 回退 + 重启 `SA_IPC` 批筛 + 回退节点排序折减 | `#151 (69f182c)` 耗时 **`-42.7%`（597s → 342s）**，成本 **`-53.9%`（`$0.136 → $0.063`）**，命中排名 **`#17 → #6`（+11 名）** | **保留** |
 | `v0.9.1` | 信任边界服务端加分排除 `/client/` 目录 | `#141` 命中排名 **`#3 → #2`**（仅次于同文件相邻孪生无锁缺陷） | **保留** |
 
-### 2. `v0.9.1` + `GLM-5.3-Flash` 跨类型代表性实测（零仓库特化）
+### 2. `v1.0.0` 核心引擎 + `GLM-5.3-Flash` 跨类型代表性实测（零仓库特化）
 
 | 目标（OpenHarmony v6.0 基准） | 架构类型 | 审计节点 | 总耗时 | 名义成本 | `find_definition` 命中 | 命中位置 | **排序名次** |
 | --- | --- | ---: | ---: | ---: | ---: | --- | :---: |
@@ -150,10 +150,9 @@ source .venv/bin/activate
 # Windows PowerShell:
 .\.venv\Scripts\Activate.ps1
 
-# 仅 CLI 核心（main 分支）
+# 仅安装 CLI 核心
 pip install -e .
-# 含 Web 实战控制台（feat/web-ui 分支）
-git checkout feat/web-ui
+# 安装完整版本（含 Web 实战控制台）
 pip install -e ".[web]"
 ```
 
@@ -178,7 +177,7 @@ HARMONY_CTF_COOKIE_JAR="~/.cache/harmony_ctf_platform/agent.cookies"
 
 在 `config.yaml` 中指定 `ohos_source_root` 与 `sepolicy_root`（也可启动控制台后在「代码仓资产」与「系统设置」中可视化配置并自动解析）。
 
-### 3. 启动 Web 实战控制台（`feat/web-ui`）
+### 3. 启动 Web 实战控制台
 
 ```bash
 cd frontend && pnpm install && pnpm build && cd ..
@@ -226,7 +225,7 @@ arkhound -c config.yaml portfolio --max-per-repo 3
 arkhound -c config.yaml sanitize -o ./exports
 arkhound -c config.yaml stats --benchmark ./nday_ground_truth.json -o ./stats_report.md --html ./dashboard.html
 
-# 7) 启动交互式 Web 实战控制台（feat/web-ui）
+# 7) 启动交互式 Web 实战控制台
 arkhound -c config.yaml ui --host 127.0.0.1 --port 8765
 ```
 

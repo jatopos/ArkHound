@@ -105,7 +105,7 @@ export function Sidebar({ activeTab, onSelectTab, health, dashboard, onNewTask }
               ArkHound
             </span>
             <span className="rounded bg-[#b83b24]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#b83b24]">
-              v{health?.version || '0.9.1'}
+              v{health?.version || '1.0.0'}
             </span>
           </div>
           <div className="truncate text-[11px] text-[#78716c]">{t('brandSub')}</div>

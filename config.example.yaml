@@ -1,4 +1,4 @@
-# ArkHound v0.9.1 Configuration Template
+# ArkHound v1.0.0 Configuration Template
 # Copy to config.yaml and store API keys in a local gitignored `.env` file or environment variables.
 
 workspace_root: "./runs/default"

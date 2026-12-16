@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arkhound"
-version = "0.9.1"
+version = "1.0.0"
 description = "Cybernetic OpenHarmony C/C++ Security Auditing Agent — Active SLAM Coverage, Minimal-Intrusion Harness, Cold-Start Falsifier & O(log k) Git Semantic Archaeology"
 readme = "README.md"
 requires-python = ">=3.11"
