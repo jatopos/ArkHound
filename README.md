@@ -23,7 +23,7 @@
   <a href="#核心工程架构">核心架构</a> ·
   <a href="#系统架构蓝图">架构蓝图</a> ·
   <a href="#实战控制台">实战控制台</a> ·
-  <a href="#消融实验与实测数据">实测数据</a> ·
+  <a href="#代表性实测表现">实测表现</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#cli-命令参考">CLI 参考</a> ·
   <a href="#参考项目">参考项目</a>
@@ -60,7 +60,7 @@ OpenHarmony 系统仓包含数百万行 C/C++ 原生代码，跨越 SELinux 策�
 - **IPC Stub / `.idl` / C 派发表单跳鉴权分析**：覆盖 `OnRemoteRequest`、OpenHarmony 6.0/7.0 `.idl` 与 C 函数派发表，沿 `Stub → ServiceImpl` 执行单跳跨文件鉴权解析，识别鉴权前的 `MessageParcel::Read*` 反序列化面以及同 Stub 内的权限落差（Privilege Delta）。
 - **原生 C++ 内存与并发缺陷指纹**：静态提取跨函数非对称加锁（**Lock-Delta**，自动排除 `std::atomic`）、未判空 `new (std::nothrow)` / `malloc` 解引用、`OHOS::sptr` 手动 `delete`、临时 `.c_str()` 悬垂指针、异步裸 `this` 捕获及 DSoftBus / 媒体解析高危汇点。
 - **方舟虚拟机函数对齐切窗**：面向 `arkcompiler_ets_runtime` 等引擎子目录按完整 C++ 函数边界切分并合并重叠信号，消除跨函数截断盲区。
-- **浅克隆安全 Git 热度与 PR 增量差分**：使用 `git log --no-renames` 在 `blob:none` 浅克隆上将变更热度计算从 `>120s` 压缩至 `0.14s`，同时支持按 `base..head` 提取 PR 差分审计面。
+- **浅克隆安全 Git 热度与 PR 增量差分**：支持 `blob:none` 浅克隆毫秒级变更热度统计（`git log --no-renames`），以及按 `base..head` 提取 PR 差分审计面。
 
 ### 2. 基线锚定与梯级算力漏斗（Baseline-Anchored Compute Funnel）
 > 模块：[arkhound/harness/](arkhound/harness) · [arkhound/controller/scheduler.py](arkhound/controller/scheduler.py) · [observer.py](arkhound/controller/observer.py)
@@ -70,7 +70,7 @@ OpenHarmony 系统仓包含数百万行 C/C++ 原生代码，跨越 SELinux 策�
   - **Stage 0（0 Token）**：静态解剖与优先级排序，同文件调度冷却衰减（`-6.0 × file_seen`）防止单个大文件饿死其余模块；任务完成后支持一键 **续挖 L1 (+10)**（全覆盖后自动排除已知点二次深挖）。
   - **Tier 1（零工具 5 合 1 批筛）**：快速过滤短薄、安全的样板 IPC 包装，仅将可疑节点升级。
   - **Tier 2（原生并行跨函数深审）**：原生兼容 **Anthropic Messages** 与 **OpenAI-Compatible** 协议，单轮并行 3–6 次源码查证；自动维护按模块分组的滚动 KV 缓存，支持 `thinking: auto | enabled | disabled | hybrid` 精细控制与 `429/503/529` 自适应退避。
-- **C++ 符号直达预览工具箱**：面向 C++ 模板限定符与头文件类内内联成员函数优化的只读工具集，`find_definition` 一步返回 ≤16 行带精确行号的函数体（实测命中率 `30% → 80%–100%`），配合 `read_lines`、`search_code`、`find_callers`、`find_files`、`git_blame_line` 与上下文压缩。
+- **C++ 符号直达预览工具箱**：面向 C++ 模板限定符与头文件类内内联成员函数优化的只读工具集，`find_definition` 一步返回 ≤16 行带精确行号的函数体，配合 `read_lines`、`search_code`、`find_callers`、`find_files`、`git_blame_line` 与上下文压缩。
 - **发布基线坐标锁定与排序校准**：
   - 所有候选结果强制通过 `Observer` 校验，确保 `file:line` 严格落于当前发布基线（`v6.0` / `v7.0`）内，自动修正空行/注释偏移、剔除越界路径并在输出截断时抢救完整结构化片段。
   - 对高危候选启动独立隔离会话专项核验 C++ 隐藏判空、锁保护与外部调用可达性，剔除伪缺陷；随后结合 **服务端优先于 `/client/` 客户端代理**、**软文件重复衰减（`-0.03 × rep`）**、**主边界优先于回退节点** 与 **±3 行跨波去重** 输出高信噪比排序。
@@ -96,8 +96,20 @@ OpenHarmony 系统仓包含数百万行 C/C++ 原生代码，跨越 SELinux 策�
 
 内置 **FastAPI + React 19 + Tailwind** 实战控制台，提供 7 个核心模块（同时完整支持无前端纯 CLI 批跑模式）：
 
-- **战情总览**：运行中任务、累计存活漏洞、节点覆盖率与花费统计，实时同步竞赛排名、解题矩阵、积分走势与赛场播报。
-- **全局总控对话（侧边栏「对话」）**：内置 **14 个控制台原生工具**，一句话完成态势盘点、发起/停止/继续/归档/删除任意 `#编号` 任务、跨任务查漏洞、跑隔离核验与 L2/L3 溯源、直读本地源码、切换源码路径与补齐 `.git`、调整模型与预算；支持多会话置顶/重命名/删除、SSE 实时思考与工具执行卡片、完整 GFM Markdown 渲染及一键跳转作战室。
+| 战情总览 · 实时态势与榜单走势 | 全局总控对话 · 14 项原生控制工具 |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/overview.png" alt="战情总览" width="100%"> | <img src="docs/assets/screenshots/chat.png" alt="全局总控对话" width="100%"> |
+
+| 任务专属作战室 · 主控审计官与 `+10` 续挖 | 中文漏洞库与交付 · 复核、溯源与脱敏打包 |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/warroom.png" alt="任务专属作战室" width="100%"> | <img src="docs/assets/screenshots/findings.png" alt="漏洞库与交付" width="100%"> |
+
+| 代码仓资产 · 多版本基线与 `.git` 补齐 | 系统设置 · 统一/分 Tier 模型路由与密钥管理 |
+| :---: | :---: |
+| <img src="docs/assets/screenshots/repos.png" alt="代码仓资产" width="100%"> | <img src="docs/assets/screenshots/settings.png" alt="系统设置" width="100%"> |
+
+- **战情总览**：运行中任务、累计存活漏洞、节点覆盖率与花费统计，实时同步竞赛排名、解题矩阵与积分走势。
+- **全局总控对话（侧边栏「对话」）**：内置 **14 个控制台原生工具**，一句话完成态势盘点、发起/停止/继续/归档/删除任意 `#编号` 任务、跨任务查漏洞、跑隔离核验与 L2/L3 溯源、直读本地源码、切换源码路径与补齐 `.git`、调整模型与预算；支持多会话置顶/重命名/删除、SSE 实时思考与工具执行卡片及完整 GFM Markdown 渲染。
 - **任务中心与专属作战室**：全站统一 `#1..#N` 任务编号；单任务作战室提供实时思考主会话、分拆式作战进度与战报提交（L1 → L2 → L3 递进交付、无限 `+5` L2/L3 探索、`+10` 续挖）、攻击面节点浏览与轨迹回放。
 - **赛题作战**：接入平台实时赛题列表、人工提交与自动提交（冷却完自动续跑）及人工审批闸门。
 - **代码仓资产**：支持 OpenHarmony v6.0 / v7.0 多路径配置自由切换、全量 `tar.gz` 自动解析子仓、手动增删仓库与一键补齐 `.git` 历史。
@@ -106,33 +118,16 @@ OpenHarmony 系统仓包含数百万行 C/C++ 原生代码，跨越 SELinux 策�
 
 ---
 
-## 消融实验与实测数据
+## 代表性实测表现
 
-ArkHound 坚持 **“所有架构改动均经受控 A/B 对比，负向或零收益立即回退”** 的工程纪律：
+在 OpenHarmony `v6.0` 官方基线上，使用 **`ArkHound v1.0.0` + `GLM-5.3-Flash`**（**零仓库特化规则**）跨架构实测表现：
 
-### 1. 关键架构迭代的受控 A/B 记录
-
-| 版本 | 改动内容 | 受控对比结果 | 决策 |
-| --- | --- | --- | :---: |
-| `v0.5.1` | `git_heat` 增加 `--no-renames` + `GIT_TERMINAL_PROMPT=0` | `blob:none` 浅克隆耗时 **`>120s → 0.14s`（>850× 加速）** | **保留** |
-| `v0.6.0` | 盲目跨文件轮询 → 零 Token **软文件重复衰减（`-0.03·rep`）** | 5 题 Top-5 召回率 **`60% (3/5) → 100% (5/5)`**，均值排名 **`5.0 → 2.6`** | **保留** |
-| `v0.6.0` | 强化原生汇点锁/判空隔离核验 | `#142` 同 55 节点：耗时 **`-24.2%`**，`SURVIVED` 噪声 **`-39.0%`**，误报拦截 **`+325%`** | **保留** |
-| `v0.7.0` | 提高现场轮次上限（`6/5 → 10/8`） | `#139` 耗时 `+68%`、成本 `+87%`、命中增幅 **`0`** | **已回退** |
-| `v0.8.0` | 移除仓库特化检测器 | 8 场实测 `0/8` 命中且单题多花 `~90s / $0.20`；净删 `595` 行回归通用 | **已移除** |
-| `v0.8.4` | 可控 `thinking="disabled"` + 现场 `<0.50` 候选过滤 | `GLM-5.3-Flash` 平均延迟 **`39.9s → 8.4s`（4.5× 提速）**，输出 Token **`-73%`** | **保留** |
-| `v0.8.5` | 滚动多轮 KV 缓存 + 引擎/汇点窗口重叠合并 | `#146` 节点 `25 → 22`，输入 Token **`-15.4%`**，输出 **`-24.7%`**，成本 **`-15.0%`** | **保留** |
-| `v0.8.6` | `find_definition` 类内内联解析 + 16 行函数体预览 | `#146` 工具命中率 **`30.0% → 80.0%`**，误报拦截 **`+71%`** | **保留** |
-| `v0.9.0` | 克制 Layer 4b 回退 + 重启 `SA_IPC` 批筛 + 回退节点排序折减 | `#151 (69f182c)` 耗时 **`-42.7%`（597s → 342s）**，成本 **`-53.9%`（`$0.136 → $0.063`）**，命中排名 **`#17 → #6`（+11 名）** | **保留** |
-| `v0.9.1` | 信任边界服务端加分排除 `/client/` 目录 | `#141` 命中排名 **`#3 → #2`**（仅次于同文件相邻孪生无锁缺陷） | **保留** |
-
-### 2. `v1.0.0` 核心引擎 + `GLM-5.3-Flash` 跨类型代表性实测（零仓库特化）
-
-| 目标（OpenHarmony v6.0 基准） | 架构类型 | 审计节点 | 总耗时 | 名义成本 | `find_definition` 命中 | 命中位置 | **排序名次** |
+| 目标仓库 / 子模块（OpenHarmony v6.0） | 架构类型 | 审计节点 | 总耗时 | 名义成本 | 符号直达命中率 | 命中坐标（L1） | **排序名次** |
 | --- | --- | ---: | ---: | ---: | ---: | --- | :---: |
 | **`#146 ecmascript/regexp`** | `ENGINE_SUBDIR` | `22 / 22` | `11.0 min` | `$0.127` | `80.0%` | `ecmascript/regexp/regexp_parser.cpp:955` | **#1** |
 | **`#141 multimedia_audio_framework`** | `SA_IPC` + 非对称锁 | `30 / 844` | `10.6 min` | `$0.142` | **`90.9%`** | `services/audio_service/server/src/audio_service.cpp:1420` | **#2** |
 | **`#154 ecmascript/containers`** | `ENGINE_SUBDIR` | `40 / 55` | `13.4 min` | `$0.183` | — | `ecmascript/containers/containers_vector.cpp:673` | **#3**（Live 命中） |
-| **`#151 Sensors_medical_sensor`**（`69f182c`） | `SA_IPC` + Native SDK | `25 / 25` | **`5.7 min`** | **`$0.063`** | **`100.0%`** | `interfaces/native/src/medical_native_impl.cpp:73` | **#6** |
+| **`#151 Sensors_medical_sensor`** | `SA_IPC` + Native SDK | `25 / 25` | **`5.7 min`** | **`$0.063`** | **`100.0%`** | `interfaces/native/src/medical_native_impl.cpp:73` | **#6** |
 
 ---
 
@@ -238,7 +233,8 @@ ArkHound/
 ├── docs/assets/
 │   ├── arkhound_icon.svg               # 品牌几何图标
 │   ├── arkhound_hero.svg               # 主视觉概念图
-│   └── arkhound_concept.svg            # 系统工程架构蓝图
+│   ├── arkhound_concept.svg            # 系统工程架构蓝图
+│   └── screenshots/                    # 实战控制台界面预览截图
 ├── arkhound/
 │   ├── cli.py                          # 统一命令行入口
 │   ├── config.py                       # 强类型配置、多 Tier 路由、.env 与共享 .git 缓存解析
