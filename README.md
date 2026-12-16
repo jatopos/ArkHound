@@ -1,7 +1,7 @@
 <div align="center">
 
 <p>
-  <img src="docs/assets/arkhound_icon.svg" alt="ArkHound Icon" width="116" height="116">
+  <img src="docs/assets/arkhound_icon.svg" alt="ArkHound 品牌图标" width="116" height="116">
 </p>
 
 # ArkHound
@@ -11,12 +11,12 @@
 *OHOS Surface Dissection · Baseline-Anchored Compute Funnel · Semantic Git Bisect · Tarball `.git` Hydration*
 
 <p>
-  <a href="https://github.com/jatopos/ArkHound"><img src="https://img.shields.io/badge/version-v1.0.0-0f665d?style=flat-square" alt="Version"></a>
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%2B-1d4f8a?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
+  <a href="https://github.com/jatopos/ArkHound"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v1.0.0-0f665d?style=flat-square" alt="版本"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-1d4f8a?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
   <a href="https://gitcode.com/openharmony"><img src="https://img.shields.io/badge/OpenHarmony-v6.0%20%7C%20v7.0-122220?style=flat-square" alt="OpenHarmony"></a>
-  <img src="https://img.shields.io/badge/tools-Anthropic%20%26%20OpenAI%20Native-a36114?style=flat-square" alt="Native Tools">
-  <img src="https://img.shields.io/badge/tests-16%2F16%20passing-147a57?style=flat-square" alt="Tests">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-495b58?style=flat-square" alt="License"></a>
+  <img src="https://img.shields.io/badge/%E5%B7%A5%E5%85%B7-Anthropic%20%26%20OpenAI%20%E5%8E%9F%E7%94%9F-a36114?style=flat-square" alt="原生工具">
+  <img src="https://img.shields.io/badge/%E5%8D%95%E6%B5%8B-16%2F16%20%E9%80%9A%E8%BF%87-147a57?style=flat-square" alt="单元测试">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/%E5%8D%8F%E8%AE%AE-MIT-495b58?style=flat-square" alt="开源协议"></a>
 </p>
 
 <p>
@@ -30,7 +30,7 @@
 </p>
 
 <p>
-  <img src="docs/assets/arkhound_hero.svg" alt="ArkHound OpenHarmony White-Box Auditing Banner" width="100%">
+  <img src="docs/assets/arkhound_hero.svg" alt="ArkHound OpenHarmony 白盒安全审计概念主视觉图" width="100%">
 </p>
 
 </div>
@@ -87,7 +87,7 @@ OpenHarmony 系统仓包含数百万行 C/C++ 原生代码，跨越 SELinux 策�
 ## 系统架构蓝图
 
 <div align="center">
-  <img src="docs/assets/arkhound_concept.svg" alt="ArkHound v1.0.0 OpenHarmony Architecture Blueprint" width="100%">
+  <img src="docs/assets/arkhound_concept.svg" alt="ArkHound v1.0.0 OpenHarmony 系统工程架构蓝图" width="100%">
 </div>
 
 ---
