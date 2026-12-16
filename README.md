@@ -6,157 +6,127 @@
 
 # ArkHound
 
-**面向 OpenHarmony C/C++ 系统源码的控制论驱动白盒安全审计、Active SLAM 信任边界测绘与 Git 语义考古 Agent 框架**
+**面向 OpenHarmony C/C++ 系统源码的自主白盒安全审计与提交级断代引擎**
 
-*Cybernetic OpenHarmony Source Auditing · Active SLAM Coverage (∀) × Grounded Evidence Ledger (∃) · Minimal-Intrusion Harness*
+*OHOS Surface Dissection · Baseline-Anchored Compute Funnel · Semantic Git Bisect*
 
 <p>
   <a href="https://github.com/jatopos/ArkHound"><img src="https://img.shields.io/badge/version-v0.9.1-14b8a6?style=flat-square" alt="Version"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
   <a href="https://gitcode.com/openharmony"><img src="https://img.shields.io/badge/OpenHarmony-v6.0%20%7C%20v7.0-0ea5e9?style=flat-square" alt="OpenHarmony"></a>
   <img src="https://img.shields.io/badge/tools-Anthropic%20%26%20OpenAI%20Native-f59e0b?style=flat-square" alt="Native Tools">
-  <img src="https://img.shields.io/badge/tests-5%2F5%20passing-10b981?style=flat-square" alt="Tests">
+  <img src="https://img.shields.io/badge/branch-main%20(CLI%20Core)-10b981?style=flat-square" alt="CLI Core">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="License"></a>
 </p>
 
 <p>
-  <a href="#设计哲学与演进脉络">设计哲学</a> ·
-  <a href="#系统架构详图">系统架构</a> ·
-  <a href="#端到端闭环流程">闭环流程</a> ·
-  <a href="#核心能力">核心能力</a> ·
-  <a href="#消融实验与实测数据">消融实测</a> ·
+  <a href="#核心工程架构">核心架构</a> ·
+  <a href="#系统架构蓝图">架构蓝图</a> ·
+  <a href="#分支说明与实战控制台">分支与控制台</a> ·
+  <a href="#消融实验与实测数据">实测数据</a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="#cli-命令参考">CLI 参考</a>
+  <a href="#cli-命令参考">CLI 参考</a> ·
+  <a href="#参考项目">参考项目</a>
 </p>
 
 <p>
-  <img src="docs/assets/arkhound_hero.svg" alt="ArkHound Cybernetic Concept Banner" width="100%">
+  <img src="docs/assets/arkhound_hero.svg" alt="ArkHound OpenHarmony White-Box Auditing Banner" width="100%">
 </p>
 
 </div>
 
 ---
 
-## 为什么是 ArkHound？
+## 为什么构建 ArkHound？
 
-传统的“单黑板 / 固定流水线”安全 Agent 在面对千万行级 OpenHarmony C/C++ 系统代码仓时，普遍会陷入三个结构性瓶颈：
+OpenHarmony 系统仓包含数百万行 C/C++ 原生代码，跨越 SELinux 策略、SystemAbility IPC 服务端、`.idl` 远程接口、原生并发锁/内存管理及方舟虚拟机（ArkTS Runtime）。对这类操作系统级代码仓做白盒安全审计，核心挑战集中在四个工程痛点：
 
-1. **黑板上下文膨胀与摘要失真**：探索轨迹越长，共享状态越臃肿；早期一句话摘要（如“该接口安全”）会污染后续推理，抹杀未验证路径。
-2. **达成型搜索（∃）与完备覆盖（∀）的底层冲突**：OS 源码审计不是“找到一个入口即停机”，而是要对 SELinux 暴露面、IPC Stub、IDL 服务、原生内存 Sink 与运行时引擎做到**可度量、可收敛、无盲区**的覆盖探索。
-3. **过度侵入损害模型原生能力**：堆砌僵硬的仓库特化规则与冗长提示词，反而绑住前沿大模型的跨函数推理本能。
+1. **权限边界跨层分散**：一个系统接口是否可由低权限应用（`normal_hap` / `shell`）直达，同时取决于 `sepolicy/*.te` 属性继承、`sa_profile` 注册与 `Stub → ServiceImpl` 跨文件鉴权逻辑，单看局部代码极易误判暴露面。
+2. **C++ 跨文件语义与成本失衡**：客户端代理（`/client/`）与安全样板封装占比极高，直接全量送审不仅成本陡增，还会把真正的服务端无锁竞态、反序列化越界与野指针淹没在噪声里。
+3. **版本基线漂移与行号幻觉**：高强度审计要求精确对齐发布基线（如 `OpenHarmony v6.0 / v7.0`）的真实 `file:line`，任何行号偏移、跨仓路径错误或漏看隐式锁/判空保护都会直接导致报告失效。
+4. **从代码行（L1）到引入提交（L2）的断层**：找到触发行只是起点，实战交付还需在数千次历史提交中锁定首次引入缺陷的 Commit（L2）、核对根因类型（L3），并完成官方公告防撞洞与隐私脱敏打包。
 
-**ArkHound** 从控制论（Cybernetics）与“少于无（Less Than Nothing）”出发，**不写一行仓库特化规则**，而是把全部工程重心收敛到 **Information（精准的静态地形与工具反馈）+ Feedback（确定性校验与预算闭环）** 上。
-
----
-
-## 设计哲学与演进脉络
-
-ArkHound 在白盒 OS 源码审计与限时评测场景下，吸收并重构了以下前沿 AI 安全框架的核心思想：
-
-| 思想来源 | 借鉴的核心原则 | ArkHound `v0.9.1` 的白盒工程落地 |
-| --- | --- | --- |
-| **[CyberRadix / Cairn](https://github.com/oritera/Cairn)** & **[ARTEX](https://github.com/RuoJi6/ARTEX)** | 控制论闭环 + 区分覆盖图（∀）与探索轨迹（∃） | SQLite WAL 双账本显式分离 `surface_nodes (∀)` 与 `evidence_ledger (∃)`；**Active SLAM 按文件前沿多样性衰减**（`-6.0 × file_seen`）消除模板文件饿死效应 |
-| **[FreeHand](https://github.com/microsoft/FreeHand)** & **ChainReactor (*Less Than Nothing*)** | 极简非侵入 Harness，把控制权交还给模型 | ~200 词短系统指令、3–6× 原生并行工具调用、模型自管理上下文压缩（`prune_context`）、实时 `[METER]` 预算与剩余轮次反馈、1 轮 JSON 畸形自修复 |
-| **[Rabbit](https://github.com/Rabbit0007/Rabbit)** & **[CodeScan-Artex](https://github.com/Ernket/CodeScan-Artex)** | 无偏见独立审查与结构化回写 | **Tier-3 冷启动对抗式证伪器（Cold-Start Falsifier）**：零历史对话上下文，主动证伪优先（`SURVIVED` / `KILLED_FP` / `NEEDS_CONTEXT`），结合源码基线强制校验防幻觉 |
-| **[oh-my-pi](https://github.com/can1357/oh-my-pi)** | IDE 级源码工具体验与鲁棒运行时 | **IDE Peek 风格 `find_definition`**：支持 C++ 模板限定符与头文件类内内联成员函数解析，一步返回 ≤16 行函数体预览（命中率 `30% → 80%–100%`） |
-| **[sapper-v2](https://github.com/N1nEmAn/sapper-v2)** & **[StrikeAgent](https://github.com/Yean-Sec/StrikeAgent_AtkBrain-Flash)** | 限时多轨竞赛编排与分层模型经济 | **VOI-Router** 四级分层路由（Tier 0 静态 → Tier 1 批筛 → Tier 2 深审 → Tier 3 反证）+ **`compete-all` 零人工竞赛编排器**（ROI 排序、懒加载 L2、风控/冷却护栏） |
+**ArkHound** 围绕操作系统原生白盒审计的全链路痛点，构建了一套从 **静态解剖 → 算力漏斗 → 基线校准 → 提交断代 → 脱敏交付** 的完整工程体系。
 
 ---
 
-## 系统架构详图
+## 核心工程架构
+
+### 1. 鸿蒙信任面解剖（OHOS Surface Dissector · 零 Token 静态测绘）
+> 模块：[arkhound/infra/trust_slam/](arkhound/infra/trust_slam)
+
+在消耗任何模型 Token 之前，先对目标 OpenHarmony 仓库执行五层确定性静态解剖，把千万行代码压缩为可排序、带权限上下文的高价值审计入口：
+- **SELinux 与 SA 可达性解析**：解析 `sepolicy/*.te`（支持 `typeattribute` 递归展开）、`service_contexts` 与 `sa_profile/*.json`，精确标定 `normal_hap` / `shell` 可直达的系统服务。
+- **IPC Stub / `.idl` / C 派发表单跳鉴权分析**：覆盖 `OnRemoteRequest`、OpenHarmony 6.0/7.0 `.idl` 与 C 函数派发表，沿 `Stub → ServiceImpl` 执行单跳跨文件鉴权解析，识别鉴权前的 `MessageParcel::Read*` 反序列化面以及同 Stub 内的权限落差（Privilege Delta）。
+- **原生 C++ 内存与并发缺陷指纹**：静态提取跨函数非对称加锁（**Lock-Delta**，自动排除 `std::atomic`）、未判空 `new (std::nothrow)` / `malloc` 解引用、`OHOS::sptr` 手动 `delete`、临时 `.c_str()` 悬垂指针、异步裸 `this` 捕获及 DSoftBus / 媒体解析高危汇点。
+- **方舟虚拟机函数对齐切窗**：面向 `arkcompiler_ets_runtime` 等引擎子目录按完整 C++ 函数边界切分并合并重叠信号，消除跨函数截断盲区。
+- **浅克隆安全 Git 热度与 PR 增量差分**：使用 `git log --no-renames` 在 `blob:none` 浅克隆上将变更热度计算从 `>120s` 压缩至 `0.14s`，同时支持按 `base..head` 提取 PR 差分审计面。
+
+### 2. 基线锚定与梯级算力漏斗（Baseline-Anchored Compute Funnel）
+> 模块：[arkhound/harness/](arkhound/harness) · [arkhound/controller/scheduler.py](arkhound/controller/scheduler.py) · [observer.py](arkhound/controller/observer.py)
+
+面向大规模 C++ 仓库的算力经济学与坐标确定性设计，零仓库特化硬编码规则：
+- **三级梯级算力漏斗**：
+  - **Stage 0（0 Token）**：静态解剖与优先级排序，同文件调度冷却衰减（`-6.0 × file_seen`）防止单个大文件饿死其余模块。
+  - **Tier 1（零工具 5 合 1 批筛）**：快速过滤短薄、安全的样板 IPC 包装，仅将可疑节点升级。
+  - **Tier 2（原生并行跨函数深审）**：原生兼容 **Anthropic Messages** 与 **OpenAI-Compatible** 协议，单轮并行 3–6 次源码查证；自动维护按模块分组的滚动 KV 缓存，支持 `thinking: auto | enabled | disabled | hybrid` 精细控制与 `429/503/529` 自适应退避。
+- **C++ 符号直达预览工具箱**：面向 C++ 模板限定符与头文件类内内联成员函数优化的只读工具集，`find_definition` 一步返回 ≤16 行带精确行号的函数体（实测命中率 `30% → 80%–100%`），配合 `read_lines`、`search_code`、`find_callers`、`find_files`、`git_blame_line` 与上下文压缩。
+- **发布基线坐标锁定与排序校准**：
+  - 所有候选结果强制通过 `Observer` 校验，确保 `file:line` 严格落于当前发布基线（`v6.0` / `v7.0`）内，自动修正空行/注释偏移、剔除越界路径并在输出截断时抢救完整结构化片段。
+  - 对高危候选启动独立隔离会话专项核验 C++ 隐藏判空、锁保护与外部调用可达性，剔除伪缺陷；随后结合 **服务端优先于 `/client/` 客户端代理**、**软文件重复衰减（`-0.03 × rep`）**、**主边界优先于回退节点** 与 **±3 行跨波去重** 输出高信噪比排序。
+
+### 3. 提交级语义断代与防撞洞交付（Commit Provenance & Sanitized Delivery）
+> 模块：[arkhound/infra/git_archaeology/](arkhound/infra/git_archaeology) · [arkhound/adapters/](arkhound/adapters)
+
+- **$O(\log k)$ 语义二分断代（Semantic Git Bisect）**：给定已确认的 L1 触发位置与缺陷语义谓词，沿文件重命名链与函数符号锚点对 Git 历史执行二分检索，锁定首次引入漏洞的 Commit（L2），自动配对 PR Merge 与作者提交并检测基线后的上游修复。
+- **公告防撞洞、能力串联与脱敏交付**：内置 `AdvisoryMirror` 官方公告查重、`TrustChainAnalyzer` 跨仓能力链分析、`PortfolioOptimizer` 每仓 Top-3 优选与 `PIISanitizer` 零泄露脱敏打包。
+
+---
+
+## 系统架构蓝图
 
 <div align="center">
-  <img src="docs/assets/arkhound_concept.svg" alt="ArkHound v0.9.1 Technical Architecture Blueprint" width="100%">
+  <img src="docs/assets/arkhound_concept.svg" alt="ArkHound v0.9.1 OpenHarmony Architecture Blueprint" width="100%">
 </div>
 
 ---
 
-## 端到端闭环流程
+## 分支说明与实战控制台
 
-```mermaid
-flowchart LR
-    subgraph T0["Tier 0 · 0 Token 静态制图 (OH-TrustSLAM)"]
-        A1["SELinux + SA Profile<br/>typeattribute 展开"] --> A5["Surface Nodes<br/>SQLite WAL (∀)"]
-        A2["IPC Stub / IDL / C-Table<br/>1-Hop Service 鉴权 + Privilege Delta"] --> A5
-        A3["Native Sink + Lock-Delta<br/>非对称锁 / 未判空分配 / sptr"] --> A5
-        A4["Engine Cohesive Windows<br/>100% 函数对齐 + 重叠合并"] --> A5
-        A6["Pre-Baseline Git-Heat<br/>blob:none 兼容 + 克制 L4b 回退"] --> A5
-    end
-
-    subgraph CTRL["控制论调度与极简执行环 (VOI-Router + FreeHand)"]
-        A5 --> B1["Active SLAM 前沿队列<br/>按文件多样性衰减 + 模块前缀亲和"]
-        B1 -->|"短薄非异常 SA_IPC"| B2["Tier 1 · Batch Triage<br/>5 合 1 零工具快速筛除"]
-        B2 -->|"CLEAN"| DONE1(("AUDITED_CLEAN"))
-        B2 -->|"SUSPECT"| B3["Tier 2 · Deep Audit<br/>原生并行工具 + IDE Peek + KV 缓存"]
-        B1 -->|"高风险 / Engine 窗口"| B3
-        B3 --> B4["Observer 确定性落盘校验<br/>基线 file:line 强校验 + 截断抢救"]
-        B4 -->|"conf >= 0.50"| B5["Tier 3 · Cold-Start Falsifier<br/>零上下文独立证伪"]
-        B5 -->|"KILLED_FP"| DONE2(("误报拦截"))
-    end
-
-    subgraph OUT["精准排序 · 语义考古 · 全自动竞赛/治理输出"]
-        B5 -->|"SURVIVED"| C1["Onsite Precision Re-Ranker<br/>软衰减 + Server/Client 边界 + 跨波去重"]
-        C1 --> C2["Level 1 定位提交<br/>X25519 + AES-GCM"]
-        C2 -->|"命中 Track"| C3["Lazy SemBisect-Blame<br/>O(log k) 语义二分 <= baseline_ref"]
-        C3 --> C4["Level 2 Commit + Level 3 CWE<br/>trackId 绑定提交"]
-        C1 --> C5["TrustChainAnalyzer + Top-3 组合<br/>PII 脱敏打包 + 单文件 HTML 看板"]
-    end
-```
-
----
-
-## 核心能力
-
-### 1. `OH-TrustSLAM` 五层零 Token 静态测绘（[infra/trust_slam/](arkhound/infra/trust_slam)）
-- **Layer 1 · SELinux 与 SA 画像**：自动解析 `sepolicy/*.te`（含 `typeattribute` 属性递归展开）、`service_contexts` 与 `sa_profile/*.json`，判定哪些 SA 可由非特权 `normal_hap` / `shell` 触达。
-- **Layer 2 · IPC Stub / IDL RPC / C 派发表**：支持 `OnRemoteRequest` 虚函数映射、OpenHarmony 6.0/7.0 `.idl` 服务端 RPC 及 C 结构体派发表，并执行 **Stub → Service 1-Hop 跨文件鉴权追踪**，精准识别 **鉴权前 `MessageParcel::Read*` 反序列化面** 与 **同 Stub 权限落差（Privilege Delta）**。
-- **Layer 3 · 原生内存 Sink 与 Lock-Delta 并发检测**：自动捕获非对称加锁变更（自动排除 `std::atomic`）、未判空 `new (std::nothrow)` / `malloc` 解引用、`OHOS::sptr` 手动 `delete`、临时 `.c_str()` 悬垂指针、异步回调裸 `this` 捕获及 `DSoftBus` / 媒体解析面。
-- **Layer 4 · 运行时引擎 100% 函数对齐窗口**：面向 `arkcompiler_ets_runtime` 等语言/渲染引擎，按函数边界切分连贯上下文窗口，自动合并重叠 `NATIVE_SINK` 信号（避免重复审计）并修正自声明递归误判。
-- **Layer 4b · `blob:none` 安全 Git-Heat 与 PR-Delta**：使用 `--no-renames` + `GIT_TERMINAL_PROMPT=0` + 进程内缓存，在无 blob 浅克隆仓库上耗时从 **>120s 降至 0.14s（>850× 加速）**；回退规模随主节点数自适应收敛且不与主节点重复叠加热度。
-
-### 2. `VOI-Router` + `FreeHand` 极简非侵入运行时（[harness/](arkhound/harness)）
-- **双协议原生并行工具调用**：同时原生支持 **Anthropic Messages API**（Claude / BigModel GLM 等，完整转换 `tools` / `tool_use` / `tool_result` 与交替角色合并）与 **OpenAI-Compatible API**（DeepSeek / OpenAI / vLLM），单轮并行发起 3–6 次代码查证。
-- **滚动多轮 KV 缓存 + 推理模式控制**：自动为 `system` 前缀与最新 `user` 轮次追加 Anthropic `ephemeral` 缓存断点；提供通用 `thinking: auto | enabled | disabled | hybrid` 控制（支持工具采集轮关闭思考保高速、最终研判轮按需开启深度思考）。
-- **自适应限速与容错**：内置全局请求微错峰与 HTTP `429/503/529` 共享退避重试，HTTP `401/402/403` 欠费/鉴权异常快速止损保留 `UNVISITED` 断点。
-- **IDE 级只读 C++ 工具箱（[tools.py](arkhound/harness/tools.py)）**：`find_definition` 支持模板限定符与头文件类内内联成员函数回退解析，并直接返回 ≤16 行带行号的函数体预览；配合 `read_lines`、`search_code`、`find_callers`、`find_files`、`git_blame_line`、`prune_context` 构建完整只读沙箱。
-
-### 3. 控制论调度、冷启动证伪与精准排序（[controller/](arkhound/controller)）
-- **Active SLAM 按文件前沿多样性衰减**：在有界节点预算下对同文件重复节点施加 `-6.0 × file_seen` 衰减，防止单个模板化 Stub 文件耗尽预算而饿死周边核心解析/加密逻辑。
-- **确定性 `Observer` 门禁**：强制校验每条 `file:line` 存在于基线源码且不越界子目录，自动修正注释/空行/单行 `if (...) {` 偏移，并在 `max_tokens` 截断时无损抢救已完成 JSON 片段。
-- **独立冷启动证伪 + 精准重排**：现场模式过滤 `< 0.50` 低置信度草稿后送入零上下文 Tier-3 证伪器；重排器采用 **软文件重复衰减（`-0.03 × rep`）**、**Server 优先于 `/client/` 客户端代理**、**主信任边界节点优先于 `HOT_SVC` 回退节点** 及 **跨波次 `file:line` 去重（±3 行）**。
-
-### 4. `SemBisect-Blame` 双向 Git 语义考古与全自动竞赛编排
-- **懒加载 $O(\log k)$ 语义二分（[sem_bisect.py](arkhound/infra/git_archaeology/sem_bisect.py)）**：仅在 Level 1 命中真实 Track 后按需触发；支持改名追踪、符号锚定抗行号漂移、`blob:none` 仓库防挂死，并正向复用至 `release_tag..upstream_ref` 及离线安全公告镜像（[advisory_mirror.py](arkhound/infra/git_archaeology/advisory_mirror.py)）防止撞洞。
-- **0 人工竞赛全自动编排（[competition_mode.py](arkhound/controller/competition_mode.py) & [platform_client.py](arkhound/adapters/platform_client.py)）**：原生支持官方 Cookie 鉴权、X25519 + SHA-256 + AES-GCM 载荷加密、按 `未解 Track / 文件数` ROI 自动排程、严格 `trackId` 绑定（`L1 → Lazy L2 → L3`）及冷却/锁题/Trap 防护。
-- **跨仓能力链、PII 脱敏与单文件 HTML 看板**：`TrustChainAnalyzer` 发现跨仓多跳组合、`PortfolioOptimizer` 优选每仓 Top-3、`PIISanitizer` 零泄露门禁、`arkhound stats --html` 一键输出暗色路演可视化面板。
+- **`main`（当前分支 · 纯无前端 CLI 核心）**：轻量化命令行引擎，适合服务器无人值守批跑、CI 评测与自动化竞赛调度。
+- **[`feat/web-ui`](https://github.com/jatopos/ArkHound/tree/feat/web-ui)（完整实战控制台版本）**：在 CLI 核心基础上内置 **FastAPI + React 19 + Tailwind** 实战控制台，扩展提供：
+  - **14 工具全局总控对话**：自然语言盘点态势、操控任意 `#1..#N` 任务、跨任务查漏洞、跑核验/溯源、读源码与切配置；
+  - **专属作战室与渐进交付**：实时思考主会话、分拆进度/战报、L1 → L2 → L3 递进提交、无限轮次 `+5` L2/L3 探索与 `+10` L1 续挖；
+  - **全量 `tar.gz` 零侵入 `.git` 历史补齐**：面向不含 `.git` 的官方全量源码包自动/手动拉取共享 `--no-checkout` 历史缓存；
+  - **中文原生漏洞库与可视化设置**：历史英文漏洞自动汉化对照、PII 脱敏 ZIP 导出、多版本源码资产切换与统一/分 Tier 模型配置。
 
 ---
 
 ## 消融实验与实测数据
 
-ArkHound 严格遵循 **“一切改动必须经过受控 A/B 对比，无效或负优化立即回退”** 的工程纪律：
+ArkHound 坚持 **“所有架构改动均经受控 A/B 对比，负向或零收益立即回退”** 的工程纪律：
 
-### 1. 关键架构迭代的受控 A/B 消融记录
+### 1. 关键架构迭代的受控 A/B 记录
 
 | 版本 | 改动内容 | 受控对比结果 | 决策 |
 | --- | --- | --- | :---: |
 | `v0.5.1` | `git_heat` 增加 `--no-renames` + `GIT_TERMINAL_PROMPT=0` | `blob:none` 浅克隆耗时 **`>120s → 0.14s`（>850× 加速）** | **保留** |
 | `v0.6.0` | 盲目跨文件轮询 → 零 Token **软文件重复衰减（`-0.03·rep`）** | 5 题 Top-5 召回率 **`60% (3/5) → 100% (5/5)`**，均值排名 **`5.0 → 2.6`** | **保留** |
-| `v0.6.0` | 强化 `NATIVE_SINK` 冷启动反证提示 | `#142` 同 55 节点：耗时 **`-24.2%`**，`SURVIVED` 噪声 **`-39.0%`**，误报拦截 **`+325%`** | **保留** |
-| `v0.7.0` | 提高现场轮次上限（`6/5 → 10/8`） | `#139` 耗时 `+68%`、成本 `+87%`、命中 Track 增幅 **`0`** | **已回退** |
-| `v0.8.0` | 去除 Repo-Wide Hunters 与仓库特化规则 | 8 场实测 `0/8` 命中且单题多花 `~90s / $0.20`；净删 `595` 行回归通用 | **已移除** |
-| `v0.8.4` | Anthropic 可控 `thinking="disabled"` + 现场 `<0.50` 反证过滤 | `GLM-5.3-Flash` 平均延迟 **`39.9s → 8.4s`（4.5× 提速）**，输出 Token **`-73%`** | **保留** |
-| `v0.8.5` | Anthropic 滚动多轮 KV 缓存 + `ENGINE_SUBDIR/NATIVE_SINK` 重叠合并 | `#146` 节点 `25 → 22`，输入 Token **`-15.4%`**，输出 **`-24.7%`**，成本 **`-15.0%`** | **保留** |
-| `v0.8.6` | `find_definition` 类内内联解析 + 16 行 IDE Peek 预览 | `#146` 工具命中率 **`30.0% → 80.0%`**，误报拦截 **`+71%`** | **保留** |
-| `v0.9.0` | 克制 Layer 4b 回退 + 重启 `SA_IPC` 批筛 + `HOT_SVC` 排序折减 | `#151 (69f182c)` 耗时 **`-42.7%`（597s → 342s）**，成本 **`-53.9%`（`$0.136 → $0.063`）**，命中排名 **`#17 → #6`（+11 名）** | **保留** |
+| `v0.6.0` | 强化原生汇点锁/判空隔离核验 | `#142` 同 55 节点：耗时 **`-24.2%`**，`SURVIVED` 噪声 **`-39.0%`**，误报拦截 **`+325%`** | **保留** |
+| `v0.7.0` | 提高现场轮次上限（`6/5 → 10/8`） | `#139` 耗时 `+68%`、成本 `+87%`、命中增幅 **`0`** | **已回退** |
+| `v0.8.0` | 移除仓库特化检测器 | 8 场实测 `0/8` 命中且单题多花 `~90s / $0.20`；净删 `595` 行回归通用 | **已移除** |
+| `v0.8.4` | 可控 `thinking="disabled"` + 现场 `<0.50` 候选过滤 | `GLM-5.3-Flash` 平均延迟 **`39.9s → 8.4s`（4.5× 提速）**，输出 Token **`-73%`** | **保留** |
+| `v0.8.5` | 滚动多轮 KV 缓存 + 引擎/汇点窗口重叠合并 | `#146` 节点 `25 → 22`，输入 Token **`-15.4%`**，输出 **`-24.7%`**，成本 **`-15.0%`** | **保留** |
+| `v0.8.6` | `find_definition` 类内内联解析 + 16 行函数体预览 | `#146` 工具命中率 **`30.0% → 80.0%`**，误报拦截 **`+71%`** | **保留** |
+| `v0.9.0` | 克制 Layer 4b 回退 + 重启 `SA_IPC` 批筛 + 回退节点排序折减 | `#151 (69f182c)` 耗时 **`-42.7%`（597s → 342s）**，成本 **`-53.9%`（`$0.136 → $0.063`）**，命中排名 **`#17 → #6`（+11 名）** | **保留** |
 | `v0.9.1` | 信任边界服务端加分排除 `/client/` 目录 | `#141` 命中排名 **`#3 → #2`**（仅次于同文件相邻孪生无锁缺陷） | **保留** |
 
-### 2. `v0.9.1` + `GLM-5.3-Flash` 跨题型代表性实测（零仓库特化）
+### 2. `v0.9.1` + `GLM-5.3-Flash` 跨类型代表性实测（零仓库特化）
 
-| 赛题（OpenHarmony v6.0 基准） | 架构类型 | 审计节点 | 总耗时 | 名义成本 | `find_definition` 命中 | 命中目标 | **最终排名** |
+| 目标（OpenHarmony v6.0 基准） | 架构类型 | 审计节点 | 总耗时 | 名义成本 | `find_definition` 命中 | 命中位置 | **排序名次** |
 | --- | --- | ---: | ---: | ---: | ---: | --- | :---: |
 | **`#146 ecmascript/regexp`** | `ENGINE_SUBDIR` | `22 / 22` | `11.0 min` | `$0.127` | `80.0%` | `ecmascript/regexp/regexp_parser.cpp:955` | **#1** |
-| **`#141 multimedia_audio_framework`** | `SA_IPC` + Lock-Delta | `30 / 844` | `10.6 min` | `$0.142` | **`90.9%`** | `services/audio_service/server/src/audio_service.cpp:1420` | **#2** |
+| **`#141 multimedia_audio_framework`** | `SA_IPC` + 非对称锁 | `30 / 844` | `10.6 min` | `$0.142` | **`90.9%`** | `services/audio_service/server/src/audio_service.cpp:1420` | **#2** |
 | **`#154 ecmascript/containers`** | `ENGINE_SUBDIR` | `40 / 55` | `13.4 min` | `$0.183` | — | `ecmascript/containers/containers_vector.cpp:673` | **#3**（Live 命中） |
 | **`#151 Sensors_medical_sensor`**（`69f182c`） | `SA_IPC` + Native SDK | `25 / 25` | **`5.7 min`** | **`$0.063`** | **`100.0%`** | `interfaces/native/src/medical_native_impl.cpp:73` | **#6** |
 
@@ -171,39 +141,43 @@ git clone https://github.com/jatopos/ArkHound.git
 cd ArkHound
 
 python -m venv .venv
-# Linux / macOS:
+# macOS / Linux:
 source .venv/bin/activate
 # Windows PowerShell:
 .\.venv\Scripts\Activate.ps1
 
+# 安装无前端 CLI 核心（main 分支）
 pip install -e .
+
+# 如需 Web 实战控制台，请切换至 feat/web-ui 分支：
+# git checkout feat/web-ui && pip install -e ".[web]"
 ```
 
-### 2. 配置模型与密钥
+### 2. 配置模型与源码基线
 
 ```bash
 cp config.example.yaml config.yaml
 ```
 
-在项目根目录创建 `.env`（已被 `.gitignore` 严格忽略，绝不入库）：
+在工作目录创建 `.env`（已被 `.gitignore` 严格忽略，切勿提交到仓库）：
 
 ```env
 # Anthropic 协议兼容模型（如 GLM-5.3-Flash / Claude）
 GLM_API_KEY="your-api-key"
-# 或 OpenAI 兼容模型（如 DeepSeek / OpenAI / vLLM）
+# 或 OpenAI 协议兼容模型（如 DeepSeek / OpenAI / vLLM）
 # DEEPSEEK_API_KEY="sk-..."
 
-# 可选：竞赛平台配置
+# 可选：竞赛平台会话配置
 HARMONY_CTF_BASE_URL="https://thuctf.tsinghua.edu.cn/harmonyctf/"
 HARMONY_CTF_COOKIE_JAR="~/.cache/harmony_ctf_platform/agent.cookies"
 ```
 
-编辑 `config.yaml` 指定 `ohos_source_root` 与 `sepolicy_root` 指向本地干净的 OpenHarmony 源码基线目录。
+在 `config.yaml` 中指定 `ohos_source_root` 与 `sepolicy_root` 即可开始运行。
 
-### 3. 验证单元测试
+### 3. 运行单元测试
 
 ```bash
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 ---
@@ -211,32 +185,29 @@ python -m unittest discover -s tests -v
 ## CLI 命令参考
 
 ```bash
-# 1) 零 Token 静态测绘（OH-TrustSLAM）
+# 1) 零 Token 鸿蒙信任面解剖
 arkhound -c config.yaml map --repo account_os_account
 
-# 2) PR-Delta 增量 CI 信任边界差分（含 1-Hop ServiceImpl 变更追踪）
+# 2) PR-Delta 增量差分
 arkhound -c config.yaml pr-delta --repo account_os_account --base OpenHarmony-7.0-Release --head HEAD
 
-# 3) 通用白盒审计主循环（0day 深度模式 / onsite 高速模式）
+# 3) 白盒审计主循环（0day 深度模式 / onsite 高速模式）
 arkhound -c config.yaml audit --repo account_os_account --mode onsite --max-nodes 30 --concurrency 2
 
-# 4) 竞赛平台登录、状态查询与单题全自动评测（默认 dry-run；加 --live 正式加密提交）
+# 4) 竞赛平台状态查询与单题/整场编排（默认演练模式；加 --live 开启自动提交）
 arkhound -c config.yaml platform whoami
 arkhound -c config.yaml platform games
 arkhound -c config.yaml compete --game-id 2 --challenge-id 141 --repo multimedia_audio_framework --max-nodes 30 --concurrency 2
-arkhound -c config.yaml compete --game-id 2 --challenge-id 141 --repo multimedia_audio_framework --max-nodes 30 --concurrency 2 --live
-
-# 5) 整场 0 人工全自动竞赛模式（自动拉取未解题、按 ROI 排序、自动推导源码/Git 基线并提交 L1->L2->L3）
 arkhound -c config.yaml compete-all --game-id 2 --max-nodes 40 --concurrency 2 --live
 
-# 6) 独立运行 O(log k) SemBisect-Blame 追溯漏洞引入 Commit（Level 2）
+# 5) 独立运行语义二分追溯漏洞引入 Commit（Level 2）
 arkhound -c config.yaml bisect \
   --repo multimedia_audio_framework \
   --file-path services/audio_service/server/src/audio_service.cpp \
   --line 1420 \
   --predicate "Unlocked increment of non-atomic stream counter racing with locked decrement"
 
-# 7) 跨仓能力链分析、每仓 Top-3 优选、PII 脱敏打包与单文件 HTML 路演看板
+# 6) 跨仓能力链、每仓 Top-3 优选、PII 脱敏打包与单文件 HTML 看板
 arkhound -c config.yaml portfolio --max-per-repo 3
 arkhound -c config.yaml sanitize -o ./exports
 arkhound -c config.yaml stats --benchmark ./nday_ground_truth.json -o ./stats_report.md --html ./dashboard.html
@@ -249,63 +220,56 @@ arkhound -c config.yaml stats --benchmark ./nday_ground_truth.json -o ./stats_re
 ```text
 ArkHound/
 ├── docs/assets/
-│   ├── arkhound_icon.svg               # 品牌几何图标（Cybernetic Hound × Active SLAM）
-│   ├── arkhound_hero.svg               # 暗色概念主图（SLAM ∀ → Audit ∃ → Falsify → Bisect）
-│   └── arkhound_concept.svg            # v0.9.1 四层工程架构详图
+│   ├── arkhound_icon.svg               # 品牌几何图标
+│   ├── arkhound_hero.svg               # 主视觉概念图
+│   └── arkhound_concept.svg            # 系统工程架构蓝图
 ├── arkhound/
-│   ├── cli.py                          # 统一命令行入口（map / audit / compete / compete-all / bisect / stats）
-│   ├── config.py                       # 强类型配置与 .env 加载（支持 thinking 模式与多 Tier 路由）
+│   ├── cli.py                          # 统一命令行入口
+│   ├── config.py                       # 强类型配置、多 Tier 路由与 .env 加载
 │   ├── infra/
-│   │   ├── trust_slam/                 # Tier 0 零 Token 五层静态制图
-│   │   │   ├── cartographer.py         # 主测绘器（重叠合并 + 克制 Layer 4b 回退 + PR-Delta）
-│   │   │   ├── selinux_parser.py       # SELinux typeattribute 递归展开
-│   │   │   ├── ipc_stub_parser.py      # SA/IPC Stub + C 派发表 + Pre-Auth & Privilege Delta
-│   │   │   ├── idl_parser.py           # OpenHarmony 6.0/7.0 IDL 服务端 RPC 映射
-│   │   │   ├── service_resolver.py     # Stub -> ServiceImpl 1-Hop 鉴权解析
-│   │   │   ├── native_sink_parser.py   # 内存/生命周期/sptr/Lock-Delta 并发静态检测
-│   │   │   ├── net_media_parser.py     # DSoftBus 网络与多媒体解析面提取
-│   │   │   ├── engine_parser.py        # VM/引擎 100% 函数对齐窗口切分
-│   │   │   └── git_heat.py             # blob:none 安全的基线前变更热度统计
+│   │   ├── trust_slam/                 # 五层零 Token 鸿蒙信任面解剖（SELinux / IPC / IDL / Sink / ArkVM / Git-Heat）
 │   │   ├── git_archaeology/
-│   │   │   ├── sem_bisect.py           # O(log k) 语义二分与双向基线/上游溯源
+│   │   │   ├── sem_bisect.py           # O(log k) 语义二分断代与双向基线/上游溯源
 │   │   │   └── advisory_mirror.py      # 本地安全公告索引与防撞洞门禁
-│   │   └── skills/                     # OpenHarmony 蒸馏审计微卡片
+│   │   └── skills/                     # OpenHarmony 领域蒸馏审计卡片
 │   ├── harness/
-│   │   ├── model_router.py             # VOI-Router（Anthropic/OpenAI 原生工具、滚动缓存、hybrid 思考、429 节流）
-│   │   ├── runner.py                   # FreeHand 极简并行工具循环、JSON 恢复与 JSONL 轨迹
-│   │   ├── tools.py                    # 只读沙箱工具（含类内内联 + IDE Peek find_definition）
-│   │   └── patterns/audit_patterns.py  # Triage / DeepAudit / Cold-Start Falsifier / SemBisect / CWE / Patch
+│   │   ├── model_router.py             # 梯级模型路由（Anthropic/OpenAI 原生工具、滚动缓存、思考控制、429 节流）
+│   │   ├── runner.py                   # 原生并行工具执行循环、JSON 恢复与 JSONL 轨迹落盘
+│   │   ├── tools.py                    # 只读 C++ 勘查工具箱（含类内内联符号直达预览）
+│   │   └── patterns/audit_patterns.py  # 批筛 / 深审 / 隔离核验 / 语义二分 / CWE / 修复建议模板
 │   ├── controller/
-│   │   ├── state_db.py                 # SQLite WAL 双账本（surface_nodes + evidence_ledger + findings + telemetry）
-│   │   ├── observer.py                 # 基线行号确定性校验、行号对齐与截断 JSON 抢救
-│   │   ├── scheduler.py                # 异步持续调度池、Active SLAM 按文件多样性衰减与批筛
-│   │   ├── competition_mode.py         # 限时多轨编排、精准重排、懒加载 L2 与跨波次去重
+│   │   ├── state_db.py                 # SQLite WAL 持久化状态库（节点进度、基线观测、漏洞与遥测）
+│   │   ├── observer.py                 # 发布基线坐标门禁与截断 JSON 抢救
+│   │   ├── scheduler.py                # 异步持续调度池与同文件冷却衰减
+│   │   ├── competition_mode.py         # 限时多轨编排、精准重排与懒加载 L2
 │   │   ├── variant_hunter.py           # 有界孪生/同类变体扩展
-│   │   ├── impact_graph.py             # 跨仓能力链（TrustChainAnalyzer）与每仓 Top-3 优化
-│   │   └── watchdog.py                 # 零策略进程崩溃自愈守护
+│   │   ├── impact_graph.py             # 跨仓能力链与每仓 Top-3 组合优化
+│   │   └── watchdog.py                 # 进程异常自愈守护
 │   ├── adapters/
-│   │   ├── platform_client.py          # 官方竞赛后端客户端（Cookie、X25519+AES-GCM、风控/冷却护栏）
-│   │   └── report_packager.py          # 报告打包与 PII 零泄露门禁
-│   └── eval/
-│       ├── ablation_eval.py            # Nday 指标评估器与 Markdown 报告生成
-│       └── html_dashboard.py           # 零依赖单文件暗色 HTML 路演看板
-├── tests/test_arkhound_core.py         # 核心子系统端到端单元测试套件
+│   │   ├── platform_client.py          # 竞赛后端客户端（Cookie、X25519+AES-GCM、风控/锁题护栏）
+│   │   └── report_packager.py          # 报告生成与 PII 零泄露脱敏打包
+│   └── eval/                           # 基准评测器与单文件 HTML 看板
+├── tests/                              # 端到端核心单元测试套件
 ├── config.example.yaml                 # 配置模板
 └── pyproject.toml
 ```
 
 ---
 
-## 致谢与灵感来源
+## 合规与安全声明
 
-本项目的设计演进深受以下优秀开源项目与社区研究的启发：
-
-- [oritera/Cairn](https://github.com/oritera/Cairn) · [RuoJi6/ARTEX](https://github.com/RuoJi6/ARTEX) · [Rabbit0007/Rabbit](https://github.com/Rabbit0007/Rabbit) · [Ernket/CodeScan-Artex](https://github.com/Ernket/CodeScan-Artex) — 状态空间探索图、覆盖建模与独立审查范式
-- [microsoft/FreeHand](https://github.com/microsoft/FreeHand) · ChainReactor (*Less Than Nothing*) — 极简非侵入 Harness、控制论闭环与实时预算反馈
-- [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) · [N1nEmAn/sapper-v2](https://github.com/N1nEmAn/sapper-v2) · [StrikeAgent AtkBrain](https://github.com/Yean-Sec/StrikeAgent_AtkBrain-Flash) / [Coder](https://github.com/Yean-Sec/StrikeAgent_Coder-Flash) — 面向工程与竞赛场景的高效 Agent 运行时与工具设计
+ArkHound 定位于**授权场景下的 OpenHarmony 白盒源码安全审计、静态权限边界分析、Git 历史语义断代、误报过滤与防御性补丁研究**。框架不包含自动化漏洞利用载荷生成或面向未授权目标的攻击执行组件，请严格在授权的开源代码安全审查、学术研究与合规赛事范围内使用。
 
 ---
 
-## 合规与安全声明
+## 参考项目
 
-ArkHound 定位于**授权场景下的 OpenHarmony 白盒源码安全审计、静态信任边界测绘、Git 历史语义溯源、防误报证伪与防御性补丁研究**。框架不包含自动化漏洞利用载荷生成或面向未授权目标的攻击执行组件，请严格在授权的开源代码安全审查、学术研究与合规赛事范围内使用。
+- https://github.com/RuoJi6/ARTEX
+- https://github.com/oritera/Cairn
+- https://github.com/Rabbit0007/Rabbit
+- https://github.com/microsoft/FreeHand
+- https://github.com/N1nEmAn/sapper-v2
+- https://github.com/Yean-Sec/StrikeAgent_AtkBrain-Flash
+- https://github.com/Yean-Sec/StrikeAgent_Coder-Flash
+- https://github.com/Ernket/CodeScan-Artex
+- https://github.com/can1357/oh-my-pi
