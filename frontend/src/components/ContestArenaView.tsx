@@ -155,11 +155,11 @@ export function ContestArenaView({
       {/* Top Arena Control Bar */}
       <div className="studio-card flex flex-wrap items-center justify-between gap-3 p-3.5">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 text-xs">
+          <div className="flex rounded-md border border-[#c4d2ce] bg-[#edf2f0] p-0.5 text-xs">
             <button
               onClick={() => setSubTab('challenges')}
               className={`rounded px-3 py-1 font-semibold transition ${
-                subTab === 'challenges' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+                subTab === 'challenges' ? 'bg-white text-[#121b1a] shadow-2xs' : 'text-[#5f726e]'
               }`}
             >
               {t('arenaTabChallenges')} ({challenges.length})
@@ -167,12 +167,12 @@ export function ContestArenaView({
             <button
               onClick={() => setSubTab('approvals')}
               className={`inline-flex items-center gap-1.5 rounded px-3 py-1 font-semibold transition ${
-                subTab === 'approvals' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+                subTab === 'approvals' ? 'bg-white text-[#121b1a] shadow-2xs' : 'text-[#5f726e]'
               }`}
             >
               <span>{t('arenaTabApprovals')}</span>
               {pendingCount > 0 && (
-                <span className="rounded bg-[#b83b24] px-1.5 py-0.5 font-mono text-[10px] text-white">
+                <span className="rounded bg-[#c23b2b] px-1.5 py-0.5 font-mono text-[10px] text-white">
                   {pendingCount}
                 </span>
               )}
@@ -180,7 +180,7 @@ export function ContestArenaView({
             <button
               onClick={() => setSubTab('submissions')}
               className={`rounded px-3 py-1 font-semibold transition ${
-                subTab === 'submissions' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c]'
+                subTab === 'submissions' ? 'bg-white text-[#121b1a] shadow-2xs' : 'text-[#5f726e]'
               }`}
             >
               {t('arenaTabSubmissions')} ({submissions.length})
@@ -191,7 +191,7 @@ export function ContestArenaView({
             <select
               value={gameId ?? ''}
               onChange={(e) => setGameId(Number(e.target.value))}
-              className="rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181b]"
+              className="rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs font-medium text-[#121b1a]"
             >
               {games.map((g) => (
                 <option key={g.id} value={g.id}>
@@ -204,7 +204,7 @@ export function ContestArenaView({
 
         <div className="flex flex-wrap items-center gap-2">
           {auth && user && (
-            <span className="rounded border border-[#b7dfc8] bg-[#e8f5ee] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#156a49]">
+            <span className="rounded border border-[#a7dfc8] bg-[#e2f4ec] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#0f664b]">
               ● {user}
             </span>
           )}
@@ -219,7 +219,7 @@ export function ContestArenaView({
                   live: false,
                 })
               }
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#18181b] px-3 py-1.5 text-xs font-semibold text-[#faf8f4] hover:bg-[#2c2a27]"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#121b1a] px-3 py-1.5 text-xs font-semibold text-[#f8fafa] hover:bg-[#1b2e2c]"
             >
               <Swords className="h-3.5 w-3.5" /> {t('autoCompeteAll')}
             </button>
@@ -230,7 +230,7 @@ export function ContestArenaView({
               loadApprovals();
               loadSubmissions();
             }}
-            className="rounded-md border border-[#d6d0c4] bg-white p-1.5 text-[#57534e] hover:border-[#18181b]"
+            className="rounded-md border border-[#c4d2ce] bg-white p-1.5 text-[#495b58] hover:border-[#121b1a]"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingChallenges ? 'animate-spin' : ''}`} />
           </button>
@@ -241,12 +241,12 @@ export function ContestArenaView({
       {subTab === 'challenges' ? (
         !auth ? (
           <div className="studio-card p-8 text-center space-y-3">
-            <ShieldAlert className="mx-auto h-8 w-8 text-[#b83b24]" />
-            <div className="text-sm font-semibold text-[#18181b]">{t('contestNotAuth')}</div>
-            {authError && <div className="font-mono text-xs text-[#78716c]">{authError}</div>}
+            <ShieldAlert className="mx-auto h-8 w-8 text-[#c23b2b]" />
+            <div className="text-sm font-semibold text-[#121b1a]">{t('contestNotAuth')}</div>
+            {authError && <div className="font-mono text-xs text-[#5f726e]">{authError}</div>}
             <button
               onClick={onGoSettings}
-              className="rounded-md bg-[#18181b] px-4 py-2 text-xs font-semibold text-white"
+              className="rounded-md bg-[#121b1a] px-4 py-2 text-xs font-semibold text-white"
             >
               {t('goSettings')}
             </button>
@@ -257,7 +257,7 @@ export function ContestArenaView({
             <div className="studio-card overflow-hidden xl:col-span-8">
               <div className="max-h-[640px] overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="sticky top-0 border-b border-[#e2ddd3] bg-[#faf8f4] font-mono text-[10px] text-[#78716c] uppercase">
+                  <thead className="sticky top-0 border-b border-[#d5dfdc] bg-[#f8fafa] font-mono text-[10px] text-[#5f726e] uppercase">
                     <tr>
                       <th className="px-4 py-2.5">ID / Challenge</th>
                       <th className="px-3 py-2.5">Local Repo</th>
@@ -265,7 +265,7 @@ export function ContestArenaView({
                       <th className="px-4 py-2.5 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#ece8df]">
+                  <tbody className="divide-y divide-[#e9efed]">
                     {challenges.map((ch) => {
                       const active = selectedCh?.id === ch.id;
                       return (
@@ -273,32 +273,32 @@ export function ContestArenaView({
                           key={ch.id}
                           onClick={() => inspectChallenge(ch)}
                           className={`cursor-pointer transition ${
-                            active ? 'bg-[#faf6ef]' : 'hover:bg-[#faf8f4]'
+                            active ? 'bg-[#e2f2f0]' : 'hover:bg-[#f8fafa]'
                           }`}
                         >
                           <td className="px-4 py-3">
                             <div className="flex items-center gap-2">
-                              <span className="font-mono text-[11px] font-bold text-[#78716c]">#{ch.id}</span>
-                              <span className="font-semibold text-[#18181b]">{ch.title}</span>
+                              <span className="font-mono text-[11px] font-bold text-[#5f726e]">#{ch.id}</span>
+                              <span className="font-semibold text-[#121b1a]">{ch.title}</span>
                             </div>
                             {ch.local_subdir && (
-                              <div className="mt-0.5 font-mono text-[10px] text-[#78716c]">
+                              <div className="mt-0.5 font-mono text-[10px] text-[#5f726e]">
                                 subdir: {ch.local_subdir}
                               </div>
                             )}
                           </td>
                           <td className="px-3 py-3 font-mono text-[11px]">
                             {ch.local_source_ready ? (
-                              <span className="inline-flex items-center gap-1 text-[#157a54]">
+                              <span className="inline-flex items-center gap-1 text-[#147a57]">
                                 <CheckCircle2 className="h-3.5 w-3.5" /> {ch.local_repo}
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1 text-[#8c857b]">
+                              <span className="inline-flex items-center gap-1 text-[#7b8e8a]">
                                 <XCircle className="h-3.5 w-3.5" /> {ch.local_repo || t('sourceUnmatched')}
                               </span>
                             )}
                           </td>
-                          <td className="px-3 py-3 text-right font-mono font-semibold text-[#18181b]">
+                          <td className="px-3 py-3 text-right font-mono font-semibold text-[#121b1a]">
                             {ch.score ?? '-'}
                           </td>
                           <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
@@ -317,7 +317,7 @@ export function ContestArenaView({
                                     live: false,
                                   })
                                 }
-                                className="rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono text-[10.5px] font-medium text-[#18181b] hover:border-[#18181b]"
+                                className="rounded border border-[#c4d2ce] bg-white px-2 py-1 font-mono text-[10.5px] font-medium text-[#121b1a] hover:border-[#121b1a]"
                               >
                                 {t('deployDryRun')}
                               </button>
@@ -335,7 +335,7 @@ export function ContestArenaView({
                                     live: true,
                                   })
                                 }
-                                className="inline-flex items-center gap-1 rounded bg-[#b83b24] px-2 py-1 font-mono text-[10.5px] font-semibold text-white hover:bg-[#992d19]"
+                                className="inline-flex items-center gap-1 rounded bg-[#c23b2b] px-2 py-1 font-mono text-[10.5px] font-semibold text-white hover:bg-[#93271c]"
                               >
                                 <Play className="h-2.5 w-2.5" /> {t('deployLive')}
                               </button>
@@ -351,32 +351,32 @@ export function ContestArenaView({
 
             {/* Live Track & Risk Guard Inspector */}
             <div className="studio-card p-4 space-y-4 xl:col-span-4">
-              <div className="flex items-center justify-between border-b border-[#ece8df] pb-2.5">
-                <span className="text-xs font-semibold text-[#18181b]">{t('challengeTracks')}</span>
-                {selectedCh && <span className="font-mono text-xs text-[#78716c]">#{selectedCh.id}</span>}
+              <div className="flex items-center justify-between border-b border-[#e9efed] pb-2.5">
+                <span className="text-xs font-semibold text-[#121b1a]">{t('challengeTracks')}</span>
+                {selectedCh && <span className="font-mono text-xs text-[#5f726e]">#{selectedCh.id}</span>}
               </div>
 
               {!selectedCh ? (
-                <div className="py-12 text-center text-xs text-[#78716c]">
+                <div className="py-12 text-center text-xs text-[#5f726e]">
                   Click a challenge row to inspect live tracks, cooldowns, and attempt quotas.
                 </div>
               ) : loadingState ? (
-                <div className="py-12 text-center font-mono text-xs text-[#78716c]">Querying platform...</div>
+                <div className="py-12 text-center font-mono text-xs text-[#5f726e]">Querying platform...</div>
               ) : !chState ? (
-                <div className="py-12 text-center text-xs text-[#b83b24]">Failed to fetch challenge state.</div>
+                <div className="py-12 text-center text-xs text-[#c23b2b]">Failed to fetch challenge state.</div>
               ) : (
                 <div className="space-y-3 font-mono text-xs">
-                  <div className="font-sans text-sm font-bold text-[#18181b]">{selectedCh.title}</div>
+                  <div className="font-sans text-sm font-bold text-[#121b1a]">{selectedCh.title}</div>
 
                   {/* Guards */}
                   <div className="grid grid-cols-2 gap-2 text-[11px]">
-                    <div className="rounded border border-[#e6e2d8] bg-[#faf8f4] p-2">
-                      <div className="text-[10px] text-[#8c857b]">LOCK / COOLDOWN</div>
+                    <div className="rounded border border-[#d5dfdc] bg-[#f8fafa] p-2">
+                      <div className="text-[10px] text-[#7b8e8a]">LOCK / COOLDOWN</div>
                       <div
                         className={`font-semibold ${
                           chState.challengeLocked || chState.challengeLock?.isLocked || chState.cooldown?.cooldownUntil
-                            ? 'text-[#b83b24]'
-                            : 'text-[#157a54]'
+                            ? 'text-[#c23b2b]'
+                            : 'text-[#147a57]'
                         }`}
                       >
                         {chState.challengeLocked || chState.challengeLock?.isLocked
@@ -386,9 +386,9 @@ export function ContestArenaView({
                           : 'CLEAR'}
                       </div>
                     </div>
-                    <div className="rounded border border-[#e6e2d8] bg-[#faf8f4] p-2">
-                      <div className="text-[10px] text-[#8c857b]">WRONG / QUOTA</div>
-                      <div className="font-semibold text-[#18181b]">
+                    <div className="rounded border border-[#d5dfdc] bg-[#f8fafa] p-2">
+                      <div className="text-[10px] text-[#7b8e8a]">WRONG / QUOTA</div>
+                      <div className="font-semibold text-[#121b1a]">
                         {chState.cooldown?.wrongCount ?? 0}/{chState.cooldown?.threshold ?? 5}
                       </div>
                     </div>
@@ -399,9 +399,9 @@ export function ContestArenaView({
                     {(chState.tracks || []).map((tr) => (
                       <div
                         key={tr.trackId}
-                        className="rounded-md border border-[#e6e2d8] bg-[#faf8f4] p-2.5 space-y-1.5"
+                        className="rounded-md border border-[#d5dfdc] bg-[#f8fafa] p-2.5 space-y-1.5"
                       >
-                        <div className="text-[10.5px] font-bold text-[#18181b]">
+                        <div className="text-[10.5px] font-bold text-[#121b1a]">
                           Track {tr.trackId.slice(0, 10)}
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -413,10 +413,10 @@ export function ContestArenaView({
                                 key={lv.level}
                                 className={`rounded border px-2 py-0.5 text-[10px] font-semibold ${
                                   solved
-                                    ? 'border-[#b7dfc8] bg-[#e8f5ee] text-[#156a49]'
+                                    ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
                                     : banned
-                                    ? 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
-                                    : 'border-[#dcd7cb] bg-white text-[#57534e]'
+                                    ? 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]'
+                                    : 'border-[#c4d2ce] bg-white text-[#495b58]'
                                 }`}
                               >
                                 L{lv.level} {solved ? '✓' : banned ? '✕' : '○'}
@@ -436,9 +436,9 @@ export function ContestArenaView({
         /* Sub-Tab B: Human-in-the-Loop Approval Gate */
         <div className="studio-card overflow-hidden">
           {approvals.length === 0 ? (
-            <div className="p-10 text-center text-xs text-[#78716c]">{t('noApprovals')}</div>
+            <div className="p-10 text-center text-xs text-[#5f726e]">{t('noApprovals')}</div>
           ) : (
-            <div className="divide-y divide-[#ece8df]">
+            <div className="divide-y divide-[#e9efed]">
               {approvals.map((a) => {
                 const isPending = a.status === 'PENDING' || a.status === 'FAILED';
                 return (
@@ -448,26 +448,26 @@ export function ContestArenaView({
                         <span
                           className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
                             a.status === 'SUBMITTED' || a.status === 'APPROVED'
-                              ? 'border-[#b7dfc8] bg-[#e8f5ee] text-[#156a49]'
+                              ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
                               : a.status === 'PENDING'
-                              ? 'border-[#ecd5a7] bg-[#fdf4e3] text-[#945611]'
-                              : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
+                              ? 'border-[#e8cfa3] bg-[#fbf1e1] text-[#925510]'
+                              : 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]'
                           }`}
                         >
                           {a.status}
                         </span>
-                        <span className="font-bold text-[#18181b]">
+                        <span className="font-bold text-[#121b1a]">
                           Game #{a.game_id} · Challenge #{a.challenge_id} · Level {a.level}
                         </span>
-                        <span className="text-[#9a5b13]">{a.cwe_id || 'CWE-?'}</span>
-                        <span className="text-[#8c857b]">{fmtAgo(a.created_at)}</span>
+                        <span className="text-[#a36114]">{a.cwe_id || 'CWE-?'}</span>
+                        <span className="text-[#7b8e8a]">{fmtAgo(a.created_at)}</span>
                       </div>
-                      <div className="text-sm font-semibold text-[#18181b]">{a.title}</div>
-                      <div className="rounded border border-[#e6e2d8] bg-[#faf8f4] px-2.5 py-1.5 font-mono text-xs text-[#1e40af] break-all">
+                      <div className="text-sm font-semibold text-[#121b1a]">{a.title}</div>
+                      <div className="rounded border border-[#d5dfdc] bg-[#f8fafa] px-2.5 py-1.5 font-mono text-xs text-[#1d4f8a] break-all">
                         {a.answer}
                       </div>
                       {Object.keys(a.response || {}).length > 0 && (
-                        <pre className="mt-1 overflow-x-auto rounded bg-[#f4f2ec] p-2 font-mono text-[10.5px] text-[#57534e]">
+                        <pre className="mt-1 overflow-x-auto rounded bg-[#f2f5f4] p-2 font-mono text-[10.5px] text-[#495b58]">
                           {JSON.stringify(a.response, null, 2).slice(0, 420)}
                         </pre>
                       )}
@@ -478,21 +478,21 @@ export function ContestArenaView({
                         <button
                           disabled={decidingId === a.approval_id}
                           onClick={() => handleApprove(a.approval_id, false)}
-                          className="inline-flex items-center gap-1 rounded-md bg-[#157a54] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#116444] disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-md bg-[#147a57] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0f664b] disabled:opacity-50"
                         >
                           <ShieldCheck className="h-3.5 w-3.5" /> {t('approveLive')}
                         </button>
                         <button
                           disabled={decidingId === a.approval_id}
                           onClick={() => handleApprove(a.approval_id, true)}
-                          className="rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181b] hover:border-[#18181b]"
+                          className="rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs font-medium text-[#121b1a] hover:border-[#121b1a]"
                         >
                           {t('approveDry')}
                         </button>
                         <button
                           disabled={decidingId === a.approval_id}
                           onClick={() => handleReject(a.approval_id)}
-                          className="rounded-md border border-[#ecc3b8] bg-[#fbece8] px-2.5 py-1.5 text-xs font-medium text-[#a6341f]"
+                          className="rounded-md border border-[#edb9b3] bg-[#fceae8] px-2.5 py-1.5 text-xs font-medium text-[#a42f22]"
                         >
                           {t('rejectBtn')}
                         </button>
@@ -507,8 +507,8 @@ export function ContestArenaView({
       ) : (
         /* Sub-Tab C: Full Submission History */
         <div className="studio-card overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
-            <span className="text-xs font-bold text-[#18181b]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
+            <span className="text-xs font-bold text-[#121b1a]">
               {t('arenaTabSubmissions')} ({submissions.length})
             </span>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -525,8 +525,8 @@ export function ContestArenaView({
                   onClick={() => setSubFilter(k)}
                   className={`rounded px-2.5 py-1 font-medium transition ${
                     subFilter === k
-                      ? 'bg-[#18181b] text-white'
-                      : 'border border-[#dcd7cb] bg-white text-[#57534e] hover:border-[#18181b]'
+                      ? 'bg-[#121b1a] text-white'
+                      : 'border border-[#c4d2ce] bg-white text-[#495b58] hover:border-[#121b1a]'
                   }`}
                 >
                   {lbl}

@@ -97,7 +97,7 @@ export function DashboardView({
 
   if (!dashboard) {
     return (
-      <div className="studio-card flex h-72 items-center justify-center font-mono text-xs text-[#78716c]">
+      <div className="studio-card flex h-72 items-center justify-center font-mono text-xs text-[#5f726e]">
         Loading operations dashboard...
       </div>
     );
@@ -112,21 +112,21 @@ export function DashboardView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => onQuickTask('audit')}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#18181b] px-3.5 py-2 text-xs font-semibold text-[#faf8f4] hover:bg-[#2c2a27] transition"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#121b1a] px-3.5 py-2 text-xs font-semibold text-[#f8fafa] hover:bg-[#1b2e2c] transition"
           >
             <Play className="h-3.5 w-3.5" /> {t('quickAudit')}
           </button>
           <button
             onClick={() => onQuickTask('pr_delta')}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#d6d0c4] bg-white px-3.5 py-2 text-xs font-semibold text-[#18181b] hover:bg-[#faf8f4] transition"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#c4d2ce] bg-white px-3.5 py-2 text-xs font-semibold text-[#121b1a] hover:bg-[#f8fafa] transition"
           >
-            <GitCompare className="h-3.5 w-3.5 text-[#1e40af]" /> {t('quickPrDelta')}
+            <GitCompare className="h-3.5 w-3.5 text-[#1d4f8a]" /> {t('quickPrDelta')}
           </button>
           <button
             onClick={() => onJumpContest(false)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#d6d0c4] bg-white px-3.5 py-2 text-xs font-semibold text-[#18181b] hover:bg-[#faf8f4] transition"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#c4d2ce] bg-white px-3.5 py-2 text-xs font-semibold text-[#121b1a] hover:bg-[#f8fafa] transition"
           >
-            <Swords className="h-3.5 w-3.5 text-[#b83b24]" /> {t('quickContest')}
+            <Swords className="h-3.5 w-3.5 text-[#0f665d]" /> {t('quickContest')}
           </button>
         </div>
 
@@ -142,7 +142,7 @@ export function DashboardView({
           ).map(([label, ok]) => (
             <span
               key={label}
-              className={`inline-flex items-center gap-1 ${ok ? 'text-[#157a54]' : 'text-[#b83b24]'}`}
+              className={`inline-flex items-center gap-1 ${ok ? 'text-[#147a57]' : 'text-[#c23b2b]'}`}
             >
               {ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
               {label}
@@ -168,57 +168,57 @@ export function DashboardView({
       />
 
       {/* 5 Operational Stats */}
-      <div className="studio-card grid grid-cols-2 divide-y divide-[#e2ddd3] lg:grid-cols-5 lg:divide-x lg:divide-y-0">
+      <div className="studio-card grid grid-cols-2 divide-y divide-[#d5dfdc] lg:grid-cols-5 lg:divide-x lg:divide-y-0">
         <div className="p-4">
-          <div className="text-[11px] font-medium text-[#78716c]">{t('statRunning')}</div>
+          <div className="text-[11px] font-medium text-[#5f726e]">{t('statRunning')}</div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span
               className={`font-mono text-2xl font-bold ${
-                stats.running_tasks > 0 ? 'text-[#157a54]' : 'text-[#18181b]'
+                stats.running_tasks > 0 ? 'text-[#147a57]' : 'text-[#121b1a]'
               }`}
             >
               {stats.running_tasks}
             </span>
-            <span className="font-mono text-xs text-[#78716c]">/ {stats.total_campaigns}</span>
+            <span className="font-mono text-xs text-[#5f726e]">/ {stats.total_campaigns}</span>
           </div>
         </div>
 
         <button
           onClick={() => onJumpContest(true)}
-          className="p-4 text-left hover:bg-[#faf8f4] transition"
+          className="p-4 text-left hover:bg-[#f8fafa] transition"
         >
-          <div className="text-[11px] font-medium text-[#78716c]">{t('statApprovals')}</div>
+          <div className="text-[11px] font-medium text-[#5f726e]">{t('statApprovals')}</div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span
               className={`font-mono text-2xl font-bold ${
-                stats.pending_approvals > 0 ? 'text-[#b83b24]' : 'text-[#18181b]'
+                stats.pending_approvals > 0 ? 'text-[#c23b2b]' : 'text-[#121b1a]'
               }`}
             >
               {stats.pending_approvals}
             </span>
-            <span className="font-mono text-xs text-[#1e40af]">→</span>
+            <span className="font-mono text-xs text-[#1d4f8a]">→</span>
           </div>
         </button>
 
         <div className="p-4">
-          <div className="text-[11px] font-medium text-[#78716c]">{t('statConfirmed')}</div>
+          <div className="text-[11px] font-medium text-[#5f726e]">{t('statConfirmed')}</div>
           <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="font-mono text-2xl font-bold text-[#157a54]">{stats.total_survived}</span>
-            <span className="font-mono text-xs text-[#b83b24]">({stats.total_killed_fp} FP)</span>
+            <span className="font-mono text-2xl font-bold text-[#147a57]">{stats.total_survived}</span>
+            <span className="font-mono text-xs text-[#c23b2b]">({stats.total_killed_fp} FP)</span>
           </div>
         </div>
 
         <div className="p-4">
-          <div className="text-[11px] font-medium text-[#78716c]">{t('statSurface')}</div>
+          <div className="text-[11px] font-medium text-[#5f726e]">{t('statSurface')}</div>
           <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="font-mono text-2xl font-bold text-[#18181b]">{stats.total_covered}</span>
-            <span className="font-mono text-xs text-[#78716c]">/ {stats.total_nodes}</span>
+            <span className="font-mono text-2xl font-bold text-[#121b1a]">{stats.total_covered}</span>
+            <span className="font-mono text-xs text-[#5f726e]">/ {stats.total_nodes}</span>
           </div>
         </div>
 
         <div className="col-span-2 p-4 lg:col-span-1">
-          <div className="text-[11px] font-medium text-[#78716c]">{t('statSpend')}</div>
-          <div className="mt-1.5 font-mono text-2xl font-bold text-[#9a5b13]">
+          <div className="text-[11px] font-medium text-[#5f726e]">{t('statSpend')}</div>
+          <div className="mt-1.5 font-mono text-2xl font-bold text-[#a36114]">
             {fmtUsd(stats.total_cost_usd)}
           </div>
         </div>
@@ -228,27 +228,27 @@ export function DashboardView({
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         {/* Left: Active & Recent Campaigns */}
         <div className="studio-card overflow-hidden xl:col-span-7">
-          <div className="flex items-center justify-between border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-3">
-            <span className="text-xs font-semibold text-[#18181b]">{t('activeTasksTitle')}</span>
-            <span className="font-mono text-[11px] text-[#78716c]">
+          <div className="flex items-center justify-between border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-3">
+            <span className="text-xs font-semibold text-[#121b1a]">{t('activeTasksTitle')}</span>
+            <span className="font-mono text-[11px] text-[#5f726e]">
               {running_tasks.length} running · {recent_workspaces.length} recent
             </span>
           </div>
 
           {/* Live Running Tasks */}
           {running_tasks.length > 0 && (
-            <div className="divide-y divide-[#ece8df] border-b border-[#e2ddd3] bg-[#f4faf6]">
+            <div className="divide-y divide-[#e9efed] border-b border-[#d5dfdc] bg-[#edf8f3]">
               {running_tasks.map((tk) => (
                 <div key={tk.task_id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="inline-flex h-2 w-2 rounded-full bg-[#157a54] animate-pulse" />
-                      <span className="text-xs font-bold text-[#18181b]">{tk.title}</span>
-                      <span className="rounded border border-[#b7dfc8] bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#156a49]">
+                      <span className="inline-flex h-2 w-2 rounded-full bg-[#147a57] animate-pulse" />
+                      <span className="text-xs font-bold text-[#121b1a]">{tk.title}</span>
+                      <span className="rounded border border-[#a7dfc8] bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#0f664b]">
                         RUNNING
                       </span>
                     </div>
-                    <div className="mt-1 font-mono text-[11px] text-[#57534e]">
+                    <div className="mt-1 font-mono text-[11px] text-[#495b58]">
                       {tk.repo} · {tk.metrics.covered}/{tk.metrics.nodes} nodes · {tk.metrics.survived} survived ·{' '}
                       {fmtUsd(tk.metrics.total_cost_usd)}
                     </div>
@@ -256,13 +256,13 @@ export function DashboardView({
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => onOpenTask(tk.ws_id, tk.task_id)}
-                      className="inline-flex items-center gap-1 rounded-md border border-[#18181b] bg-[#18181b] px-2.5 py-1 text-[11px] font-semibold text-white"
+                      className="inline-flex items-center gap-1 rounded-md border border-[#121b1a] bg-[#121b1a] px-2.5 py-1 text-[11px] font-semibold text-white"
                     >
                       {t('openRoom')} <ArrowUpRight className="h-3 w-3" />
                     </button>
                     <button
                       onClick={() => onStopTask(tk.task_id)}
-                      className="inline-flex items-center gap-1 rounded-md border border-[#ecc3b8] bg-[#fbece8] px-2.5 py-1 text-[11px] font-semibold text-[#a6341f]"
+                      className="inline-flex items-center gap-1 rounded-md border border-[#edb9b3] bg-[#fceae8] px-2.5 py-1 text-[11px] font-semibold text-[#a42f22]"
                     >
                       <Square className="h-3 w-3" /> {t('stopTask')}
                     </button>
@@ -273,32 +273,32 @@ export function DashboardView({
           )}
 
           {/* Recent Workspaces */}
-          <div className="divide-y divide-[#ece8df]">
+          <div className="divide-y divide-[#e9efed]">
             {recent_workspaces.length === 0 && running_tasks.length === 0 ? (
-              <div className="p-8 text-center text-xs text-[#78716c]">{t('noRunningTasks')}</div>
+              <div className="p-8 text-center text-xs text-[#5f726e]">{t('noRunningTasks')}</div>
             ) : (
               recent_workspaces.map((w) => (
                 <div
                   key={w.ws_id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-[#faf8f4] transition"
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-[#f8fafa] transition"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-semibold text-[#18181b]">{w.ws_id}</span>
-                      <span className="rounded border border-[#e6e2d8] bg-[#faf8f4] px-1.5 py-0.5 font-mono text-[10px] text-[#57534e]">
+                      <span className="font-mono text-xs font-semibold text-[#121b1a]">{w.ws_id}</span>
+                      <span className="rounded border border-[#d5dfdc] bg-[#f8fafa] px-1.5 py-0.5 font-mono text-[10px] text-[#495b58]">
                         {w.repos.slice(0, 2).join(', ') || 'multi'}
                       </span>
                     </div>
-                    <div className="mt-1 font-mono text-[11px] text-[#78716c]">
+                    <div className="mt-1 font-mono text-[11px] text-[#5f726e]">
                       {w.covered}/{w.nodes} nodes ·{' '}
-                      <span className="font-semibold text-[#157a54]">{w.survived} SURVIVED</span> ·{' '}
-                      <span className="text-[#b83b24]">{w.killed_fp} FP</span> ·{' '}
-                      <span className="text-[#9a5b13]">{fmtUsd(w.total_cost_usd)}</span>
+                      <span className="font-semibold text-[#147a57]">{w.survived} SURVIVED</span> ·{' '}
+                      <span className="text-[#c23b2b]">{w.killed_fp} FP</span> ·{' '}
+                      <span className="text-[#a36114]">{fmtUsd(w.total_cost_usd)}</span>
                     </div>
                   </div>
                   <button
                     onClick={() => onOpenTask(w.ws_id)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1 font-mono text-[11px] font-medium text-[#18181b] hover:border-[#18181b]"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1 font-mono text-[11px] font-medium text-[#121b1a] hover:border-[#121b1a]"
                   >
                     {t('openRoom')} <ArrowUpRight className="h-3 w-3" />
                   </button>
@@ -311,28 +311,28 @@ export function DashboardView({
         {/* Right: Pending Approvals + Live Activity Stream */}
         <div className="space-y-5 xl:col-span-5">
           {pending_approvals.length > 0 && (
-            <div className="studio-card overflow-hidden border-l-2 border-l-[#b83b24]">
-              <div className="flex items-center justify-between border-b border-[#e2ddd3] bg-[#fdf5f3] px-4 py-2.5">
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#a6341f]">
+            <div className="studio-card overflow-hidden border-l-2 border-l-[#c23b2b]">
+              <div className="flex items-center justify-between border-b border-[#d5dfdc] bg-[#fdf0ee] px-4 py-2.5">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#a42f22]">
                   <ShieldAlert className="h-3.5 w-3.5" /> {t('pendingApprovalsTitle')} ({pending_approvals.length})
                 </span>
                 <button
                   onClick={() => onJumpContest(true)}
-                  className="font-mono text-[11px] font-semibold text-[#b83b24] hover:underline"
+                  className="font-mono text-[11px] font-semibold text-[#c23b2b] hover:underline"
                 >
                   Review →
                 </button>
               </div>
-              <div className="divide-y divide-[#ece8df]">
+              <div className="divide-y divide-[#e9efed]">
                 {pending_approvals.slice(0, 4).map((a) => (
                   <div key={a.approval_id} className="px-4 py-2.5 text-xs">
                     <div className="flex items-center justify-between font-mono text-[10.5px]">
-                      <span className="font-bold text-[#18181b]">
+                      <span className="font-bold text-[#121b1a]">
                         #{a.challenge_id} · L{a.level}
                       </span>
-                      <span className="text-[#9a5b13]">{a.cwe_id || 'CWE-?'}</span>
+                      <span className="text-[#a36114]">{a.cwe_id || 'CWE-?'}</span>
                     </div>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-[#1e40af]">{a.answer}</div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-[#1d4f8a]">{a.answer}</div>
                   </div>
                 ))}
               </div>
@@ -340,16 +340,16 @@ export function DashboardView({
           )}
 
           <div className="studio-card overflow-hidden">
-            <div className="flex items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
-              <span className="text-xs font-semibold text-[#18181b]">
+            <div className="flex items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
+              <span className="text-xs font-semibold text-[#121b1a]">
                 {feedTab === 'arena' && liveContest?.authenticated ? t('liveArenaFeed') : t('activityTitle')}
               </span>
               {liveContest?.authenticated && (
-                <div className="inline-flex rounded border border-[#d6d0c4] bg-white p-0.5 text-[10.5px]">
+                <div className="inline-flex rounded border border-[#c4d2ce] bg-white p-0.5 text-[10.5px]">
                   <button
                     onClick={() => setFeedTab('arena')}
                     className={`rounded px-2 py-0.5 font-medium transition ${
-                      feedTab === 'arena' ? 'bg-[#18181b] text-white' : 'text-[#57534e]'
+                      feedTab === 'arena' ? 'bg-[#121b1a] text-white' : 'text-[#495b58]'
                     }`}
                   >
                     {t('liveArenaFeed')}
@@ -357,7 +357,7 @@ export function DashboardView({
                   <button
                     onClick={() => setFeedTab('console')}
                     className={`rounded px-2 py-0.5 font-medium transition ${
-                      feedTab === 'console' ? 'bg-[#18181b] text-white' : 'text-[#57534e]'
+                      feedTab === 'console' ? 'bg-[#121b1a] text-white' : 'text-[#495b58]'
                     }`}
                   >
                     {t('liveConsoleFeed')}
@@ -367,9 +367,9 @@ export function DashboardView({
             </div>
 
             {feedTab === 'arena' && liveContest?.authenticated ? (
-              <div className="max-h-[420px] divide-y divide-[#ece8df] overflow-y-auto">
+              <div className="max-h-[420px] divide-y divide-[#e9efed] overflow-y-auto">
                 {liveContest.events.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-[#78716c]">
+                  <div className="p-6 text-center text-xs text-[#5f726e]">
                     {isZh ? '暂无赛场播报记录。' : 'No arena notices yet.'}
                   </div>
                 ) : (
@@ -381,7 +381,7 @@ export function DashboardView({
                         ? { cls: 'bg-[#f1f5f9] text-[#334155]', label: '2B' }
                         : ev.type === 'ThirdBlood'
                         ? { cls: 'bg-[#ffedd5] text-[#9a3412]', label: '3B' }
-                        : { cls: 'bg-[#eef8f2] text-[#156a49]', label: 'ADJ' };
+                        : { cls: 'bg-[#e2f4ec] text-[#0f664b]', label: 'ADJ' };
                     return (
                       <div key={`${ev.id}-${ev.type}`} className="flex items-start gap-2.5 px-4 py-2.5">
                         <span
@@ -392,16 +392,16 @@ export function DashboardView({
                         </span>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-xs font-semibold text-[#18181b]">
+                            <span className="truncate text-xs font-semibold text-[#121b1a]">
                               {ev.team}{' '}
-                              <span className="font-mono font-normal text-[#b83b24]">{ev.target}</span>
+                              <span className="font-mono font-normal text-[#c23b2b]">{ev.target}</span>
                             </span>
-                            <span className="shrink-0 font-mono text-[10px] text-[#8c857b]">
+                            <span className="shrink-0 font-mono text-[10px] text-[#7b8e8a]">
                               {fmtAgo(ev.time)}
                             </span>
                           </div>
                           {ev.detail && (
-                            <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#78716c]">
+                            <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#5f726e]">
                               {ev.detail}
                             </div>
                           )}
@@ -412,28 +412,28 @@ export function DashboardView({
                 )}
               </div>
             ) : (
-              <div className="max-h-[420px] divide-y divide-[#ece8df] overflow-y-auto">
+              <div className="max-h-[420px] divide-y divide-[#e9efed] overflow-y-auto">
                 {activity.map((ev) => {
                   const dotColor =
                     ev.severity === 'ok'
-                      ? 'bg-[#157a54]'
+                      ? 'bg-[#147a57]'
                       : ev.severity === 'error'
-                      ? 'bg-[#b83b24]'
+                      ? 'bg-[#c23b2b]'
                       : ev.severity === 'warn'
                       ? 'bg-[#b45309]'
-                      : 'bg-[#1e40af]';
+                      : 'bg-[#1d4f8a]';
                   return (
                     <div key={ev.event_id} className="flex items-start gap-2.5 px-4 py-2.5">
                       <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold text-[#18181b]">{ev.title}</span>
-                          <span className="shrink-0 font-mono text-[10px] text-[#8c857b]">
+                          <span className="truncate text-xs font-semibold text-[#121b1a]">{ev.title}</span>
+                          <span className="shrink-0 font-mono text-[10px] text-[#7b8e8a]">
                             {fmtAgo(ev.created_at)}
                           </span>
                         </div>
                         {ev.detail && (
-                          <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#78716c]">{ev.detail}</div>
+                          <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#5f726e]">{ev.detail}</div>
                         )}
                       </div>
                     </div>

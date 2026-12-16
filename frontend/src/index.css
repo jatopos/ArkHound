@@ -2,19 +2,23 @@
 
 @layer base {
   :root {
-    --paper-bg: #f4f2ec;
+    --paper-bg: #f2f5f4;
+    --paper-sidebar: #f8fafa;
     --paper-card: #ffffff;
-    --paper-inset: #eeebe3;
-    --paper-line: #e2ddd3;
-    --paper-line-strong: #cfc8ba;
-    --ink-primary: #18181b;
-    --ink-secondary: #57534e;
-    --ink-muted: #8c857b;
-    --seal-red: #b83b24;
-    --blueprint-blue: #1e40af;
-    --pine-green: #157a54;
-    --ochre-amber: #9a5b13;
-    --code-bg: #1b1a18;
+    --paper-inset: #e9efed;
+    --paper-line: #d5dfdc;
+    --paper-line-strong: #b3c3be;
+    --ink-primary: #121b1a;
+    --ink-secondary: #495b58;
+    --ink-muted: #7b8e8a;
+    --celadon-teal: #0f665d;
+    --celadon-soft: #e2f2f0;
+    --celadon-border: #9ed2cb;
+    --kiln-danger: #c23b2b;
+    --blueprint-blue: #1d4f8a;
+    --pine-green: #147a57;
+    --ochre-amber: #a36114;
+    --code-bg: #131b1a;
   }
 
   * {
@@ -38,35 +42,35 @@
   }
 }
 
-/* Archival Studio Paper Card — sharp 1px hairline border, zero fake glow */
+/* Celadon Slate Studio Card — crisp 1px mineral hairline, zero fake glow */
 .studio-card {
   background-color: #ffffff;
-  border: 1px solid #e2ddd3;
+  border: 1px solid #d5dfdc;
   border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.04);
+  box-shadow: 0 1px 2px rgba(18, 27, 26, 0.04);
 }
 
-/* Faint architectural drafting paper texture for Topology diagram only */
+/* Faint architectural drafting grid for Topology diagram */
 .drafting-canvas {
-  background-color: #fcfbf8;
+  background-color: #f8fafa;
   background-image:
-    linear-gradient(to right, rgba(207, 200, 186, 0.28) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(207, 200, 186, 0.28) 1px, transparent 1px);
+    linear-gradient(to right, rgba(179, 195, 190, 0.28) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(179, 195, 190, 0.28) 1px, transparent 1px);
   background-size: 24px 24px;
 }
 
-/* Warm archival scrollbars */
+/* Cool ceramic scrollbars */
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
 }
 ::-webkit-scrollbar-track {
-  background: #eeebe3;
+  background: #e9efed;
 }
 ::-webkit-scrollbar-thumb {
-  background: #cbc4b6;
+  background: #b3c3be;
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #a59d8d;
+  background: #899d97;
 }

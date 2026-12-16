@@ -54,7 +54,7 @@ function highlightCppLine(line: string): React.ReactNode[] {
 
   if (commentPart) {
     out.push(
-      <span key="cmt" className="text-[#7c776f] italic">
+      <span key="cmt" className="text-[#5f726e] italic">
         {commentPart}
       </span>
     );
@@ -74,7 +74,7 @@ export function CodeViewer({
 
   if (!snippet) {
     return (
-      <div className="rounded-lg border border-[#e2ddd3] bg-[#faf9f5] p-4 font-mono text-xs text-[#78716c]">
+      <div className="rounded-lg border border-[#d5dfdc] bg-[#f8fafa] p-4 font-mono text-xs text-[#5f726e]">
         {t('sourceNotMounted')}
       </div>
     );
@@ -90,18 +90,18 @@ export function CodeViewer({
   };
 
   return (
-    <div className="overflow-hidden rounded-lg border border-[#2e2c28] bg-[#1b1a18] shadow-xs">
-      <div className="flex items-center justify-between border-b border-[#2e2c28] bg-[#24221f] px-3.5 py-2">
+    <div className="overflow-hidden rounded-lg border border-[#1b2e2c] bg-[#131b1a] shadow-xs">
+      <div className="flex items-center justify-between border-b border-[#1b2e2c] bg-[#182423] px-3.5 py-2">
         <div className="flex items-center gap-2 min-w-0">
-          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#d6cec0]" />
-          <span className="truncate font-mono text-[11.5px] text-[#f2eee7]">{snippet.rel_path}</span>
-          <span className="rounded bg-[#b83b24]/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#c4d2ce]" />
+          <span className="truncate font-mono text-[11.5px] text-[#edf2f0]">{snippet.rel_path}</span>
+          <span className="rounded bg-[#c23b2b]/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
             L{snippet.trigger_line}
           </span>
         </div>
         <button
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded border border-[#3e3b35] bg-[#1b1a18] px-2.5 py-1 font-mono text-[10px] text-[#e2dcd0] hover:border-[#6e685d] transition"
+          className="inline-flex items-center gap-1 rounded border border-[#263836] bg-[#131b1a] px-2.5 py-1 font-mono text-[10px] text-[#d5dfdc] hover:border-[#5f726e] transition"
         >
           {copied ? <Check className="h-3 w-3 text-[#6ee7b7]" /> : <Copy className="h-3 w-3" />}
           {copied ? t('copied') : t('copyL1')}
@@ -114,8 +114,8 @@ export function CodeViewer({
             className={`flex px-2.5 ${
               row.is_trigger
                 ? isKilled
-                  ? 'bg-[#b83b24]/25 border-l-2 border-[#e0634c]'
-                  : 'bg-[#157a54]/28 border-l-2 border-[#4ade80]'
+                  ? 'bg-[#c23b2b]/25 border-l-2 border-[#e0634c]'
+                  : 'bg-[#147a57]/28 border-l-2 border-[#4ade80]'
                 : 'border-l-2 border-transparent hover:bg-white/[0.03]'
             }`}
           >
@@ -125,12 +125,12 @@ export function CodeViewer({
                   ? isKilled
                     ? 'font-bold text-[#fca5a5]'
                     : 'font-bold text-[#86efac]'
-                  : 'text-[#6c675e]'
+                  : 'text-[#5f726e]'
               }`}
             >
               {row.num}
             </span>
-            <pre className="whitespace-pre text-[#ece8df]">{highlightCppLine(row.text)}</pre>
+            <pre className="whitespace-pre text-[#e9efed]">{highlightCppLine(row.text)}</pre>
           </div>
         ))}
       </div>

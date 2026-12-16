@@ -78,7 +78,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
 
   if (!settings) {
     return (
-      <div className="studio-card flex h-72 items-center justify-center font-mono text-xs text-[#78716c]">
+      <div className="studio-card flex h-72 items-center justify-center font-mono text-xs text-[#5f726e]">
         {errMsg || (isZh ? '正在加载系统配置...' : 'Loading settings...')}
       </div>
     );
@@ -259,16 +259,16 @@ export function SettingsView({ onSettingsSaved }: Props) {
       {/* Top Save Bar */}
       <div className="studio-card flex flex-wrap items-center justify-between gap-3 p-4">
         <div>
-          <div className="text-sm font-semibold text-[#18181b]">{t('setTitle')}</div>
-          <div className="font-mono text-[11px] text-[#78716c]">config: {settings.config_file}</div>
+          <div className="text-sm font-semibold text-[#121b1a]">{t('setTitle')}</div>
+          <div className="font-mono text-[11px] text-[#5f726e]">config: {settings.config_file}</div>
         </div>
         <div className="flex items-center gap-3">
-          {savedMsg && <span className="text-xs font-medium text-[#157a54]">{savedMsg}</span>}
-          {errMsg && <span className="text-xs font-medium text-[#b83b24]">{errMsg}</span>}
+          {savedMsg && <span className="text-xs font-medium text-[#147a57]">{savedMsg}</span>}
+          {errMsg && <span className="text-xs font-medium text-[#c23b2b]">{errMsg}</span>}
           <button
             onClick={handleSave}
             disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-4 py-2 text-xs font-semibold text-[#faf8f4] hover:bg-[#2c2a27] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#121b1a] px-4 py-2 text-xs font-semibold text-[#f8fafa] hover:bg-[#1b2e2c] disabled:opacity-50"
           >
             <Save className="h-3.5 w-3.5" />
             {saving ? t('saving') : isZh ? '保存全部配置' : t('saveSettings')}
@@ -278,12 +278,12 @@ export function SettingsView({ onSettingsSaved }: Props) {
 
       {/* 1. Model Routing Configuration (VOI-Router: Unified Single-Model OR Split 3-Tier) */}
       <section className="studio-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ece8df] pb-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e9efed] pb-3.5">
           <div>
-            <h3 className="text-sm font-bold text-[#18181b]">
+            <h3 className="text-sm font-bold text-[#121b1a]">
               {isZh ? '模型路由配置 (VOI-Router)' : t('secModels')}
             </h3>
-            <p className="mt-0.5 text-xs text-[#78716c]">
+            <p className="mt-0.5 text-xs text-[#5f726e]">
               {isZh
                 ? '支持一个主模型统一驱动三个 Tier，也可切为分开配置；API Key 内置保存至本地加密权限 .env'
                 : t('secModelsDesc')}
@@ -291,14 +291,14 @@ export function SettingsView({ onSettingsSaved }: Props) {
           </div>
 
           {/* Unified vs Split Mode Switch */}
-          <div className="flex items-center gap-1 rounded-lg border border-[#dcd7cb] bg-[#f4f2ec] p-0.5 text-xs">
+          <div className="flex items-center gap-1 rounded-lg border border-[#c4d2ce] bg-[#f2f5f4] p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setRouteMode('unified')}
               className={`rounded-md px-3 py-1.5 font-semibold transition ${
                 routeMode === 'unified'
-                  ? 'bg-white text-[#18181b] shadow-2xs'
-                  : 'text-[#78716c] hover:text-[#18181b]'
+                  ? 'bg-white text-[#121b1a] shadow-2xs'
+                  : 'text-[#5f726e] hover:text-[#121b1a]'
               }`}
             >
               {isZh ? '统一总配置（一模三用）' : 'Unified (All 3 Tiers)'}
@@ -308,8 +308,8 @@ export function SettingsView({ onSettingsSaved }: Props) {
               onClick={() => setRouteMode('split')}
               className={`rounded-md px-3 py-1.5 font-semibold transition ${
                 routeMode === 'split'
-                  ? 'bg-white text-[#18181b] shadow-2xs'
-                  : 'text-[#78716c] hover:text-[#18181b]'
+                  ? 'bg-white text-[#121b1a] shadow-2xs'
+                  : 'text-[#5f726e] hover:text-[#121b1a]'
               }`}
             >
               {isZh ? '分 Tier 独立配置' : 'Per-Tier Split'}
@@ -319,15 +319,15 @@ export function SettingsView({ onSettingsSaved }: Props) {
 
         {/* Unified Provider Card (matches reference fields cleanly) */}
         {routeMode === 'unified' ? (
-          <div className="rounded-xl border border-[#dfd9cc] bg-[#faf8f4] p-4 space-y-4">
+          <div className="rounded-xl border border-[#c4d2ce] bg-[#f8fafa] p-4 space-y-4">
             {/* Provider Header Row */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Box className="h-4 w-4 text-[#18181b]" />
-                <span className="text-sm font-bold text-[#18181b]">
+                <Box className="h-4 w-4 text-[#121b1a]" />
+                <span className="text-sm font-bold text-[#121b1a]">
                   {isZh ? '统一模型供应商（自动同步至 Tier 1 / Tier 2 / Tier 3）' : 'Unified Provider (Tier 1 / 2 / 3)'}
                 </span>
-                <span className="rounded border border-[#b7dfc8] bg-[#eef8f2] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#156a49]">
+                <span className="rounded border border-[#a7dfc8] bg-[#e2f4ec] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#0f664b]">
                   {primaryTier.model || '未选择模型'}
                 </span>
               </div>
@@ -339,7 +339,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   aria-checked={providerEnabled}
                   onClick={() => setProviderEnabled((v) => !v)}
                   className={`relative inline-flex h-5 w-9 items-center rounded-full transition ${
-                    providerEnabled ? 'bg-[#18181b]' : 'bg-[#d6d0c4]'
+                    providerEnabled ? 'bg-[#121b1a]' : 'bg-[#c4d2ce]'
                   }`}
                 >
                   <span
@@ -352,16 +352,16 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   type="button"
                   disabled={pingLoading === 2}
                   onClick={() => handlePingTier(2)}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-[#18181b] hover:border-[#18181b] disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1 font-mono text-[11px] font-semibold text-[#121b1a] hover:border-[#121b1a] disabled:opacity-50"
                 >
-                  <Radio className={`h-3 w-3 ${pingLoading === 2 ? 'animate-spin text-[#b83b24]' : 'text-[#157a54]'}`} />
+                  <Radio className={`h-3 w-3 ${pingLoading === 2 ? 'animate-spin text-[#0f665d]' : 'text-[#147a57]'}`} />
                   {pingLoading === 2 ? (isZh ? '测试中...' : 'Testing...') : isZh ? '测试连通' : 'Ping'}
                 </button>
                 <button
                   type="button"
                   disabled={saving}
                   onClick={handleSave}
-                  className="inline-flex items-center gap-1 rounded-md bg-[#18181b] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#2c2a27] disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-md bg-[#121b1a] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#1b2e2c] disabled:opacity-50"
                 >
                   <Save className="h-3 w-3" />
                   {isZh ? '保存模型配置' : 'Save Model'}
@@ -373,8 +373,8 @@ export function SettingsView({ onSettingsSaved }: Props) {
               <div
                 className={`rounded-md border px-3 py-1.5 font-mono text-[11px] ${
                   pingRes[2].ok
-                    ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                    : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
+                    ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                    : 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]'
                 }`}
               >
                 {pingRes[2].ok
@@ -385,18 +385,18 @@ export function SettingsView({ onSettingsSaved }: Props) {
 
             {/* Base URL */}
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-[#57534e]">Base URL</span>
+              <span className="text-xs font-medium text-[#495b58]">Base URL</span>
               <input
                 value={primaryTier.base_url}
                 onChange={(e) => updateAllTiers({ base_url: e.target.value })}
                 placeholder="https://api.example.com/v1"
-                className="w-full rounded-lg border border-[#d6d0c4] bg-white px-3 py-2 font-mono text-xs text-[#18181b] focus:border-[#18181b] focus:outline-none"
+                className="w-full rounded-lg border border-[#c4d2ce] bg-white px-3 py-2 font-mono text-xs text-[#121b1a] focus:border-[#121b1a] focus:outline-none"
               />
             </label>
 
             {/* API Format */}
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-[#57534e]">{isZh ? 'API 格式' : 'API Format'}</span>
+              <span className="text-xs font-medium text-[#495b58]">{isZh ? 'API 格式' : 'API Format'}</span>
               <select
                 value={primaryTier.provider}
                 onChange={(e) => {
@@ -404,7 +404,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   const defEnv = API_FORMAT_OPTIONS.find((o) => o.value === prov)?.defaultEnv || primaryEnvKey;
                   updateAllTiers({ provider: prov, api_key_envs: [defEnv] });
                 }}
-                className="w-full rounded-lg border border-[#d6d0c4] bg-white px-3 py-2 font-mono text-xs text-[#18181b] focus:border-[#18181b] focus:outline-none"
+                className="w-full rounded-lg border border-[#c4d2ce] bg-white px-3 py-2 font-mono text-xs text-[#121b1a] focus:border-[#121b1a] focus:outline-none"
               >
                 {API_FORMAT_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -417,14 +417,14 @@ export function SettingsView({ onSettingsSaved }: Props) {
             {/* Inline API Key with Show/Hide Eye Toggle */}
             <div className="space-y-1">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#57534e]">
-                  API Key <span className="font-mono text-[10.5px] text-[#8c857b]">({primaryEnvKey})</span>
+                <span className="text-xs font-medium text-[#495b58]">
+                  API Key <span className="font-mono text-[10.5px] text-[#7b8e8a]">({primaryEnvKey})</span>
                 </span>
                 <span
                   className={`font-mono text-[10.5px] font-semibold ${
                     configuredEnvs.has(primaryEnvKey) || envDraft[primaryEnvKey]
-                      ? 'text-[#157a54]'
-                      : 'text-[#9a5b13]'
+                      ? 'text-[#147a57]'
+                      : 'text-[#a36114]'
                   }`}
                 >
                   {envDraft[primaryEnvKey]
@@ -454,12 +454,12 @@ export function SettingsView({ onSettingsSaved }: Props) {
                       ? '输入 API Key'
                       : 'Enter API Key'
                   }
-                  className="w-full rounded-lg border border-[#d6d0c4] bg-white py-2 pl-3 pr-10 font-mono text-xs text-[#18181b] focus:border-[#18181b] focus:outline-none"
+                  className="w-full rounded-lg border border-[#c4d2ce] bg-white py-2 pl-3 pr-10 font-mono text-xs text-[#121b1a] focus:border-[#121b1a] focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => setShowKey((s) => ({ ...s, unified: !s.unified }))}
-                  className="absolute right-2.5 top-2 text-[#78716c] hover:text-[#18181b]"
+                  className="absolute right-2.5 top-2 text-[#5f726e] hover:text-[#121b1a]"
                 >
                   {showKey['unified'] ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
@@ -469,7 +469,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
             {/* Model List with Auto-Discover & + Add Model */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[#57534e]">
+                <span className="text-xs font-medium text-[#495b58]">
                   {isZh ? '模型列表（点击选中为当前生效模型）' : 'Model List (click to activate)'}
                 </span>
                 <div className="flex items-center gap-1.5">
@@ -477,7 +477,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                     type="button"
                     disabled={discovering}
                     onClick={handleDiscoverModels}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#1e40af] bg-[#eef2fb] px-2.5 py-1 text-[11px] font-semibold text-[#1e40af] hover:bg-[#dfe7f9] disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#1d4f8a] bg-[#e6eff9] px-2.5 py-1 text-[11px] font-semibold text-[#1d4f8a] hover:bg-[#dce9f7] disabled:opacity-50"
                   >
                     {discovering ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -489,7 +489,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   <button
                     type="button"
                     onClick={() => setAddingModel((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#18181b] hover:border-[#18181b]"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#121b1a] hover:border-[#121b1a]"
                   >
                     <Plus className="h-3 w-3" />
                     {isZh ? '添加模型' : 'Add Model'}
@@ -510,12 +510,12 @@ export function SettingsView({ onSettingsSaved }: Props) {
                       }
                     }}
                     placeholder={isZh ? '输入模型 ID，如 GLM-5.3-Flash / claude-sonnet-4' : 'Enter model ID...'}
-                    className="flex-1 rounded-md border border-[#d6d0c4] bg-white px-3 py-1.5 font-mono text-xs"
+                    className="flex-1 rounded-md border border-[#c4d2ce] bg-white px-3 py-1.5 font-mono text-xs"
                   />
                   <button
                     type="button"
                     onClick={handleAddManualModel}
-                    className="rounded-md bg-[#18181b] px-3 py-1.5 text-xs font-semibold text-white"
+                    className="rounded-md bg-[#121b1a] px-3 py-1.5 text-xs font-semibold text-white"
                   >
                     {isZh ? '确认添加' : 'Add'}
                   </button>
@@ -526,8 +526,8 @@ export function SettingsView({ onSettingsSaved }: Props) {
                 <div
                   className={`rounded-md border px-2.5 py-1.5 font-mono text-[11px] ${
                     discoverMsg.ok
-                      ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                      : 'border-[#ecd5a7] bg-[#fdf4e3] text-[#945611]'
+                      ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                      : 'border-[#e8cfa3] bg-[#fbf1e1] text-[#925510]'
                   }`}
                 >
                   {discoverMsg.text}
@@ -535,13 +535,13 @@ export function SettingsView({ onSettingsSaved }: Props) {
               )}
 
               {modelPool.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[#d6d0c4] bg-white px-4 py-4 text-center text-xs text-[#8c857b]">
+                <div className="rounded-lg border border-dashed border-[#c4d2ce] bg-white px-4 py-4 text-center text-xs text-[#7b8e8a]">
                   {isZh
                     ? '当前没有配置模型，请点击「自动加载模型」或「+ 添加模型」后选中启用。'
                     : 'No models configured. Click Auto Load or + Add Model.'}
                 </div>
               ) : (
-                <div className="flex flex-wrap gap-2 rounded-lg border border-[#e6e2d8] bg-white p-3">
+                <div className="flex flex-wrap gap-2 rounded-lg border border-[#d5dfdc] bg-white p-3">
                   {modelPool.map((mid) => {
                     const active = primaryTier.model === mid;
                     return (
@@ -549,8 +549,8 @@ export function SettingsView({ onSettingsSaved }: Props) {
                         key={mid}
                         className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-xs transition ${
                           active
-                            ? 'border-[#18181b] bg-[#18181b] font-semibold text-white'
-                            : 'border-[#dcd7cb] bg-[#faf8f4] text-[#18181b] hover:border-[#18181b]'
+                            ? 'border-[#121b1a] bg-[#121b1a] font-semibold text-white'
+                            : 'border-[#c4d2ce] bg-[#f8fafa] text-[#121b1a] hover:border-[#121b1a]'
                         }`}
                       >
                         <button
@@ -565,7 +565,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                           <button
                             type="button"
                             onClick={() => setModelPool((prev) => prev.filter((x) => x !== mid))}
-                            className="text-[#8c857b] hover:text-[#b83b24]"
+                            className="text-[#7b8e8a] hover:text-[#c23b2b]"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -581,14 +581,14 @@ export function SettingsView({ onSettingsSaved }: Props) {
           /* Split 3-Tier Independent Configuration Mode */
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-[#78716c]">
+              <span className="text-xs text-[#5f726e]">
                 {isZh ? '可为 Tier 1 / 2 / 3 分别指定不同供应商、模型、Base URL 与 API Key' : 'Configure each tier independently'}
               </span>
               <button
                 type="button"
                 disabled={saving}
                 onClick={handleSave}
-                className="inline-flex items-center gap-1 rounded-md bg-[#18181b] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2c2a27] disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-md bg-[#121b1a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1b2e2c] disabled:opacity-50"
               >
                 <Save className="h-3.5 w-3.5" />
                 {isZh ? '保存模型配置' : 'Save Models'}
@@ -609,16 +609,16 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   API_FORMAT_OPTIONS.find((o) => o.value === tc.provider)?.defaultEnv ||
                   `TIER${tierNum}_API_KEY`;
                 return (
-                  <div key={key} className="rounded-lg border border-[#e2ddd3] bg-[#faf8f4] p-3.5 space-y-2.5">
+                  <div key={key} className="rounded-lg border border-[#d5dfdc] bg-[#f8fafa] p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] font-bold text-[#18181b]">{title}</span>
+                      <span className="font-mono text-[11px] font-bold text-[#121b1a]">{title}</span>
                       <button
                         type="button"
                         disabled={pingLoading === tierNum}
                         onClick={() => handlePingTier(tierNum)}
-                        className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-[#18181b] hover:border-[#18181b] disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-[#121b1a] hover:border-[#121b1a] disabled:opacity-50"
                       >
-                        <Radio className={`h-2.5 w-2.5 ${pingLoading === tierNum ? 'animate-spin text-[#b83b24]' : 'text-[#157a54]'}`} />
+                        <Radio className={`h-2.5 w-2.5 ${pingLoading === tierNum ? 'animate-spin text-[#0f665d]' : 'text-[#147a57]'}`} />
                         {pingLoading === tierNum ? t('testing') : t('testPing')}
                       </button>
                     </div>
@@ -627,8 +627,8 @@ export function SettingsView({ onSettingsSaved }: Props) {
                       <div
                         className={`rounded border px-2 py-1 font-mono text-[10px] ${
                           pr.ok
-                            ? 'border-[#b7dfc8] bg-[#e8f5ee] text-[#156a49]'
-                            : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
+                            ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                            : 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]'
                         }`}
                       >
                         {pr.ok ? `OK · ${pr.latency_ms}ms · "${pr.preview}"` : `FAIL: ${pr.error}`}
@@ -637,11 +637,11 @@ export function SettingsView({ onSettingsSaved }: Props) {
 
                     <div className="space-y-2 text-xs">
                       <label className="block">
-                        <span className="text-[10.5px] text-[#78716c]">{isZh ? 'API 格式' : 'API Format'}</span>
+                        <span className="text-[10.5px] text-[#5f726e]">{isZh ? 'API 格式' : 'API Format'}</span>
                         <select
                           value={tc.provider}
                           onChange={(e) => updateTier(key, { provider: e.target.value as TierSetting['provider'] })}
-                          className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                          className="mt-0.5 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-xs"
                         >
                           {API_FORMAT_OPTIONS.map((o) => (
                             <option key={o.value} value={o.value}>
@@ -651,20 +651,20 @@ export function SettingsView({ onSettingsSaved }: Props) {
                         </select>
                       </label>
                       <label className="block">
-                        <span className="text-[10.5px] text-[#78716c]">Base URL</span>
+                        <span className="text-[10.5px] text-[#5f726e]">Base URL</span>
                         <input
                           value={tc.base_url}
                           onChange={(e) => updateTier(key, { base_url: e.target.value })}
-                          className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-[11px]"
+                          className="mt-0.5 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-[11px]"
                         />
                       </label>
                       <label className="block">
-                        <span className="text-[10.5px] text-[#78716c]">{isZh ? '模型 ID' : 'Model'}</span>
+                        <span className="text-[10.5px] text-[#5f726e]">{isZh ? '模型 ID' : 'Model'}</span>
                         <input
                           list={`models-list-${key}`}
                           value={tc.model}
                           onChange={(e) => updateTier(key, { model: e.target.value })}
-                          className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                          className="mt-0.5 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-xs"
                         />
                         <datalist id={`models-list-${key}`}>
                           {modelPool.map((m) => (
@@ -673,9 +673,9 @@ export function SettingsView({ onSettingsSaved }: Props) {
                         </datalist>
                       </label>
                       <div className="block">
-                        <div className="flex items-center justify-between text-[10.5px] text-[#78716c]">
+                        <div className="flex items-center justify-between text-[10.5px] text-[#5f726e]">
                           <span>API Key ({envKey})</span>
-                          <span className={configuredEnvs.has(envKey) ? 'text-[#157a54]' : 'text-[#8c857b]'}>
+                          <span className={configuredEnvs.has(envKey) ? 'text-[#147a57]' : 'text-[#7b8e8a]'}>
                             {configuredEnvs.has(envKey) ? '● 已配' : '○ 未配'}
                           </span>
                         </div>
@@ -685,12 +685,12 @@ export function SettingsView({ onSettingsSaved }: Props) {
                             value={envDraft[envKey] || ''}
                             onChange={(e) => setEnvDraft((d) => ({ ...d, [envKey]: e.target.value }))}
                             placeholder={configuredEnvs.has(envKey) ? '留空保持不变' : '输入 API Key'}
-                            className="w-full rounded border border-[#d6d0c4] bg-white py-1.5 pl-2 pr-7 font-mono text-[11px]"
+                            className="w-full rounded border border-[#c4d2ce] bg-white py-1.5 pl-2 pr-7 font-mono text-[11px]"
                           />
                           <button
                             type="button"
                             onClick={() => setShowKey((s) => ({ ...s, [key]: !s[key] }))}
-                            className="absolute right-2 top-1.5 text-[#78716c] hover:text-[#18181b]"
+                            className="absolute right-2 top-1.5 text-[#5f726e] hover:text-[#121b1a]"
                           >
                             {showKey[key] ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                           </button>
@@ -698,11 +698,11 @@ export function SettingsView({ onSettingsSaved }: Props) {
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         <label className="block">
-                          <span className="text-[10.5px] text-[#78716c]">Thinking</span>
+                          <span className="text-[10.5px] text-[#5f726e]">Thinking</span>
                           <select
                             value={tc.thinking}
                             onChange={(e) => updateTier(key, { thinking: e.target.value as TierSetting['thinking'] })}
-                            className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                            className="mt-0.5 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-xs"
                           >
                             <option value="disabled">disabled</option>
                             <option value="hybrid">hybrid</option>
@@ -711,13 +711,13 @@ export function SettingsView({ onSettingsSaved }: Props) {
                           </select>
                         </label>
                         <label className="block">
-                          <span className="text-[10.5px] text-[#78716c]">Temp</span>
+                          <span className="text-[10.5px] text-[#5f726e]">Temp</span>
                           <input
                             type="number"
                             step="0.05"
                             value={tc.temperature}
                             onChange={(e) => updateTier(key, { temperature: Number(e.target.value) })}
-                            className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                            className="mt-0.5 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-xs"
                           />
                         </label>
                       </div>
@@ -734,11 +734,11 @@ export function SettingsView({ onSettingsSaved }: Props) {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <section className="studio-card p-5 space-y-3">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#18181b]">{t('secPlatform')}</h3>
+            <h3 className="text-sm font-semibold text-[#121b1a]">{t('secPlatform')}</h3>
             <button
               onClick={handleCheckPlatform}
               disabled={checkingPlat}
-              className="inline-flex items-center gap-1.5 rounded border border-[#d6d0c4] bg-[#faf8f4] px-2.5 py-1 font-mono text-[11px] hover:bg-white"
+              className="inline-flex items-center gap-1.5 rounded border border-[#c4d2ce] bg-[#f8fafa] px-2.5 py-1 font-mono text-[11px] hover:bg-white"
             >
               <RefreshCw className={`h-3 w-3 ${checkingPlat ? 'animate-spin' : ''}`} />
               {checkingPlat ? t('checking') : t('checkSession')}
@@ -749,8 +749,8 @@ export function SettingsView({ onSettingsSaved }: Props) {
             <div
               className={`rounded-md border px-3 py-2 font-mono text-[11px] ${
                 platStatus.logged_in
-                  ? 'border-[#b7dfc8] bg-[#e8f5ee] text-[#156a49]'
-                  : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
+                  ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                  : 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]'
               }`}
             >
               {platStatus.logged_in
@@ -761,20 +761,20 @@ export function SettingsView({ onSettingsSaved }: Props) {
 
           <div className="space-y-2.5 text-xs">
             <label className="block">
-              <span className="text-[11px] text-[#78716c]">平台 Base URL</span>
+              <span className="text-[11px] text-[#5f726e]">平台 Base URL</span>
               <input
                 value={settings.platform.base_url}
                 onChange={(e) =>
                   setSettings({ ...settings, platform: { ...settings.platform, base_url: e.target.value } })
                 }
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
+                className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-[11px]"
               />
             </label>
 
-            <div className="rounded-md border border-[#e6e2d8] bg-[#faf8f4] p-2.5 space-y-2">
+            <div className="rounded-md border border-[#d5dfdc] bg-[#f8fafa] p-2.5 space-y-2">
               <div className="flex items-center justify-between text-[10.5px]">
-                <span className="font-medium text-[#57534e]">{t('cookiePasteLabel')}</span>
-                <span className={`font-mono ${settings.platform.cookie_jar_exists ? 'text-[#157a54]' : 'text-[#8c857b]'}`}>
+                <span className="font-medium text-[#495b58]">{t('cookiePasteLabel')}</span>
+                <span className={`font-mono ${settings.platform.cookie_jar_exists ? 'text-[#147a57]' : 'text-[#7b8e8a]'}`}>
                   {settings.platform.cookie_jar_exists ? t('cookieFound') : t('cookieMissing')}
                 </span>
               </div>
@@ -784,22 +784,22 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   value={cookieInput}
                   onChange={(e) => setCookieInput(e.target.value)}
                   placeholder="粘贴 HarmonyCTF_Token..."
-                  className="flex-1 rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono text-[11px]"
+                  className="flex-1 rounded border border-[#c4d2ce] bg-white px-2 py-1 font-mono text-[11px]"
                 />
                 <button
                   type="button"
                   onClick={handleSaveCookie}
-                  className="rounded bg-[#18181b] px-3 py-1 text-[11px] font-semibold text-white"
+                  className="rounded bg-[#121b1a] px-3 py-1 text-[11px] font-semibold text-white"
                 >
                   {t('cookieUpdateBtn')}
                 </button>
               </div>
-              {cookieSavedMsg && <div className="font-mono text-[10.5px] text-[#157a54]">{cookieSavedMsg}</div>}
+              {cookieSavedMsg && <div className="font-mono text-[10.5px] text-[#147a57]">{cookieSavedMsg}</div>}
             </div>
 
             <div className="grid grid-cols-3 gap-2">
               <label className="block">
-                <span className="text-[11px] text-[#78716c]">默认赛事 ID</span>
+                <span className="text-[11px] text-[#5f726e]">默认赛事 ID</span>
                 <input
                   type="number"
                   value={settings.platform.game_id ?? ''}
@@ -809,11 +809,11 @@ export function SettingsView({ onSettingsSaved }: Props) {
                       platform: { ...settings.platform, game_id: e.target.value ? Number(e.target.value) : null },
                     })
                   }
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                  className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-xs"
                 />
               </label>
               <label className="block">
-                <span className="text-[11px] text-[#78716c]">安全上限</span>
+                <span className="text-[11px] text-[#5f726e]">安全上限</span>
                 <input
                   type="number"
                   value={settings.platform.safe_attempt_cap}
@@ -823,7 +823,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                       platform: { ...settings.platform, safe_attempt_cap: Number(e.target.value) },
                     })
                   }
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                  className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-xs"
                 />
               </label>
               <label className="flex items-end gap-2 pb-1.5 cursor-pointer">
@@ -833,7 +833,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                   onChange={(e) =>
                     setSettings({ ...settings, platform: { ...settings.platform, auto_submit: e.target.checked } })
                   }
-                  className="accent-[#b83b24]"
+                  className="accent-[#0f665d]"
                 />
                 <span className="font-mono text-[11px]">自动提交</span>
               </label>
@@ -842,37 +842,37 @@ export function SettingsView({ onSettingsSaved }: Props) {
         </section>
 
         <section className="studio-card p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-[#18181b]">
+          <h3 className="text-sm font-semibold text-[#121b1a]">
             {isZh ? '审计预算与基线参数' : 'Budget & Baseline Defaults'}
           </h3>
-          <p className="text-xs text-[#78716c]">
+          <p className="text-xs text-[#5f726e]">
             {isZh
               ? 'OpenHarmony 本地源码路径与仓库列表已统一移至「代码仓资产」页面管理。'
               : 'Local OpenHarmony source root & repos are managed under Repository Assets.'}
           </p>
           <div className="space-y-2.5 text-xs">
             <label className="block">
-              <span className="text-[11px] text-[#78716c]">{isZh ? '默认基线 Tag (release_tag)' : 'release_tag'}</span>
+              <span className="text-[11px] text-[#5f726e]">{isZh ? '默认基线 Tag (release_tag)' : 'release_tag'}</span>
               <input
                 value={settings.release_tag}
                 onChange={(e) => setSettings({ ...settings, release_tag: e.target.value })}
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-[11px]"
+                className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-[11px]"
               />
             </label>
             <div className="grid grid-cols-3 gap-2.5">
               <label className="block">
-                <span className="text-[11px] text-[#78716c]">{isZh ? '预算上限 ($)' : 'Max USD'}</span>
+                <span className="text-[11px] text-[#5f726e]">{isZh ? '预算上限 ($)' : 'Max USD'}</span>
                 <input
                   type="number"
                   value={settings.budget.max_total_usd}
                   onChange={(e) =>
                     setSettings({ ...settings, budget: { ...settings.budget, max_total_usd: Number(e.target.value) } })
                   }
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                  className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-xs"
                 />
               </label>
               <label className="block">
-                <span className="text-[11px] text-[#78716c]">{isZh ? '默认并发数' : 'Concurrency'}</span>
+                <span className="text-[11px] text-[#5f726e]">{isZh ? '默认并发数' : 'Concurrency'}</span>
                 <input
                   type="number"
                   value={settings.budget.max_concurrency}
@@ -882,11 +882,11 @@ export function SettingsView({ onSettingsSaved }: Props) {
                       budget: { ...settings.budget, max_concurrency: Number(e.target.value) },
                     })
                   }
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                  className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-xs"
                 />
               </label>
               <label className="block">
-                <span className="text-[11px] text-[#78716c]">{isZh ? '单节点最大轮次' : 'Max Turns'}</span>
+                <span className="text-[11px] text-[#5f726e]">{isZh ? '单节点最大轮次' : 'Max Turns'}</span>
                 <input
                   type="number"
                   value={settings.budget.max_worker_turns}
@@ -896,7 +896,7 @@ export function SettingsView({ onSettingsSaved }: Props) {
                       budget: { ...settings.budget, max_worker_turns: Number(e.target.value) },
                     })
                   }
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                  className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-xs"
                 />
               </label>
             </div>

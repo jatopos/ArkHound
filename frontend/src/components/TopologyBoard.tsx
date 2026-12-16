@@ -94,12 +94,12 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
   return (
     <div className="studio-card overflow-hidden">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
         <div>
-          <div className="text-xs font-semibold text-[#18181b]">{t('topoTitle')}</div>
-          <div className="font-mono text-[10.5px] text-[#78716c]">{t('topoSub')}</div>
+          <div className="text-xs font-semibold text-[#121b1a]">{t('topoTitle')}</div>
+          <div className="font-mono text-[10.5px] text-[#5f726e]">{t('topoSub')}</div>
         </div>
-        <div className="flex items-center gap-1 rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 font-mono text-[10.5px]">
+        <div className="flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-[#edf2f0] p-0.5 font-mono text-[10.5px]">
           {(
             [
               ['ALL', 'ALL'],
@@ -113,8 +113,8 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
               onClick={() => setFilter(k)}
               className={`rounded px-2 py-0.5 transition ${
                 filter === k
-                  ? 'bg-white text-[#18181b] font-semibold shadow-2xs'
-                  : 'text-[#78716c] hover:text-[#18181b]'
+                  ? 'bg-white text-[#121b1a] font-semibold shadow-2xs'
+                  : 'text-[#5f726e] hover:text-[#121b1a]'
               }`}
             >
               {lbl}
@@ -127,7 +127,7 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
       <div className="drafting-canvas relative w-full overflow-x-auto">
         <svg viewBox={`0 0 ${W} ${H}`} className="h-[430px] w-full min-w-[780px] select-none">
           {/* Column Guides & Micro Labels */}
-          <g className="font-mono" fontSize="9.5" fill="#8c857b" fontWeight="600" letterSpacing="1">
+          <g className="font-mono" fontSize="9.5" fill="#7b8e8a" fontWeight="600" letterSpacing="1">
             <text x="86" y="22" textAnchor="middle">01 · REPOSITORY</text>
             <text x="288" y="22" textAnchor="middle">02 · MODULES</text>
             <text x="545" y="22" textAnchor="middle">03 · SURFACE (∀)</text>
@@ -143,7 +143,7 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
                 key={`rm-${m.id}`}
                 d={bezier(rp.x + 68, rp.y, m.x - 68, m.y)}
                 fill="none"
-                stroke={m.survived > 0 ? '#1e40af' : '#d6d0c4'}
+                stroke={m.survived > 0 ? '#1d4f8a' : '#c4d2ce'}
                 strokeWidth={m.survived > 0 ? 1.4 : 1}
                 opacity={m.survived > 0 ? 0.55 : 0.8}
               />
@@ -158,10 +158,10 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
               fill="none"
               stroke={
                 pn.node.best_verdict === 'SURVIVED'
-                  ? '#157a54'
+                  ? '#147a57'
                   : pn.node.pre_auth_reads > 0
-                  ? '#1e40af'
-                  : '#d6d0c4'
+                  ? '#1d4f8a'
+                  : '#c4d2ce'
               }
               strokeWidth={pn.node.best_verdict === 'SURVIVED' ? 1.5 : 1}
               opacity={pn.node.status === 'UNVISITED' ? 0.55 : 0.85}
@@ -177,7 +177,7 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
                 key={`nf-${pf.f.finding_id}`}
                 d={bezier(pf.nx + 95, pf.ny, pf.x - 102, pf.y)}
                 fill="none"
-                stroke={survived ? '#157a54' : killed ? '#b83b24' : '#9a5b13'}
+                stroke={survived ? '#147a57' : killed ? '#c23b2b' : '#a36114'}
                 strokeWidth={survived ? 1.9 : 1.2}
                 strokeDasharray={killed ? '4 3' : undefined}
                 opacity={survived ? 0.9 : 0.7}
@@ -188,8 +188,8 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
           {/* Column 1: Repo Blocks */}
           {diagram.repos.map((r) => (
             <g key={r.name} transform={`translate(${r.x - 68}, ${r.y - 18})`}>
-              <rect width="136" height="36" rx="6" fill="#18181b" />
-              <text x="68" y="21" textAnchor="middle" className="font-mono" fontSize="10" fontWeight="600" fill="#f4f2ec">
+              <rect width="136" height="36" rx="6" fill="#121b1a" />
+              <text x="68" y="21" textAnchor="middle" className="font-mono" fontSize="10" fontWeight="600" fill="#f2f5f4">
                 {r.name.length > 18 ? r.name.slice(0, 17) + '…' : r.name}
               </text>
             </g>
@@ -203,13 +203,13 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
                 height="32"
                 rx="6"
                 fill="#ffffff"
-                stroke={m.survived > 0 ? '#1e40af' : '#d6d0c4'}
+                stroke={m.survived > 0 ? '#1d4f8a' : '#c4d2ce'}
                 strokeWidth={m.survived > 0 ? 1.4 : 1}
               />
-              <text x="10" y="19.5" className="font-mono" fontSize="10" fontWeight="600" fill="#18181b">
+              <text x="10" y="19.5" className="font-mono" fontSize="10" fontWeight="600" fill="#121b1a">
                 {m.label.length > 14 ? m.label.slice(0, 13) + '…' : m.label}
               </text>
-              <text x="126" y="19.5" textAnchor="end" className="font-mono" fontSize="9.5" fill="#78716c">
+              <text x="126" y="19.5" textAnchor="end" className="font-mono" fontSize="9.5" fill="#5f726e">
                 {m.count}
               </text>
             </g>
@@ -237,19 +237,19 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
                   height="24"
                   rx="5"
                   fill="#ffffff"
-                  stroke={survived ? '#157a54' : preAuth ? '#1e40af' : '#dcd7cb'}
+                  stroke={survived ? '#147a57' : preAuth ? '#1d4f8a' : '#c4d2ce'}
                   strokeWidth={survived || preAuth ? 1.3 : 1}
                 />
                 <circle
                   cx="10"
                   cy="12"
                   r="3.2"
-                  fill={survived ? '#157a54' : preAuth ? '#1e40af' : '#a8a29e'}
+                  fill={survived ? '#147a57' : preAuth ? '#1d4f8a' : '#8fa29e'}
                 />
-                <text x="19" y="15.5" className="font-mono" fontSize="9.5" fill="#18181b">
+                <text x="19" y="15.5" className="font-mono" fontSize="9.5" fill="#121b1a">
                   {node.symbol.length > 20 ? node.symbol.slice(0, 19) + '…' : node.symbol}
                 </text>
-                <text x="183" y="15.5" textAnchor="end" className="font-mono" fontSize="9" fill="#78716c">
+                <text x="183" y="15.5" textAnchor="end" className="font-mono" fontSize="9" fill="#5f726e">
                   {node.priority_score.toFixed(0)}
                 </text>
               </g>
@@ -274,8 +274,8 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
                   width="204"
                   height="28"
                   rx="6"
-                  fill={survived ? '#eef8f2' : killed ? '#fdf0ed' : '#fdf7eb'}
-                  stroke={survived ? '#157a54' : killed ? '#b83b24' : '#b45309'}
+                  fill={survived ? '#e2f4ec' : killed ? '#fdf0ee' : '#fcf4e7'}
+                  stroke={survived ? '#147a57' : killed ? '#c23b2b' : '#b45309'}
                   strokeWidth="1.2"
                 />
                 <text
@@ -284,15 +284,15 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
                   className="font-mono"
                   fontSize="9"
                   fontWeight="700"
-                  fill={survived ? '#156a49' : killed ? '#a6341f' : '#945611'}
+                  fill={survived ? '#0f664b' : killed ? '#a42f22' : '#925510'}
                 >
                   {survived ? '✓' : killed ? '×' : '·'} {f.cwe_id || 'CWE-?'} · {f.onsite_score.toFixed(2)}
                 </text>
-                <text x="10" y="23" className="font-mono" fontSize="9" fill="#44403c">
+                <text x="10" y="23" className="font-mono" fontSize="9" fill="#374744">
                   {shortLoc.length > 26 ? shortLoc.slice(0, 25) + '…' : shortLoc}
                 </text>
                 {f.intro_commit && (
-                  <circle cx="192" cy="14" r="3.5" fill="#9a5b13" />
+                  <circle cx="192" cy="14" r="3.5" fill="#a36114" />
                 )}
               </g>
             );
@@ -301,22 +301,22 @@ export function TopologyBoard({ data, onSelectNode, onSelectFinding }: Props) {
       </div>
 
       {/* Footer Status & Legend Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2ddd3] bg-[#faf8f4] px-4 py-2 font-mono text-[10.5px] text-[#78716c]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#d5dfdc] bg-[#f8fafa] px-4 py-2 font-mono text-[10.5px] text-[#5f726e]">
         <div className="flex flex-wrap items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-[#157a54]" /> {t('topoLegendSurvived')}
+            <span className="h-2 w-2 rounded-full bg-[#147a57]" /> {t('topoLegendSurvived')}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-[#b83b24]" /> {t('topoLegendKilled')}
+            <span className="h-2 w-2 rounded-full bg-[#c23b2b]" /> {t('topoLegendKilled')}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-[#1e40af]" /> {t('topoLegendPreAuth')}
+            <span className="h-2 w-2 rounded-full bg-[#1d4f8a]" /> {t('topoLegendPreAuth')}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-[#9a5b13]" /> {t('topoLegendBisect')}
+            <span className="h-2 w-2 rounded-full bg-[#a36114]" /> {t('topoLegendBisect')}
           </span>
         </div>
-        <div className="truncate max-w-md text-[#44403c]">{hoverText || `${data?.nodes.length ?? 0} nodes · ${data?.findings.length ?? 0} findings`}</div>
+        <div className="truncate max-w-md text-[#374744]">{hoverText || `${data?.nodes.length ?? 0} nodes · ${data?.findings.length ?? 0} findings`}</div>
       </div>
     </div>
   );

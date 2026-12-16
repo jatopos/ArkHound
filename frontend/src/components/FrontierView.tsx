@@ -45,32 +45,32 @@ function humanStatus(status: string, isZh: boolean): { label: string; cls: strin
     case 'CONFIRMED':
       return {
         label: isZh ? '已确认漏洞' : 'Confirmed',
-        cls: 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]',
+        cls: 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]',
       };
     case 'CANDIDATE':
       return {
         label: isZh ? '疑似待复核' : 'Candidate',
-        cls: 'border-[#ecd5a7] bg-[#fdf4e3] text-[#945611]',
+        cls: 'border-[#e8cfa3] bg-[#fbf1e1] text-[#925510]',
       };
     case 'FALSIFIED':
       return {
         label: isZh ? '证伪已排除' : 'Falsified',
-        cls: 'border-[#dcd7cb] bg-[#f4f2ec] text-[#78716c]',
+        cls: 'border-[#c4d2ce] bg-[#f2f5f4] text-[#5f726e]',
       };
     case 'AUDITED_CLEAN':
       return {
         label: isZh ? '已审无异常' : 'Audited Clean',
-        cls: 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]',
+        cls: 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]',
       };
     case 'TRIAGED':
       return {
         label: isZh ? '已初筛' : 'Triaged',
-        cls: 'border-[#c7d4f2] bg-[#eef2fb] text-[#1e40af]',
+        cls: 'border-[#b3cdee] bg-[#e6eff9] text-[#1d4f8a]',
       };
     default:
       return {
         label: isZh ? '待审计' : 'Unvisited',
-        cls: 'border-[#e2ddd3] bg-white text-[#78716c]',
+        cls: 'border-[#d5dfdc] bg-white text-[#5f726e]',
       };
   }
 }
@@ -97,18 +97,18 @@ function priorityTier(score: number, isZh: boolean): { label: string; cls: strin
   if (score >= 70) {
     return {
       label: isZh ? `高危热点 · ${score.toFixed(0)}` : `Hotspot · ${score.toFixed(0)}`,
-      cls: 'border-[#ecc3b8] bg-[#fdf5f3] text-[#b83b24]',
+      cls: 'border-[#edb9b3] bg-[#fdf0ee] text-[#c23b2b]',
     };
   }
   if (score >= 45) {
     return {
       label: isZh ? `重点入口 · ${score.toFixed(0)}` : `Priority · ${score.toFixed(0)}`,
-      cls: 'border-[#c7d4f2] bg-[#eef2fb] text-[#1e40af]',
+      cls: 'border-[#b3cdee] bg-[#e6eff9] text-[#1d4f8a]',
     };
   }
   return {
     label: isZh ? `常规 · ${score.toFixed(0)}` : `Normal · ${score.toFixed(0)}`,
-    cls: 'border-[#e2ddd3] bg-[#faf8f4] text-[#57534e]',
+    cls: 'border-[#d5dfdc] bg-[#f8fafa] text-[#495b58]',
   };
 }
 
@@ -249,25 +249,25 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
       <div className="studio-card space-y-3 p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* 4 Human-Friendly Focus Tabs */}
-          <div className="inline-flex flex-wrap rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 text-xs">
+          <div className="inline-flex flex-wrap rounded-md border border-[#c4d2ce] bg-[#edf2f0] p-0.5 text-xs">
             {tabs.map((tb) => (
               <button
                 key={tb.key}
                 onClick={() => setFocus(tb.key)}
                 className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 font-medium transition ${
                   focus === tb.key
-                    ? 'bg-white font-semibold text-[#18181b] shadow-2xs'
-                    : 'text-[#57534e] hover:text-[#18181b]'
+                    ? 'bg-white font-semibold text-[#121b1a] shadow-2xs'
+                    : 'text-[#495b58] hover:text-[#121b1a]'
                 }`}
               >
                 <span>{tb.label}</span>
                 <span
                   className={`rounded-full px-1.5 py-0.2 font-mono text-[10.5px] ${
                     tb.accent
-                      ? 'bg-[#fbece8] font-bold text-[#b83b24]'
+                      ? 'bg-[#fceae8] font-bold text-[#c23b2b]'
                       : focus === tb.key
-                      ? 'bg-[#f4f2ec] text-[#18181b]'
-                      : 'text-[#8c857b]'
+                      ? 'bg-[#f2f5f4] text-[#121b1a]'
+                      : 'text-[#7b8e8a]'
                   }`}
                 >
                   {tb.count}
@@ -277,7 +277,7 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
           </div>
 
           {/* Summary & Expand/Collapse */}
-          <div className="flex items-center gap-2 text-xs text-[#78716c]">
+          <div className="flex items-center gap-2 text-xs text-[#5f726e]">
             <span className="font-mono text-[11px]">
               {isZh
                 ? `共 ${fileGroups.length} 个源码文件 · ${data?.total ?? 0} 个入口`
@@ -286,7 +286,7 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
             {visibleGroups.length > 0 && (
               <button
                 onClick={toggleAllVisible}
-                className="rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1 text-[11px] font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
+                className="rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1 text-[11px] font-medium text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]"
               >
                 {allVisibleExpanded
                   ? isZh
@@ -303,7 +303,7 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
         {/* Search + Pre-Auth + Optional Repo Selector */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-[#8c857b]" />
+            <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-[#7b8e8a]" />
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
@@ -312,7 +312,7 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
                   ? '按文件名或函数名搜索（例如 audio_service / HandleRequest）...'
                   : 'Search file name or function symbol...'
               }
-              className="w-full rounded-md border border-[#d6d0c4] bg-[#faf8f4] py-1.5 pr-3 pl-8 text-xs text-[#18181b] placeholder:text-[#a8a29e] outline-none focus:border-[#18181b] focus:bg-white"
+              className="w-full rounded-md border border-[#c4d2ce] bg-[#f8fafa] py-1.5 pr-3 pl-8 text-xs text-[#121b1a] placeholder:text-[#8fa29e] outline-none focus:border-[#121b1a] focus:bg-white"
             />
           </div>
 
@@ -320,7 +320,7 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
             <select
               value={repo}
               onChange={(e) => setRepo(e.target.value)}
-              className="rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs text-[#18181b] outline-none focus:border-[#18181b]"
+              className="rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-xs text-[#121b1a] outline-none focus:border-[#121b1a]"
             >
               <option value="">{t('allRepos')}</option>
               {repos.map((r) => (
@@ -335,8 +335,8 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
             onClick={() => setPreAuth((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${
               preAuth
-                ? 'border-[#1e40af] bg-[#eef2fb] text-[#1e40af]'
-                : 'border-[#d6d0c4] bg-white text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]'
+                ? 'border-[#1d4f8a] bg-[#e6eff9] text-[#1d4f8a]'
+                : 'border-[#c4d2ce] bg-white text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]'
             }`}
           >
             <ShieldAlert className="h-3.5 w-3.5" />
@@ -347,13 +347,13 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
 
       {/* File-Grouped Collapsible Surface Explorer */}
       {loading && !data ? (
-        <div className="studio-card p-10 text-center font-mono text-xs text-[#78716c]">
+        <div className="studio-card p-10 text-center font-mono text-xs text-[#5f726e]">
           {isZh ? '正在整理攻击面文件分组...' : 'Organizing attack surface by source file...'}
         </div>
       ) : fileGroups.length === 0 ? (
         <div className="studio-card flex flex-col items-center justify-center gap-2 p-10 text-center">
-          <FolderOpen className="h-6 w-6 text-[#a8a29e]" />
-          <div className="text-xs font-medium text-[#57534e]">
+          <FolderOpen className="h-6 w-6 text-[#8fa29e]" />
+          <div className="text-xs font-medium text-[#495b58]">
             {focus === 'hits'
               ? isZh
                 ? '当前筛选范围内还没有已命中或待复核漏洞。'
@@ -365,7 +365,7 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
           {focus !== 'all' && (
             <button
               onClick={() => setFocus('all')}
-              className="mt-1 rounded-md border border-[#d6d0c4] bg-white px-3 py-1 text-xs font-medium text-[#18181b] hover:border-[#18181b]"
+              className="mt-1 rounded-md border border-[#c4d2ce] bg-white px-3 py-1 text-xs font-medium text-[#121b1a] hover:border-[#121b1a]"
             >
               {isZh ? '查看全部入口' : 'Show All Entries'}
             </button>
@@ -385,35 +385,35 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
                   onClick={() =>
                     setExpandedFiles((prev) => ({ ...prev, [group.filePath]: !prev[group.filePath] }))
                   }
-                  className="flex w-full flex-wrap items-center justify-between gap-3 bg-[#faf8f4] px-4 py-3 text-left transition hover:bg-[#f4f1ea]"
+                  className="flex w-full flex-wrap items-center justify-between gap-3 bg-[#f8fafa] px-4 py-3 text-left transition hover:bg-[#edf2f0]"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     {isOpen ? (
-                      <ChevronDown className="h-4 w-4 shrink-0 text-[#57534e]" />
+                      <ChevronDown className="h-4 w-4 shrink-0 text-[#495b58]" />
                     ) : (
-                      <ChevronRight className="h-4 w-4 shrink-0 text-[#8c857b]" />
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[#7b8e8a]" />
                     )}
                     <FileCode2
                       className={`h-4 w-4 shrink-0 ${
-                        group.hitsCount > 0 ? 'text-[#b83b24]' : 'text-[#1e40af]'
+                        group.hitsCount > 0 ? 'text-[#c23b2b]' : 'text-[#1d4f8a]'
                       }`}
                     />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-bold text-[#18181b]">{group.fileName}</span>
+                        <span className="font-mono text-sm font-bold text-[#121b1a]">{group.fileName}</span>
                         {group.hitsCount > 0 && (
-                          <span className="rounded border border-[#ecc3b8] bg-[#fbece8] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#a6341f]">
+                          <span className="rounded border border-[#edb9b3] bg-[#fceae8] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#a42f22]">
                             {group.hitsCount} {isZh ? '处命中' : 'hits'}
                           </span>
                         )}
                         {group.preAuthCount > 0 && (
-                          <span className="rounded border border-[#c7d4f2] bg-[#eef2fb] px-1.5 py-0.5 text-[10.5px] font-medium text-[#1e40af]">
+                          <span className="rounded border border-[#b3cdee] bg-[#e6eff9] px-1.5 py-0.5 text-[10.5px] font-medium text-[#1d4f8a]">
                             {isZh ? `鉴权前入口 ×${group.preAuthCount}` : `Pre-auth ×${group.preAuthCount}`}
                           </span>
                         )}
                       </div>
                       {group.dirPath && (
-                        <div className="mt-0.5 truncate font-mono text-[11px] text-[#78716c]">
+                        <div className="mt-0.5 truncate font-mono text-[11px] text-[#5f726e]">
                           {group.dirPath}
                         </div>
                       )}
@@ -423,16 +423,16 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
                   {/* Right File Progress Pill */}
                   <div className="flex shrink-0 items-center gap-3">
                     <div className="w-28">
-                      <div className="flex items-center justify-between font-mono text-[10.5px] text-[#57534e]">
+                      <div className="flex items-center justify-between font-mono text-[10.5px] text-[#495b58]">
                         <span>
                           {group.auditedCount}/{group.nodes.length} {isZh ? '已审' : 'audited'}
                         </span>
                         <span>P{group.maxPriority.toFixed(0)}</span>
                       </div>
-                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#e6e2d8]">
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#d5dfdc]">
                         <div
                           className={`h-full rounded-full ${
-                            group.hitsCount > 0 ? 'bg-[#b83b24]' : 'bg-[#157a54]'
+                            group.hitsCount > 0 ? 'bg-[#c23b2b]' : 'bg-[#147a57]'
                           }`}
                           style={{ width: `${Math.min(100, pct)}%` }}
                         />
@@ -443,7 +443,7 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
 
                 {/* Expanded Spacious Entry Cards */}
                 {isOpen && (
-                  <div className="divide-y divide-[#ece8df] border-t border-[#e2ddd3] bg-white">
+                  <div className="divide-y divide-[#e9efed] border-t border-[#d5dfdc] bg-white">
                     {group.nodes.map((n) => {
                       const st = humanStatus(n.status, isZh);
                       const pri = priorityTier(n.priority_score, isZh);
@@ -453,7 +453,7 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
                         <div
                           key={n.node_id}
                           onClick={() => onSelectNode(n.node_id)}
-                          className="group flex cursor-pointer flex-col gap-2 px-5 py-3.5 transition hover:bg-[#faf8f4]"
+                          className="group flex cursor-pointer flex-col gap-2 px-5 py-3.5 transition hover:bg-[#f8fafa]"
                         >
                           {/* Line 1: Status + Function Name + Line Range + Priority */}
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -464,16 +464,16 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
                                 {st.label}
                               </span>
                               <span
-                                className="truncate font-mono text-[13px] font-bold text-[#18181b]"
+                                className="truncate font-mono text-[13px] font-bold text-[#121b1a]"
                                 title={n.symbol}
                               >
                                 {n.symbol}
                               </span>
-                              <span className="font-mono text-[11.5px] text-[#78716c]">
+                              <span className="font-mono text-[11.5px] text-[#5f726e]">
                                 L{n.start_line}–{n.end_line}
                               </span>
                               {hasFinding && (
-                                <span className="rounded bg-[#fdf5f3] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[#b83b24]">
+                                <span className="rounded bg-[#fdf0ee] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[#c23b2b]">
                                   {n.finding_count} {isZh ? '条发现' : 'findings'}
                                 </span>
                               )}
@@ -488,30 +488,30 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
 
                           {/* Line 2: Human-Readable Risk Explanations + Action Cue */}
                           <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-                            <div className="flex flex-wrap items-center gap-2 text-[#57534e]">
-                              <span className="inline-flex items-center gap-1 rounded bg-[#f4f2ec] px-2 py-0.5 text-[11px] text-[#57534e]">
-                                <Layers className="h-3 w-3 text-[#78716c]" />
+                            <div className="flex flex-wrap items-center gap-2 text-[#495b58]">
+                              <span className="inline-flex items-center gap-1 rounded bg-[#f2f5f4] px-2 py-0.5 text-[11px] text-[#495b58]">
+                                <Layers className="h-3 w-3 text-[#5f726e]" />
                                 {humanArchetype(n.archetype, isZh)}
                               </span>
                               {n.ipc_code && (
-                                <span className="font-mono text-[11px] text-[#57534e]">
+                                <span className="font-mono text-[11px] text-[#495b58]">
                                   IPC: {n.ipc_code}
                                 </span>
                               )}
                               {n.pre_auth_reads > 0 && (
-                                <span className="rounded bg-[#eef2fb] px-2 py-0.5 text-[11px] font-medium text-[#1e40af]">
+                                <span className="rounded bg-[#e6eff9] px-2 py-0.5 text-[11px] font-medium text-[#1d4f8a]">
                                   {isZh
                                     ? `鉴权前读取输入 ${n.pre_auth_reads} 处`
                                     : `${n.pre_auth_reads} pre-auth input reads`}
                                 </span>
                               )}
                               {n.privilege_delta && (
-                                <span className="rounded bg-[#fdf4e3] px-2 py-0.5 text-[11px] font-medium text-[#945611]">
+                                <span className="rounded bg-[#fbf1e1] px-2 py-0.5 text-[11px] font-medium text-[#925510]">
                                   {isZh ? '跨权限边界调用' : 'Cross-privilege boundary'}
                                 </span>
                               )}
                               {n.selinux_callers.length > 0 && (
-                                <span className="text-[11px] text-[#78716c]">
+                                <span className="text-[11px] text-[#5f726e]">
                                   {isZh
                                     ? `${n.selinux_callers.length} 个 SELinux 调用域`
                                     : `${n.selinux_callers.length} SELinux caller domains`}
@@ -519,7 +519,7 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
                               )}
                             </div>
 
-                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#78716c] transition group-hover:text-[#18181b]">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5f726e] transition group-hover:text-[#121b1a]">
                               {isZh ? '查看源码与证据' : 'Inspect source & evidence'}
                               <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                             </span>
@@ -538,7 +538,7 @@ export function FrontierView({ ws, repos, onSelectNode }: Props) {
             <div className="flex justify-center pt-1">
               <button
                 onClick={() => setVisibleFileCount((n) => n + 8)}
-                className="rounded-md border border-[#d6d0c4] bg-white px-4 py-2 text-xs font-semibold text-[#18181b] shadow-2xs transition hover:border-[#18181b] hover:bg-[#faf8f4]"
+                className="rounded-md border border-[#c4d2ce] bg-white px-4 py-2 text-xs font-semibold text-[#121b1a] shadow-2xs transition hover:border-[#121b1a] hover:bg-[#f8fafa]"
               >
                 {isZh
                   ? `展开更多文件（剩余 ${fileGroups.length - visibleFileCount} 个文件）`

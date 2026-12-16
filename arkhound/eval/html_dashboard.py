@@ -115,50 +115,50 @@ def render_stats_html(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>ArkHound Cybernetic Audit Dashboard</title>
+<title>ArkHound v1.0.0 · OpenHarmony Audit Telemetry</title>
 <style>
   :root {{
-    --bg: #0b1020; --panel: #131b31; --border: #243154; --text: #e6edf7;
-    --muted: #8ea0c2; --accent: #38bdf8; --ok: #34d399; --warn: #fbbf24; --crit: #f87171;
+    --bg: #f2f5f4; --panel: #ffffff; --inset: #e9efed; --border: #d5dfdc; --text: #121b1a;
+    --muted: #5f726e; --accent: #0f665d; --accent-soft: #e2f2f0; --ok: #147a57; --warn: #a36114; --crit: #c23b2b;
   }}
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; padding: 28px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
   header {{ display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 24px; }}
-  h1 {{ margin: 0; font-size: 26px; letter-spacing: 0.4px; color: var(--accent); }}
-  h2 {{ margin: 0 0 14px; font-size: 16px; color: #cbd5e1; }}
+  h1 {{ margin: 0; font-size: 26px; letter-spacing: 0.3px; color: var(--accent); }}
+  h2 {{ margin: 0 0 14px; font-size: 16px; color: var(--text); }}
   .subtitle {{ color: var(--muted); font-size: 13px; }}
   .kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 22px; }}
   .kpi {{ background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }}
   .kpi-label {{ font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }}
-  .kpi-val {{ font-size: 24px; font-weight: 700; margin-top: 6px; }}
+  .kpi-val {{ font-size: 24px; font-weight: 700; margin-top: 6px; color: var(--text); }}
   .panel {{ background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 20px; }}
   table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
   th, td {{ text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }}
-  th {{ color: var(--muted); font-weight: 600; }}
-  code {{ background: #0d1529; padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }}
-  .bar-wrap {{ display: inline-block; width: 110px; height: 8px; background: #1e293b; border-radius: 99px; overflow: hidden; vertical-align: middle; margin-right: 8px; }}
-  .bar-fill {{ height: 100%; background: linear-gradient(90deg, #38bdf8, #34d399); }}
+  th {{ color: var(--muted); font-weight: 600; background: #f8fafa; }}
+  code {{ background: var(--inset); color: var(--text); padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }}
+  .bar-wrap {{ display: inline-block; width: 110px; height: 8px; background: var(--inset); border-radius: 99px; overflow: hidden; vertical-align: middle; margin-right: 8px; }}
+  .bar-fill {{ height: 100%; background: linear-gradient(90deg, #0f665d, #147a57); }}
   .pct {{ font-size: 12px; color: var(--muted); }}
   .ok {{ color: var(--ok); font-weight: 600; }}
   .muted {{ color: var(--muted); }}
   .badge {{ display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 600; }}
-  .tier-1 {{ background: #0f3a4a; color: #7dd3fc; }}
-  .tier-2 {{ background: #2e2659; color: #c4b5fd; }}
-  .tier-3 {{ background: #4c1d3d; color: #f9a8d4; }}
-  .sev-critical {{ background: #4c1414; color: #fca5a5; }}
-  .sev-high {{ background: #4a2810; color: #fdba74; }}
-  .sev-medium {{ background: #423510; color: #fde047; }}
-  .sev-low {{ background: #163829; color: #86efac; }}
-  .chain-card {{ border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; background: #0f172a; }}
+  .tier-1 {{ background: #e2f2f0; color: #0f665d; }}
+  .tier-2 {{ background: #e6eff9; color: #1d4f8a; }}
+  .tier-3 {{ background: #fbf1e1; color: #a36114; }}
+  .sev-critical {{ background: #c23b2b; color: #ffffff; }}
+  .sev-high {{ background: #fceae8; color: #a42f22; }}
+  .sev-medium {{ background: #fbf1e1; color: #925510; }}
+  .sev-low {{ background: #e2f4ec; color: #0f664b; }}
+  .chain-card {{ border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; background: #f8fafa; }}
   .chain-head {{ display: flex; gap: 10px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }}
-  .chain-path {{ font-family: ui-monospace, monospace; font-size: 12px; color: #cbd5e1; }}
+  .chain-path {{ font-family: ui-monospace, monospace; font-size: 12px; color: #495b58; }}
 </style>
 </head>
 <body>
   <header>
     <div>
-      <h1>ArkHound &mdash; Cybernetic Audit Telemetry</h1>
-      <div class="subtitle">OH-TrustSLAM Active Coverage &bull; VOI-Router Cost Economy &bull; Independent Falsification &bull; SemBisect-Blame</div>
+      <h1>ArkHound v1.0.0 &mdash; OpenHarmony Audit Telemetry</h1>
+      <div class="subtitle">OHOS Surface Dissection &bull; Baseline Compute Funnel &bull; Isolated Guard Verification &bull; Semantic Git Bisect</div>
     </div>
   </header>
 

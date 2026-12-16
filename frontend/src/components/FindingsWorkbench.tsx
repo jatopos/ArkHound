@@ -93,39 +93,39 @@ function verdictMeta(v: string, isZh: boolean): { label: string; cls: string } {
   if (v === 'SURVIVED') {
     return {
       label: isZh ? '存活待交付' : 'SURVIVED',
-      cls: 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]',
+      cls: 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]',
     };
   }
   if (v === 'KILLED_FP') {
     return {
       label: isZh ? '已拦截误报' : 'KILLED_FP',
-      cls: 'border-[#dcd7cb] bg-[#f4f2ec] text-[#78716c]',
+      cls: 'border-[#c4d2ce] bg-[#f2f5f4] text-[#5f726e]',
     };
   }
   if (v === 'NEEDS_CONTEXT') {
     return {
       label: isZh ? '上下文不足' : 'NEEDS_CONTEXT',
-      cls: 'border-[#ecd5a7] bg-[#fdf4e3] text-[#945611]',
+      cls: 'border-[#e8cfa3] bg-[#fbf1e1] text-[#925510]',
     };
   }
   return {
     label: isZh ? '待反证核验' : 'PENDING',
-    cls: 'border-[#c7d4f2] bg-[#eef2fb] text-[#1e40af]',
+    cls: 'border-[#b3cdee] bg-[#e6eff9] text-[#1d4f8a]',
   };
 }
 
 function severityMeta(sev: string, isZh: boolean): { label: string; cls: string } {
   const u = (sev || 'MEDIUM').toUpperCase();
   if (u === 'CRITICAL') {
-    return { label: isZh ? '严重' : 'CRITICAL', cls: 'border-[#ecc3b8] bg-[#fbece8] text-[#991b1b]' };
+    return { label: isZh ? '严重' : 'CRITICAL', cls: 'border-[#edb9b3] bg-[#fceae8] text-[#991b1b]' };
   }
   if (u === 'HIGH') {
-    return { label: isZh ? '高危' : 'HIGH', cls: 'border-[#ecc3b8] bg-[#fdf5f3] text-[#b83b24]' };
+    return { label: isZh ? '高危' : 'HIGH', cls: 'border-[#edb9b3] bg-[#fdf0ee] text-[#c23b2b]' };
   }
   if (u === 'MEDIUM') {
-    return { label: isZh ? '中危' : 'MEDIUM', cls: 'border-[#ecd5a7] bg-[#fdf4e3] text-[#945611]' };
+    return { label: isZh ? '中危' : 'MEDIUM', cls: 'border-[#e8cfa3] bg-[#fbf1e1] text-[#925510]' };
   }
-  return { label: isZh ? '低危' : 'LOW', cls: 'border-[#dcd7cb] bg-[#f4f2ec] text-[#57534e]' };
+  return { label: isZh ? '低危' : 'LOW', cls: 'border-[#c4d2ce] bg-[#f2f5f4] text-[#495b58]' };
 }
 
 function parseCapabilityEdge(raw: unknown): { requires?: string; grants?: string } | null {
@@ -593,35 +593,35 @@ export function FindingsWorkbench({
               <button
                 type="button"
                 onClick={() => setPickerOpen((o) => !o)}
-                className="inline-flex max-w-[340px] items-center gap-2 rounded-md border border-[#d6d0c4] bg-white px-3 py-1.5 text-xs text-[#18181b] hover:border-[#18181b] transition"
+                className="inline-flex max-w-[340px] items-center gap-2 rounded-md border border-[#c4d2ce] bg-white px-3 py-1.5 text-xs text-[#121b1a] hover:border-[#121b1a] transition"
               >
                 {ws === '__ALL__' ? (
                   <>
-                    <Layers className="h-3.5 w-3.5 shrink-0 text-[#1e40af]" />
+                    <Layers className="h-3.5 w-3.5 shrink-0 text-[#1d4f8a]" />
                     <span className="truncate font-semibold">{isZh ? '全部任务汇总' : 'All Tasks'}</span>
-                    <span className="shrink-0 rounded bg-[#eef8f2] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#156a49]">
+                    <span className="shrink-0 rounded bg-[#e2f4ec] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0f664b]">
                       {isZh ? `存活 ${totalSurvivedAll}` : `${totalSurvivedAll}`}
                     </span>
                   </>
                 ) : activePickerOption ? (
                   <>
-                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[#78716c]" />
+                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[#5f726e]" />
                     {activePickerOption.seq_no != null && (
-                      <span className="shrink-0 rounded bg-[#18181b] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#faf8f4]">
+                      <span className="shrink-0 rounded bg-[#121b1a] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#f8fafa]">
                         #{activePickerOption.seq_no}
                       </span>
                     )}
                     <span className="truncate font-semibold">{activePickerOption.title}</span>
                     {activePickerOption.timeLabel && (
-                      <span className="hidden shrink-0 font-mono text-[10.5px] text-[#8c857b] sm:inline">
+                      <span className="hidden shrink-0 font-mono text-[10.5px] text-[#7b8e8a] sm:inline">
                         {activePickerOption.timeLabel}
                       </span>
                     )}
                     <span
                       className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
                         activePickerOption.survived > 0
-                          ? 'bg-[#eef8f2] text-[#156a49]'
-                          : 'bg-[#f4f2ec] text-[#78716c]'
+                          ? 'bg-[#e2f4ec] text-[#0f664b]'
+                          : 'bg-[#f2f5f4] text-[#5f726e]'
                       }`}
                     >
                       {isZh ? `存活 ${activePickerOption.survived}` : `${activePickerOption.survived}`}
@@ -630,13 +630,13 @@ export function FindingsWorkbench({
                 ) : (
                   <span className="truncate font-medium">{ws || (isZh ? '选择任务' : 'Select task')}</span>
                 )}
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#78716c]" />
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#5f726e]" />
               </button>
 
               {pickerOpen && (
-                <div className="absolute left-0 top-full z-40 mt-1.5 w-[440px] max-w-[92vw] overflow-hidden rounded-lg border border-[#d6d0c4] bg-white shadow-lg">
+                <div className="absolute left-0 top-full z-40 mt-1.5 w-[440px] max-w-[92vw] overflow-hidden rounded-lg border border-[#c4d2ce] bg-white shadow-lg">
                   {/* Pinned Aggregate Option */}
-                  <div className="border-b border-[#ece8df] bg-[#faf8f4] p-2">
+                  <div className="border-b border-[#e9efed] bg-[#f8fafa] p-2">
                     <button
                       type="button"
                       onClick={() => {
@@ -645,8 +645,8 @@ export function FindingsWorkbench({
                       }}
                       className={`flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-xs transition ${
                         ws === '__ALL__'
-                          ? 'bg-[#18181b] text-white'
-                          : 'bg-white border border-[#e2ddd3] text-[#18181b] hover:border-[#18181b]'
+                          ? 'bg-[#121b1a] text-white'
+                          : 'bg-white border border-[#d5dfdc] text-[#121b1a] hover:border-[#121b1a]'
                       }`}
                     >
                       <div className="flex items-center gap-2">
@@ -655,7 +655,7 @@ export function FindingsWorkbench({
                           <div className="font-semibold">
                             {isZh ? '全部任务汇总（跨任务按优先级排序）' : 'All Tasks Combined'}
                           </div>
-                          <div className={`text-[10.5px] ${ws === '__ALL__' ? 'text-white/75' : 'text-[#78716c]'}`}>
+                          <div className={`text-[10.5px] ${ws === '__ALL__' ? 'text-white/75' : 'text-[#5f726e]'}`}>
                             {isZh ? '一次查看所有历史任务的存活漏洞，支持按仓库筛选' : 'Browse findings across all runs'}
                           </div>
                         </div>
@@ -664,7 +664,7 @@ export function FindingsWorkbench({
                         className={`rounded px-1.5 py-0.5 font-mono text-[10.5px] font-bold ${
                           ws === '__ALL__'
                             ? 'bg-white/20 text-white'
-                            : 'bg-[#eef8f2] text-[#156a49]'
+                            : 'bg-[#e2f4ec] text-[#0f664b]'
                         }`}
                       >
                         {isZh ? `存活 ${totalSurvivedAll}` : `${totalSurvivedAll}`}
@@ -673,24 +673,24 @@ export function FindingsWorkbench({
                   </div>
 
                   {/* Search + Toggle + Repo Filter Pills */}
-                  <div className="space-y-2 border-b border-[#ece8df] p-2.5">
+                  <div className="space-y-2 border-b border-[#e9efed] p-2.5">
                     <div className="flex items-center gap-2">
                       <div className="relative flex-1">
-                        <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-[#8c857b]" />
+                        <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-[#7b8e8a]" />
                         <input
                           type="text"
                           value={pickerQuery}
                           onChange={(e) => setPickerQuery(e.target.value)}
                           placeholder={isZh ? '搜索编号 (#12)、任务名或代码仓...' : 'Filter #no, task, or repo...'}
-                          className="w-full rounded border border-[#d6d0c4] bg-[#faf8f4] py-1 pl-7 pr-2 text-xs text-[#18181b] placeholder:text-[#a8a29e]"
+                          className="w-full rounded border border-[#c4d2ce] bg-[#f8fafa] py-1 pl-7 pr-2 text-xs text-[#121b1a] placeholder:text-[#8fa29e]"
                         />
                       </div>
-                      <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] text-[#57534e] select-none">
+                      <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] text-[#495b58] select-none">
                         <input
                           type="checkbox"
                           checked={onlyWithFindings}
                           onChange={(e) => setOnlyWithFindings(e.target.checked)}
-                          className="rounded border-[#d6d0c4]"
+                          className="rounded border-[#c4d2ce]"
                         />
                         <span>
                           {isZh
@@ -707,8 +707,8 @@ export function FindingsWorkbench({
                           onClick={() => setPickerRepo('')}
                           className={`rounded px-2 py-0.5 text-[10.5px] font-medium transition ${
                             !pickerRepo
-                              ? 'bg-[#18181b] text-white'
-                              : 'bg-[#f4f2ec] text-[#57534e] hover:bg-[#e6e2d8]'
+                              ? 'bg-[#121b1a] text-white'
+                              : 'bg-[#f2f5f4] text-[#495b58] hover:bg-[#d5dfdc]'
                           }`}
                         >
                           {isZh ? '全部仓库' : 'All'}
@@ -720,8 +720,8 @@ export function FindingsWorkbench({
                             onClick={() => setPickerRepo(pickerRepo === rp ? '' : rp)}
                             className={`max-w-[180px] truncate rounded px-2 py-0.5 font-mono text-[10.5px] transition ${
                               pickerRepo === rp
-                                ? 'bg-[#18181b] text-white'
-                                : 'bg-[#f4f2ec] text-[#57534e] hover:bg-[#e6e2d8]'
+                                ? 'bg-[#121b1a] text-white'
+                                : 'bg-[#f2f5f4] text-[#495b58] hover:bg-[#d5dfdc]'
                             }`}
                             title={rp}
                           >
@@ -733,9 +733,9 @@ export function FindingsWorkbench({
                   </div>
 
                   {/* Clean Task List */}
-                  <div className="max-h-[320px] divide-y divide-[#f1eee7] overflow-y-auto">
+                  <div className="max-h-[320px] divide-y divide-[#edf2f0] overflow-y-auto">
                     {filteredPickerOptions.length === 0 ? (
-                      <div className="p-5 text-center text-xs text-[#8c857b]">
+                      <div className="p-5 text-center text-xs text-[#7b8e8a]">
                         {isZh ? '没有符合条件的任务（可取消勾选「仅看有战果」）' : 'No matching tasks'}
                       </div>
                     ) : (
@@ -750,27 +750,27 @@ export function FindingsWorkbench({
                               setPickerOpen(false);
                             }}
                             className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition ${
-                              isCur ? 'bg-[#faf8f4]' : 'bg-white hover:bg-[#faf8f4]/70'
+                              isCur ? 'bg-[#f8fafa]' : 'bg-white hover:bg-[#f8fafa]/70'
                             }`}
                           >
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
-                                {isCur && <Check className="h-3.5 w-3.5 shrink-0 text-[#156a49]" />}
+                                {isCur && <Check className="h-3.5 w-3.5 shrink-0 text-[#0f664b]" />}
                                 {opt.seq_no != null && (
-                                  <span className="shrink-0 rounded border border-[#dcd7cb] bg-[#f4f2ec] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#18181b]">
+                                  <span className="shrink-0 rounded border border-[#c4d2ce] bg-[#f2f5f4] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#121b1a]">
                                     #{opt.seq_no}
                                   </span>
                                 )}
-                                <span className="truncate text-xs font-semibold text-[#18181b]">
+                                <span className="truncate text-xs font-semibold text-[#121b1a]">
                                   {opt.title}
                                 </span>
                                 {opt.archived && (
-                                  <span className="shrink-0 rounded bg-[#f4f2ec] px-1 py-0.5 text-[9.5px] text-[#78716c]">
+                                  <span className="shrink-0 rounded bg-[#f2f5f4] px-1 py-0.5 text-[9.5px] text-[#5f726e]">
                                     已归档
                                   </span>
                                 )}
                               </div>
-                              <div className="mt-0.5 flex items-center gap-2 font-mono text-[10.5px] text-[#8c857b]">
+                              <div className="mt-0.5 flex items-center gap-2 font-mono text-[10.5px] text-[#7b8e8a]">
                                 <span className="truncate">{opt.repo}</span>
                                 {opt.timeLabel && <span className="shrink-0">· {opt.timeLabel}</span>}
                                 <span className="shrink-0">· #{opt.shortId}</span>
@@ -780,14 +780,14 @@ export function FindingsWorkbench({
                               <span
                                 className={`rounded px-1.5 py-0.5 font-mono text-[10.5px] font-bold ${
                                   opt.survived > 0
-                                    ? 'bg-[#eef8f2] text-[#156a49]'
-                                    : 'bg-[#f4f2ec] text-[#8c857b]'
+                                    ? 'bg-[#e2f4ec] text-[#0f664b]'
+                                    : 'bg-[#f2f5f4] text-[#7b8e8a]'
                                 }`}
                               >
                                 {isZh ? `存活 ${opt.survived}` : `${opt.survived}`}
                               </span>
                               {opt.findings > opt.survived && (
-                                <span className="font-mono text-[9.5px] text-[#a8a29e]">
+                                <span className="font-mono text-[9.5px] text-[#8fa29e]">
                                   {isZh ? `共 ${opt.findings} 条` : `${opt.findings} total`}
                                 </span>
                               )}
@@ -807,7 +807,7 @@ export function FindingsWorkbench({
             <select
               value={repoFilter}
               onChange={(e) => setRepoFilter(e.target.value)}
-              className="rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs text-[#18181b]"
+              className="rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-xs text-[#121b1a]"
             >
               <option value="">{isZh ? '全部代码仓' : 'All Repos'}</option>
               {allDistinctRepos.map((rp) => (
@@ -819,7 +819,7 @@ export function FindingsWorkbench({
           )}
 
           {/* Clean Chinese Verdict Tabs */}
-          <div className="flex items-center gap-1 rounded-md border border-[#dcd7cb] bg-[#f4f2ec] p-0.5 text-xs">
+          <div className="flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-[#f2f5f4] p-0.5 text-xs">
             {(
               [
                 ['SURVIVED', isZh ? '存活待交付' : 'SURVIVED'],
@@ -834,8 +834,8 @@ export function FindingsWorkbench({
                 onClick={() => setVerdict(k)}
                 className={`rounded px-2.5 py-1 font-medium transition ${
                   verdict === k
-                    ? 'bg-white text-[#18181b] shadow-2xs font-semibold'
-                    : 'text-[#78716c] hover:text-[#18181b]'
+                    ? 'bg-white text-[#121b1a] shadow-2xs font-semibold'
+                    : 'text-[#5f726e] hover:text-[#121b1a]'
                 }`}
               >
                 {lbl}
@@ -846,7 +846,7 @@ export function FindingsWorkbench({
           <select
             value={sort}
             onChange={(e) => setSort(e.target.value)}
-            className="rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs text-[#18181b]"
+            className="rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs text-[#121b1a]"
           >
             <option value="onsite">{isZh ? '按实战优先级排序' : 'Sort: Onsite Priority'}</option>
             <option value="confidence">{isZh ? '按置信度从高到低' : 'Sort: Confidence'}</option>
@@ -855,13 +855,13 @@ export function FindingsWorkbench({
         </div>
 
         <div className="relative min-w-[220px]">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#8c857b]" />
+          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#7b8e8a]" />
           <input
             type="text"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder={isZh ? '搜索文件名、CWE、标题...' : 'Search file, CWE, title...'}
-            className="w-full rounded-md border border-[#d6d0c4] bg-white py-1.5 pl-8 pr-3 text-xs text-[#18181b] placeholder:text-[#a8a29e]"
+            className="w-full rounded-md border border-[#c4d2ce] bg-white py-1.5 pl-8 pr-3 text-xs text-[#121b1a] placeholder:text-[#8fa29e]"
           />
         </div>
       </div>
@@ -870,8 +870,8 @@ export function FindingsWorkbench({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left List Pane (4 cols) */}
         <div className="studio-card flex h-[720px] flex-col overflow-hidden lg:col-span-4">
-          <div className="flex items-center justify-between border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
-            <span className="text-xs font-bold text-[#18181b]">
+          <div className="flex items-center justify-between border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
+            <span className="text-xs font-bold text-[#121b1a]">
               {isZh ? `漏洞清单（${items.length} 条）` : `Findings (${items.length})`}
             </span>
             <div className="flex items-center gap-2">
@@ -880,7 +880,7 @@ export function FindingsWorkbench({
                   type="button"
                   disabled={batchTranslating}
                   onClick={() => requestZhTranslationForItems(remainingEnglishItems.slice(0, 20), { isBatch: true })}
-                  className="inline-flex items-center gap-1 rounded border border-[#c7d4f2] bg-[#eef2fb] px-2 py-0.5 text-[10.5px] font-medium text-[#1e40af] hover:bg-[#e0e8fa] disabled:opacity-60"
+                  className="inline-flex items-center gap-1 rounded border border-[#b3cdee] bg-[#e6eff9] px-2 py-0.5 text-[10.5px] font-medium text-[#1d4f8a] hover:bg-[#dce9f7] disabled:opacity-60"
                 >
                   {batchTranslating ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -893,7 +893,7 @@ export function FindingsWorkbench({
               <button
                 type="button"
                 onClick={reloadFindings}
-                className="inline-flex items-center gap-1 text-[11px] text-[#78716c] hover:text-[#18181b]"
+                className="inline-flex items-center gap-1 text-[11px] text-[#5f726e] hover:text-[#121b1a]"
               >
                 <RefreshCw className="h-3 w-3" />
                 {isZh ? '刷新' : 'Refresh'}
@@ -901,9 +901,9 @@ export function FindingsWorkbench({
             </div>
           </div>
 
-          <div className="flex-1 divide-y divide-[#ece8df] overflow-y-auto">
+          <div className="flex-1 divide-y divide-[#e9efed] overflow-y-auto">
             {items.length === 0 ? (
-              <div className="p-8 text-center text-xs text-[#8c857b]">
+              <div className="p-8 text-center text-xs text-[#7b8e8a]">
                 {isZh ? '当前筛选条件下暂无漏洞记录' : 'No findings match the current filter'}
               </div>
             ) : (
@@ -923,41 +923,41 @@ export function FindingsWorkbench({
                     }}
                     className={`w-full px-3.5 py-3 text-left transition ${
                       isSel
-                        ? 'border-l-2 border-l-[#18181b] bg-[#faf8f4]'
-                        : 'border-l-2 border-l-transparent bg-white hover:bg-[#faf8f4]/70'
+                        ? 'border-l-2 border-l-[#0f665d] bg-[#e2f2f0]/70'
+                        : 'border-l-2 border-l-transparent bg-white hover:bg-[#f8fafa]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[10px] font-bold text-[#8c857b]">#{idx + 1}</span>
+                        <span className="font-mono text-[10px] font-bold text-[#7b8e8a]">#{idx + 1}</span>
                         <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${vm.cls}`}>
                           {vm.label}
                         </span>
                         <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${sm.cls}`}>
                           {sm.label}
                         </span>
-                        <span className="rounded bg-[#fdf4e3] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#945611]">
+                        <span className="rounded bg-[#fbf1e1] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#925510]">
                           {f.cwe_id || 'CWE-?'}
                         </span>
                       </div>
-                      <span className="font-mono text-[10.5px] font-semibold text-[#57534e]">
+                      <span className="font-mono text-[10.5px] font-semibold text-[#495b58]">
                         {(f.confidence * 100).toFixed(0)}%
                       </span>
                     </div>
 
-                    <div className="mt-1.5 line-clamp-2 text-xs font-semibold leading-snug text-[#18181b]">
+                    <div className="mt-1.5 line-clamp-2 text-xs font-semibold leading-snug text-[#121b1a]">
                       {(isZh && !showOriginal
                         ? zhMap[f.finding_id]?.title || f.zh_translation?.title
                         : null) || f.title}
                     </div>
 
-                    <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[10.5px] text-[#78716c]">
+                    <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[10.5px] text-[#5f726e]">
                       <span className="truncate" title={`${f.file_path}:${f.trigger_line}`}>
                         {ws === '__ALL__' ? `${f.repo} · ` : ''}
                         {shortFile}:{f.trigger_line}
                       </span>
                       {f.intro_commit && (
-                        <span className="shrink-0 text-[#1e40af]">L2:{f.intro_commit.slice(0, 7)}</span>
+                        <span className="shrink-0 text-[#1d4f8a]">L2:{f.intro_commit.slice(0, 7)}</span>
                       )}
                     </div>
                   </button>
@@ -970,8 +970,8 @@ export function FindingsWorkbench({
         {/* Right Detail & Delivery Pane (8 cols) */}
         <div className="studio-card flex h-[720px] flex-col overflow-hidden lg:col-span-8">
           {!activeFinding ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-10 text-center text-xs text-[#8c857b]">
-              <ShieldCheck className="h-8 w-8 text-[#d6d0c4]" />
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-10 text-center text-xs text-[#7b8e8a]">
+              <ShieldCheck className="h-8 w-8 text-[#c4d2ce]" />
               <div>
                 {loadingDetail
                   ? isZh
@@ -985,7 +985,7 @@ export function FindingsWorkbench({
           ) : (
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               {/* Header: Title + Status Pills + Action Toolbar */}
-              <div className="space-y-3 border-b border-[#ece8df] pb-4">
+              <div className="space-y-3 border-b border-[#e9efed] pb-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`rounded border px-2 py-0.5 text-[11px] font-bold ${
@@ -1001,15 +1001,15 @@ export function FindingsWorkbench({
                   >
                     {severityMeta(activeFinding.severity_est, isZh).label}
                   </span>
-                  <span className="rounded border border-[#ecd5a7] bg-[#fdf4e3] px-2 py-0.5 font-mono text-[11px] font-bold text-[#945611]">
+                  <span className="rounded border border-[#e8cfa3] bg-[#fbf1e1] px-2 py-0.5 font-mono text-[11px] font-bold text-[#925510]">
                     {activeFinding.cwe_id || 'CWE-未知'}
                   </span>
-                  <span className="rounded bg-[#f4f2ec] px-2 py-0.5 font-mono text-[11px] text-[#57534e]">
+                  <span className="rounded bg-[#f2f5f4] px-2 py-0.5 font-mono text-[11px] text-[#495b58]">
                     {isZh ? `置信度 ${(activeFinding.confidence * 100).toFixed(0)}%` : `Conf ${(activeFinding.confidence * 100).toFixed(0)}%`}
                   </span>
                   <span className="ml-auto flex items-center gap-2">
                     {isZh && activeTranslating && (
-                      <span className="inline-flex items-center gap-1 rounded border border-[#c7d4f2] bg-[#eef2fb] px-2 py-0.5 text-[10.5px] font-medium text-[#1e40af]">
+                      <span className="inline-flex items-center gap-1 rounded border border-[#b3cdee] bg-[#e6eff9] px-2 py-0.5 text-[10.5px] font-medium text-[#1d4f8a]">
                         <Loader2 className="h-3 w-3 animate-spin" />
                         正在自动翻译为中文...
                       </span>
@@ -1018,7 +1018,7 @@ export function FindingsWorkbench({
                       <button
                         type="button"
                         onClick={() => setShowOriginal((v) => !v)}
-                        className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-[#faf8f4] px-2 py-0.5 text-[10.5px] font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
+                        className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-[#f8fafa] px-2 py-0.5 text-[10.5px] font-medium text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]"
                       >
                         <Languages className="h-3 w-3" />
                         {showOriginal ? '切回中文' : '查看原文'}
@@ -1028,19 +1028,19 @@ export function FindingsWorkbench({
                       <button
                         type="button"
                         onClick={() => void requestZhTranslation(effectiveWs, [activeFinding.finding_id], { force: true })}
-                        className="inline-flex items-center gap-1 rounded border border-[#c7d4f2] bg-[#eef2fb] px-2 py-0.5 text-[10.5px] font-medium text-[#1e40af] hover:bg-[#e0e8fa]"
+                        className="inline-flex items-center gap-1 rounded border border-[#b3cdee] bg-[#e6eff9] px-2 py-0.5 text-[10.5px] font-medium text-[#1d4f8a] hover:bg-[#dce9f7]"
                       >
                         <Languages className="h-3 w-3" />
                         翻译为中文
                       </button>
                     )}
-                    <span className="font-mono text-[10.5px] text-[#8c857b]">
+                    <span className="font-mono text-[10.5px] text-[#7b8e8a]">
                       {activeFinding.finding_id}
                     </span>
                   </span>
                 </div>
 
-                <h3 className="text-base font-bold leading-snug text-[#18181b]">{displayTitle}</h3>
+                <h3 className="text-base font-bold leading-snug text-[#121b1a]">{displayTitle}</h3>
 
                 {/* Compact Chinese Delivery Action Bar */}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1048,9 +1048,9 @@ export function FindingsWorkbench({
                     type="button"
                     disabled={refalsifying}
                     onClick={handleRefalsify}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#18181b] hover:border-[#18181b] disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#121b1a] hover:border-[#121b1a] disabled:opacity-50"
                   >
-                    {refalsifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 text-[#1e40af]" />}
+                    {refalsifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 text-[#1d4f8a]" />}
                     {isZh ? '重新反证' : 'Re-Falsify'}
                   </button>
 
@@ -1058,25 +1058,25 @@ export function FindingsWorkbench({
                     type="button"
                     disabled={checkingAdv}
                     onClick={handleAdvisoryCheck}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#18181b] hover:border-[#18181b] disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#121b1a] hover:border-[#121b1a] disabled:opacity-50"
                   >
-                    {checkingAdv ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5 text-[#157a54]" />}
+                    {checkingAdv ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5 text-[#147a57]" />}
                     {isZh ? '官方公告查重' : 'Advisory Check'}
                   </button>
 
                   <button
                     type="button"
                     onClick={() => onLaunchBisect({ ...activeFinding, ws_id: effectiveWs })}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#18181b] hover:border-[#18181b]"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#121b1a] hover:border-[#121b1a]"
                   >
-                    <GitCommitHorizontal className="h-3.5 w-3.5 text-[#9a5b13]" />
+                    <GitCommitHorizontal className="h-3.5 w-3.5 text-[#a36114]" />
                     {isZh ? '溯源 Commit' : 'SemBisect L2'}
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setShowEnqueue((v) => !v)}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#18181b] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2c2a27]"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#0f665d] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0b524b]"
                   >
                     <Send className="h-3.5 w-3.5" />
                     {isZh ? '加入提交审批' : 'Queue Submission'}
@@ -1086,7 +1086,7 @@ export function FindingsWorkbench({
                     href={api.findingMarkdownUrl(effectiveWs, activeFinding.finding_id, isZh ? 'zh' : 'en')}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-[#faf8f4] px-2.5 py-1.5 text-xs font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-[#f8fafa] px-2.5 py-1.5 text-xs font-medium text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]"
                   >
                     <Download className="h-3.5 w-3.5" />
                     {isZh ? '导出报告' : 'Markdown'}
@@ -1094,7 +1094,7 @@ export function FindingsWorkbench({
 
                   <a
                     href={api.findingBundleUrl(effectiveWs, activeFinding.finding_id)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-[#faf8f4] px-2.5 py-1.5 text-xs font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-[#f8fafa] px-2.5 py-1.5 text-xs font-medium text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]"
                   >
                     <Archive className="h-3.5 w-3.5" />
                     {isZh ? '脱敏交付包' : 'ZIP Bundle'}
@@ -1105,8 +1105,8 @@ export function FindingsWorkbench({
                   <div
                     className={`rounded-md border px-3 py-2 text-xs ${
                       actionToast.ok
-                        ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                        : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
+                        ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                        : 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]'
                     }`}
                   >
                     {actionToast.text}
@@ -1115,31 +1115,31 @@ export function FindingsWorkbench({
 
                 {/* Inline Queue Submission Form */}
                 {showEnqueue && (
-                  <div className="rounded-lg border border-[#d6d0c4] bg-[#faf8f4] p-3.5 space-y-2.5 text-xs">
-                    <div className="font-bold text-[#18181b]">
+                  <div className="rounded-lg border border-[#c4d2ce] bg-[#f8fafa] p-3.5 space-y-2.5 text-xs">
+                    <div className="font-bold text-[#121b1a]">
                       {isZh ? '提交至人工审批闸门' : 'Enqueue to Submission Approval Gate'}
                     </div>
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                       <label className="block">
-                        <span className="text-[10.5px] text-[#78716c]">赛事 ID</span>
+                        <span className="text-[10.5px] text-[#5f726e]">赛事 ID</span>
                         <input
                           type="number"
                           value={enqGameId}
                           onChange={(e) => setEnqGameId(Number(e.target.value))}
-                          className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono"
+                          className="mt-0.5 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1 font-mono"
                         />
                       </label>
                       <label className="block">
-                        <span className="text-[10.5px] text-[#78716c]">题目 ID</span>
+                        <span className="text-[10.5px] text-[#5f726e]">题目 ID</span>
                         <input
                           type="number"
                           value={enqChallengeId}
                           onChange={(e) => setEnqChallengeId(Number(e.target.value))}
-                          className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono"
+                          className="mt-0.5 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1 font-mono"
                         />
                       </label>
                       <label className="block">
-                        <span className="text-[10.5px] text-[#78716c]">提交层级</span>
+                        <span className="text-[10.5px] text-[#5f726e]">提交层级</span>
                         <select
                           value={enqLevel}
                           onChange={(e) => {
@@ -1149,7 +1149,7 @@ export function FindingsWorkbench({
                             else if (lv === 2) setEnqAnswer(activeFinding.intro_commit || '');
                             else setEnqAnswer(activeFinding.cwe_id || '');
                           }}
-                          className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono"
+                          className="mt-0.5 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1 font-mono"
                         >
                           <option value={1}>L1 · 漏洞定位</option>
                           <option value={2}>L2 · 引入 Commit</option>
@@ -1157,12 +1157,12 @@ export function FindingsWorkbench({
                         </select>
                       </label>
                       <label className="block">
-                        <span className="text-[10.5px] text-[#78716c]">Track ID（L2/L3）</span>
+                        <span className="text-[10.5px] text-[#5f726e]">Track ID（L2/L3）</span>
                         <input
                           value={enqTrackId}
                           onChange={(e) => setEnqTrackId(e.target.value)}
                           placeholder="可选"
-                          className="mt-0.5 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono"
+                          className="mt-0.5 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1 font-mono"
                         />
                       </label>
                     </div>
@@ -1170,12 +1170,12 @@ export function FindingsWorkbench({
                       <input
                         value={enqAnswer}
                         onChange={(e) => setEnqAnswer(e.target.value)}
-                        className="flex-1 rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                        className="flex-1 rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-xs"
                       />
                       <button
                         type="button"
                         onClick={handleEnqueueSubmit}
-                        className="rounded-md bg-[#18181b] px-4 py-1.5 font-semibold text-white hover:bg-[#2c2a27]"
+                        className="rounded-md bg-[#121b1a] px-4 py-1.5 font-semibold text-white hover:bg-[#1b2e2c]"
                       >
                         {isZh ? '确认入队' : 'Enqueue'}
                       </button>
@@ -1184,7 +1184,7 @@ export function FindingsWorkbench({
                 )}
 
                 {advisoryRes && (
-                  <div className="rounded-md border border-[#c7d4f2] bg-[#eef2fb] p-3 text-xs text-[#1e3a8a] space-y-1">
+                  <div className="rounded-md border border-[#b3cdee] bg-[#e6eff9] p-3 text-xs text-[#174072] space-y-1">
                     <div className="font-bold">
                       {advisoryRes.likely_duplicate_0day
                         ? isZh
@@ -1210,57 +1210,57 @@ export function FindingsWorkbench({
 
               {/* Clean L1 / L2 / L3 Delivery Triplet Strip */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                <div className="rounded-lg border border-[#e6e2d8] bg-[#faf8f4] p-3">
-                  <div className="flex items-center justify-between text-[10.5px] font-semibold text-[#78716c]">
+                <div className="rounded-lg border border-[#d5dfdc] bg-[#f8fafa] p-3">
+                  <div className="flex items-center justify-between text-[10.5px] font-semibold text-[#5f726e]">
                     <span>L1 · 漏洞触发位置</span>
                     <button
                       type="button"
                       onClick={() => handleCopy('l1', `${activeFinding.file_path}:${activeFinding.trigger_line}`)}
-                      className="text-[#78716c] hover:text-[#18181b]"
+                      className="text-[#5f726e] hover:text-[#121b1a]"
                     >
-                      {copiedKey === 'l1' ? <Check className="h-3.5 w-3.5 text-[#157a54]" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedKey === 'l1' ? <Check className="h-3.5 w-3.5 text-[#147a57]" /> : <Copy className="h-3.5 w-3.5" />}
                     </button>
                   </div>
                   <div
-                    className="mt-1 truncate font-mono text-xs font-bold text-[#18181b]"
+                    className="mt-1 truncate font-mono text-xs font-bold text-[#121b1a]"
                     title={`${activeFinding.file_path}:${activeFinding.trigger_line}`}
                   >
                     {activeFinding.file_path}:{activeFinding.trigger_line}
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-[#e6e2d8] bg-[#faf8f4] p-3">
-                  <div className="flex items-center justify-between text-[10.5px] font-semibold text-[#78716c]">
+                <div className="rounded-lg border border-[#d5dfdc] bg-[#f8fafa] p-3">
+                  <div className="flex items-center justify-between text-[10.5px] font-semibold text-[#5f726e]">
                     <span>L2 · 引入 Commit</span>
                     {activeFinding.intro_commit && (
                       <button
                         type="button"
                         onClick={() => handleCopy('l2', activeFinding.intro_commit!)}
-                        className="text-[#78716c] hover:text-[#18181b]"
+                        className="text-[#5f726e] hover:text-[#121b1a]"
                       >
-                        {copiedKey === 'l2' ? <Check className="h-3.5 w-3.5 text-[#157a54]" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copiedKey === 'l2' ? <Check className="h-3.5 w-3.5 text-[#147a57]" /> : <Copy className="h-3.5 w-3.5" />}
                       </button>
                     )}
                   </div>
-                  <div className="mt-1 truncate font-mono text-xs font-bold text-[#1e40af]">
+                  <div className="mt-1 truncate font-mono text-xs font-bold text-[#1d4f8a]">
                     {activeFinding.intro_commit ? activeFinding.intro_commit.slice(0, 14) : '尚未溯源（可点上方「溯源 Commit」）'}
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-[#e6e2d8] bg-[#faf8f4] p-3">
-                  <div className="flex items-center justify-between text-[10.5px] font-semibold text-[#78716c]">
+                <div className="rounded-lg border border-[#d5dfdc] bg-[#f8fafa] p-3">
+                  <div className="flex items-center justify-between text-[10.5px] font-semibold text-[#5f726e]">
                     <span>L3 · 漏洞类型</span>
                     {activeFinding.cwe_id && (
                       <button
                         type="button"
                         onClick={() => handleCopy('l3', activeFinding.cwe_id!)}
-                        className="text-[#78716c] hover:text-[#18181b]"
+                        className="text-[#5f726e] hover:text-[#121b1a]"
                       >
-                        {copiedKey === 'l3' ? <Check className="h-3.5 w-3.5 text-[#157a54]" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copiedKey === 'l3' ? <Check className="h-3.5 w-3.5 text-[#147a57]" /> : <Copy className="h-3.5 w-3.5" />}
                       </button>
                     )}
                   </div>
-                  <div className="mt-1 font-mono text-xs font-bold text-[#9a5b13]">
+                  <div className="mt-1 font-mono text-xs font-bold text-[#a36114]">
                     {activeFinding.cwe_id || '未分类'}
                   </div>
                 </div>
@@ -1268,26 +1268,26 @@ export function FindingsWorkbench({
 
               {/* Root Cause & Falsifier Verdict Cards */}
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <div className="rounded-lg border border-[#e6e2d8] bg-white p-3.5 space-y-1.5">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#18181b]">
-                    <ShieldAlert className="h-3.5 w-3.5 text-[#b83b24]" />
+                <div className="rounded-lg border border-[#d5dfdc] bg-white p-3.5 space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#121b1a]">
+                    <ShieldAlert className="h-3.5 w-3.5 text-[#c23b2b]" />
                     <span>{isZh ? '漏洞根因分析' : 'Root Cause'}</span>
                   </div>
-                  <p className="text-xs leading-relaxed text-[#44403c] whitespace-pre-wrap">
+                  <p className="text-xs leading-relaxed text-[#374744] whitespace-pre-wrap">
                     {displayRootCause || (isZh ? '暂无根因描述' : 'No root cause description')}
                   </p>
                 </div>
 
-                <div className="rounded-lg border border-[#e6e2d8] bg-white p-3.5 space-y-1.5">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#18181b]">
+                <div className="rounded-lg border border-[#d5dfdc] bg-white p-3.5 space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#121b1a]">
                     {activeFinding.falsify_verdict === 'SURVIVED' ? (
-                      <ShieldCheck className="h-3.5 w-3.5 text-[#157a54]" />
+                      <ShieldCheck className="h-3.5 w-3.5 text-[#147a57]" />
                     ) : (
-                      <ShieldX className="h-3.5 w-3.5 text-[#78716c]" />
+                      <ShieldX className="h-3.5 w-3.5 text-[#5f726e]" />
                     )}
                     <span>{isZh ? '冷启动独立反证结论' : 'Falsifier Verdict'}</span>
                   </div>
-                  <p className="text-xs leading-relaxed text-[#44403c] whitespace-pre-wrap">
+                  <p className="text-xs leading-relaxed text-[#374744] whitespace-pre-wrap">
                     {displayFalsifyReason || (isZh ? '尚未执行反证核验' : 'Pending falsification')}
                   </p>
                 </div>
@@ -1295,17 +1295,17 @@ export function FindingsWorkbench({
 
               {/* Impact / Capability Edge */}
               {capEdge && (capEdge.requires || capEdge.grants) && (
-                <div className="rounded-lg border border-[#e6e2d8] bg-[#faf8f4] p-3.5 text-xs space-y-1">
-                  <div className="font-bold text-[#18181b]">{isZh ? '触发前提与安全影响' : 'Trigger & Impact'}</div>
+                <div className="rounded-lg border border-[#d5dfdc] bg-[#f8fafa] p-3.5 text-xs space-y-1">
+                  <div className="font-bold text-[#121b1a]">{isZh ? '触发前提与安全影响' : 'Trigger & Impact'}</div>
                   {capEdge.requires && (
-                    <div className="text-[#44403c]">
-                      <strong className="text-[#78716c]">触发条件：</strong>
+                    <div className="text-[#374744]">
+                      <strong className="text-[#5f726e]">触发条件：</strong>
                       {capEdge.requires}
                     </div>
                   )}
                   {capEdge.grants && (
-                    <div className="text-[#44403c]">
-                      <strong className="text-[#78716c]">危害后果：</strong>
+                    <div className="text-[#374744]">
+                      <strong className="text-[#5f726e]">危害后果：</strong>
                       {capEdge.grants}
                     </div>
                   )}
@@ -1315,12 +1315,12 @@ export function FindingsWorkbench({
               {/* Source Code Context */}
               {detail?.source_snippet && detail.source_snippet.lines.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-[#18181b]">
+                  <div className="flex items-center justify-between text-xs font-bold text-[#121b1a]">
                     <span className="inline-flex items-center gap-1.5">
-                      <FileCode2 className="h-3.5 w-3.5 text-[#1e40af]" />
+                      <FileCode2 className="h-3.5 w-3.5 text-[#1d4f8a]" />
                       {isZh ? '源码触发上下文' : 'Source Context'}
                     </span>
-                    <span className="font-mono text-[10.5px] font-normal text-[#78716c]">
+                    <span className="font-mono text-[10.5px] font-normal text-[#5f726e]">
                       {activeFinding.repo} / {activeFinding.file_path}
                     </span>
                   </div>
@@ -1333,9 +1333,9 @@ export function FindingsWorkbench({
 
               {/* Remediation */}
               {displayRemediation && (
-                <div className="rounded-lg border border-[#b7dfc8] bg-[#f8fcfa] p-3.5 space-y-1">
-                  <div className="text-xs font-bold text-[#156a49]">{isZh ? '修复建议' : 'Remediation'}</div>
-                  <p className="text-xs leading-relaxed text-[#292524] whitespace-pre-wrap">
+                <div className="rounded-lg border border-[#a7dfc8] bg-[#f2faf6] p-3.5 space-y-1">
+                  <div className="text-xs font-bold text-[#0f664b]">{isZh ? '修复建议' : 'Remediation'}</div>
+                  <p className="text-xs leading-relaxed text-[#1b2e2c] whitespace-pre-wrap">
                     {displayRemediation}
                   </p>
                 </div>
@@ -1343,14 +1343,14 @@ export function FindingsWorkbench({
 
               {/* Related Evidence / Sessions (Compact) */}
               {detail?.evidence && detail.evidence.length > 0 && onOpenTrace && (
-                <div className="flex flex-wrap items-center gap-1.5 border-t border-[#ece8df] pt-3 text-[11px]">
-                  <span className="font-semibold text-[#78716c]">{isZh ? '关联审计轨迹：' : 'Traces:'}</span>
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-[#e9efed] pt-3 text-[11px]">
+                  <span className="font-semibold text-[#5f726e]">{isZh ? '关联审计轨迹：' : 'Traces:'}</span>
                   {Array.from(new Set(detail.evidence.map((e) => e.worker_session))).slice(0, 4).map((sid) => (
                     <button
                       key={sid}
                       type="button"
                       onClick={() => onOpenTrace(sid)}
-                      className="rounded border border-[#d6d0c4] bg-[#faf8f4] px-2 py-0.5 font-mono text-[10.5px] text-[#1e40af] hover:border-[#1e40af]"
+                      className="rounded border border-[#c4d2ce] bg-[#f8fafa] px-2 py-0.5 font-mono text-[10.5px] text-[#1d4f8a] hover:border-[#1d4f8a]"
                     >
                       {sid}
                     </button>

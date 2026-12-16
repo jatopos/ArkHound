@@ -11,12 +11,12 @@
 *OHOS Surface Dissection · Baseline-Anchored Compute Funnel · Semantic Git Bisect · Tarball `.git` Hydration*
 
 <p>
-  <a href="https://github.com/jatopos/ArkHound"><img src="https://img.shields.io/badge/version-v1.0.0-14b8a6?style=flat-square" alt="Version"></a>
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
-  <a href="https://gitcode.com/openharmony"><img src="https://img.shields.io/badge/OpenHarmony-v6.0%20%7C%20v7.0-0ea5e9?style=flat-square" alt="OpenHarmony"></a>
-  <img src="https://img.shields.io/badge/tools-Anthropic%20%26%20OpenAI%20Native-f59e0b?style=flat-square" alt="Native Tools">
-  <img src="https://img.shields.io/badge/tests-16%2F16%20passing-10b981?style=flat-square" alt="Tests">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" alt="License"></a>
+  <a href="https://github.com/jatopos/ArkHound"><img src="https://img.shields.io/badge/version-v1.0.0-0f665d?style=flat-square" alt="Version"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%2B-1d4f8a?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
+  <a href="https://gitcode.com/openharmony"><img src="https://img.shields.io/badge/OpenHarmony-v6.0%20%7C%20v7.0-122220?style=flat-square" alt="OpenHarmony"></a>
+  <img src="https://img.shields.io/badge/tools-Anthropic%20%26%20OpenAI%20Native-a36114?style=flat-square" alt="Native Tools">
+  <img src="https://img.shields.io/badge/tests-16%2F16%20passing-147a57?style=flat-square" alt="Tests">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-495b58?style=flat-square" alt="License"></a>
 </p>
 
 <p>

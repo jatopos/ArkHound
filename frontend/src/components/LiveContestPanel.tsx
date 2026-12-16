@@ -30,14 +30,14 @@ interface Props {
 }
 
 const LINE_PALETTE = [
-  '#b83b24', // vermilion ink
-  '#1e40af', // blueprint indigo
-  '#157a54', // archival pine
-  '#9a5b13', // warm ochre
+  '#0f665d', // kiln celadon teal
+  '#1d4f8a', // blueprint indigo
+  '#147a57', // archival pine
+  '#a36114', // warm ochre
   '#6d28d9', // deep violet
   '#0f766e', // slate teal
   '#7c2d12', // burnt umber
-  '#57534e', // stone ink
+  '#495b58', // stone ink
 ];
 
 function ScoreTrajectorySvg({ series }: { series: ScoreTimelineSeries[] }) {
@@ -130,7 +130,7 @@ function ScoreTrajectorySvg({ series }: { series: ScoreTimelineSeries[] }) {
   if (!layout) return null;
 
   return (
-    <div className="border-b border-[#e2ddd3] bg-[#faf8f4] px-3.5 py-2.5">
+    <div className="border-b border-[#d5dfdc] bg-[#f8fafa] px-3.5 py-2.5">
       <svg viewBox={`0 0 ${layout.W} ${layout.H}`} className="h-[126px] w-full select-none">
         {layout.yTicks.map((tick) => {
           const y = layout.toY(tick);
@@ -141,7 +141,7 @@ function ScoreTrajectorySvg({ series }: { series: ScoreTimelineSeries[] }) {
                 x2={layout.W - layout.padR}
                 y1={y}
                 y2={y}
-                stroke="#e2ddd3"
+                stroke="#d5dfdc"
                 strokeDasharray={tick === 0 ? undefined : '2 3'}
                 strokeWidth="1"
               />
@@ -149,7 +149,7 @@ function ScoreTrajectorySvg({ series }: { series: ScoreTimelineSeries[] }) {
                 x={layout.padL - 5}
                 y={y + 3}
                 textAnchor="end"
-                className="fill-[#8c857b] font-mono text-[8.5px]"
+                className="fill-[#7b8e8a] font-mono text-[8.5px]"
               >
                 {tick}
               </text>
@@ -173,14 +173,14 @@ function ScoreTrajectorySvg({ series }: { series: ScoreTimelineSeries[] }) {
           );
         })}
 
-        <text x={layout.padL} y={layout.H - 3} className="fill-[#8c857b] font-mono text-[8.5px]">
+        <text x={layout.padL} y={layout.H - 3} className="fill-[#7b8e8a] font-mono text-[8.5px]">
           {layout.xStart}
         </text>
         <text
           x={layout.padL + layout.innerW / 2}
           y={layout.H - 3}
           textAnchor="middle"
-          className="fill-[#8c857b] font-mono text-[8.5px]"
+          className="fill-[#7b8e8a] font-mono text-[8.5px]"
         >
           {layout.xMid}
         </text>
@@ -188,7 +188,7 @@ function ScoreTrajectorySvg({ series }: { series: ScoreTimelineSeries[] }) {
           x={layout.W - layout.padR}
           y={layout.H - 3}
           textAnchor="end"
-          className="fill-[#8c857b] font-mono text-[8.5px]"
+          className="fill-[#7b8e8a] font-mono text-[8.5px]"
         >
           {layout.xEnd}
         </text>
@@ -202,12 +202,12 @@ function ScoreTrajectorySvg({ series }: { series: ScoreTimelineSeries[] }) {
             onMouseEnter={() => setHoveredId(p.id)}
             onMouseLeave={() => setHoveredId(null)}
             className={`inline-flex items-center gap-1 font-mono text-[10px] transition ${
-              hoveredId === p.id ? 'font-bold text-[#18181b]' : 'text-[#57534e]'
+              hoveredId === p.id ? 'font-bold text-[#121b1a]' : 'text-[#495b58]'
             }`}
           >
             <span className="h-2 w-2 rounded-full" style={{ backgroundColor: p.color }} />
             <span className="max-w-[92px] truncate">{p.name}</span>
-            <span className="text-[#8c857b]">{p.lastScore}</span>
+            <span className="text-[#7b8e8a]">{p.lastScore}</span>
           </button>
         ))}
       </div>
@@ -295,9 +295,9 @@ export function LiveContestPanel({
   // Initial loading skeleton
   if (!data && loading) {
     return (
-      <div className="studio-card flex items-center justify-between px-4 py-3.5 text-xs text-[#78716c]">
+      <div className="studio-card flex items-center justify-between px-4 py-3.5 text-xs text-[#5f726e]">
         <span className="inline-flex items-center gap-2 font-mono">
-          <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#b83b24]" />
+          <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#0f665d]" />
           {isZh ? '正在拉取竞赛平台实时解题情况与排行榜...' : 'Syncing live contest standings & leaderboard...'}
         </span>
       </div>
@@ -307,28 +307,28 @@ export function LiveContestPanel({
   // Unauthenticated / Offline graceful banner
   if (!data || !data.authenticated) {
     return (
-      <div className="studio-card flex flex-wrap items-center justify-between gap-3 border-l-2 border-l-[#9a5b13] bg-[#fdfaf4] px-4 py-3">
+      <div className="studio-card flex flex-wrap items-center justify-between gap-3 border-l-2 border-l-[#a36114] bg-[#f8fafa] px-4 py-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs font-bold text-[#18181b]">
-            <Trophy className="h-3.5 w-3.5 text-[#9a5b13]" />
+          <div className="flex items-center gap-2 text-xs font-bold text-[#121b1a]">
+            <Trophy className="h-3.5 w-3.5 text-[#a36114]" />
             <span>{t('liveContestTitle')}</span>
-            <span className="rounded border border-[#e6d5b8] bg-white px-1.5 py-0.5 font-mono text-[10px] text-[#9a5b13]">
+            <span className="rounded border border-[#e8cfa3] bg-white px-1.5 py-0.5 font-mono text-[10px] text-[#a36114]">
               OFFLINE
             </span>
           </div>
-          <p className="mt-0.5 text-[11.5px] text-[#57534e]">{t('liveNotConnected')}</p>
+          <p className="mt-0.5 text-[11.5px] text-[#495b58]">{t('liveNotConnected')}</p>
         </div>
         <div className="flex items-center gap-2">
           <button
             onClick={onRefresh}
-            className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181b] hover:border-[#18181b]"
+            className="inline-flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs font-medium text-[#121b1a] hover:border-[#121b1a]"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             {t('syncBtn')}
           </button>
           <button
             onClick={onGoSettings}
-            className="inline-flex items-center gap-1 rounded-md bg-[#18181b] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2c2a27]"
+            className="inline-flex items-center gap-1 rounded-md bg-[#121b1a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1b2e2c]"
           >
             <Settings className="h-3.5 w-3.5" /> {t('goSettings')}
           </button>
@@ -348,17 +348,17 @@ export function LiveContestPanel({
     <section className="space-y-4">
       {/* Live Team Standing Command Strip */}
       <div className="studio-card overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#18181b]">
-              <span className="h-2 w-2 rounded-full bg-[#157a54] animate-pulse" />
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#121b1a]">
+              <span className="h-2 w-2 rounded-full bg-[#147a57] animate-pulse" />
               {t('liveContestTitle')}
             </span>
             {data.games.length > 0 && (
               <select
                 value={activeGid}
                 onChange={(e) => onSelectGame(Number(e.target.value))}
-                className="max-w-[320px] truncate rounded border border-[#d6d0c4] bg-white px-2 py-0.5 font-mono text-[11px] text-[#18181b]"
+                className="max-w-[320px] truncate rounded border border-[#c4d2ce] bg-white px-2 py-0.5 font-mono text-[11px] text-[#121b1a]"
               >
                 {data.games.map((g) => (
                   <option key={g.id} value={g.id}>
@@ -371,21 +371,21 @@ export function LiveContestPanel({
               <span
                 className={`rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase ${
                   data.game_state === 'running'
-                    ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                    : 'border-[#dcd7cb] bg-white text-[#78716c]'
+                    ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                    : 'border-[#c4d2ce] bg-white text-[#5f726e]'
                 }`}
               >
                 {data.game_state}
               </span>
             )}
             {me?.name && (
-              <span className="rounded border border-[#ecc3b8] bg-[#fdf5f3] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#a6341f]">
+              <span className="rounded border border-[#9ed2cb] bg-[#e2f2f0] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#0f665d]">
                 {me.name}
               </span>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-[#78716c]">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-[#5f726e]">
             {data.updated_at && (
               <span>
                 {isZh ? '更新于' : 'Synced'} {fmtAgo(data.updated_at)} {isZh ? '前' : 'ago'} · 30s auto
@@ -394,17 +394,17 @@ export function LiveContestPanel({
             <button
               onClick={onSyncTracks}
               disabled={hydratingTracks}
-              className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2 py-1 font-sans text-[11px] font-medium text-[#18181b] hover:border-[#18181b] disabled:opacity-60"
+              className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-white px-2 py-1 font-sans text-[11px] font-medium text-[#121b1a] hover:border-[#121b1a] disabled:opacity-60"
             >
-              <Activity className={`h-3 w-3 text-[#1e40af] ${hydratingTracks ? 'animate-spin' : ''}`} />
+              <Activity className={`h-3 w-3 text-[#1d4f8a] ${hydratingTracks ? 'animate-spin' : ''}`} />
               {hydratingTracks ? t('liveSyncingTracks') : t('liveSyncTracks')}
             </button>
             <button
               onClick={onRefresh}
               disabled={loading}
-              className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2 py-1 font-sans text-[11px] font-medium text-[#18181b] hover:border-[#18181b] disabled:opacity-60"
+              className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-white px-2 py-1 font-sans text-[11px] font-medium text-[#121b1a] hover:border-[#121b1a] disabled:opacity-60"
             >
-              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin text-[#b83b24]' : 'text-[#57534e]'}`} />
+              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin text-[#0f665d]' : 'text-[#495b58]'}`} />
               {t('syncBtn')}
             </button>
           </div>
@@ -412,16 +412,16 @@ export function LiveContestPanel({
 
         {/* 4 Team Standing KPIs */}
         {me && (
-          <div className="grid grid-cols-2 divide-y divide-[#e2ddd3] lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+          <div className="grid grid-cols-2 divide-y divide-[#d5dfdc] lg:grid-cols-4 lg:divide-x lg:divide-y-0">
             <div className="p-3.5">
-              <div className="text-[11px] font-medium text-[#78716c]">{t('liveRank')}</div>
+              <div className="text-[11px] font-medium text-[#5f726e]">{t('liveRank')}</div>
               <div className="mt-1 flex items-baseline gap-1.5">
-                <span className="font-mono text-2xl font-bold text-[#b83b24]">
+                <span className="font-mono text-2xl font-bold text-[#0f665d]">
                   {me.rank ? `#${me.rank}` : '—'}
                 </span>
-                <span className="font-mono text-xs text-[#78716c]">/ {me.total_teams || '—'}</span>
+                <span className="font-mono text-xs text-[#5f726e]">/ {me.total_teams || '—'}</span>
               </div>
-              <div className="mt-1 truncate font-mono text-[10.5px] text-[#57534e]">
+              <div className="mt-1 truncate font-mono text-[10.5px] text-[#495b58]">
                 {me.gap_to_prev !== null && me.prev_team_name
                   ? isZh
                     ? `距前一名 (${me.prev_team_name}) 差 ${me.gap_to_prev} pts`
@@ -435,59 +435,59 @@ export function LiveContestPanel({
             </div>
 
             <div className="p-3.5">
-              <div className="flex items-center justify-between text-[11px] font-medium text-[#78716c]">
+              <div className="flex items-center justify-between text-[11px] font-medium text-[#5f726e]">
                 <span>{t('liveScore')}</span>
                 {me.can_submit_zeroday && (
-                  <span className="rounded border border-[#b7dfc8] bg-[#eef8f2] px-1.5 py-0.2 font-mono text-[9.5px] font-semibold text-[#156a49]">
+                  <span className="rounded border border-[#a7dfc8] bg-[#e2f4ec] px-1.5 py-0.2 font-mono text-[9.5px] font-semibold text-[#0f664b]">
                     0day ✓
                   </span>
                 )}
               </div>
               <div className="mt-1 flex items-baseline gap-2">
-                <span className="font-mono text-2xl font-bold text-[#18181b]">{me.score}</span>
-                <span className="font-mono text-xs text-[#78716c]">
+                <span className="font-mono text-2xl font-bold text-[#121b1a]">{me.score}</span>
+                <span className="font-mono text-xs text-[#5f726e]">
                   Nday {me.nday_score}/{maxNday}
                 </span>
                 {me.zero_day_score > 0 && (
-                  <span className="rounded bg-[#fdf5f3] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#b83b24]">
+                  <span className="rounded bg-[#fdf0ee] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#c23b2b]">
                     +{me.zero_day_score} 0day
                   </span>
                 )}
               </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#ece8df]">
-                <div className="h-full bg-[#18181b] transition-all" style={{ width: `${scorePct}%` }} />
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#e9efed]">
+                <div className="h-full bg-[#121b1a] transition-all" style={{ width: `${scorePct}%` }} />
               </div>
             </div>
 
             <div className="p-3.5">
-              <div className="text-[11px] font-medium text-[#78716c]">{t('liveSolvedProgress')}</div>
+              <div className="text-[11px] font-medium text-[#5f726e]">{t('liveSolvedProgress')}</div>
               <div className="mt-1 flex items-baseline gap-2">
                 {trSummary && trSummary.tracks_total > 0 ? (
                   <>
-                    <span className="font-mono text-2xl font-bold text-[#157a54]">
+                    <span className="font-mono text-2xl font-bold text-[#147a57]">
                       {trSummary.tracks_solved}
                     </span>
-                    <span className="font-mono text-xs text-[#78716c]">
+                    <span className="font-mono text-xs text-[#5f726e]">
                       / {trSummary.tracks_total} Tracks
                     </span>
                     {trSummary.tracks_partial > 0 && (
-                      <span className="font-mono text-[10.5px] text-[#9a5b13]">
+                      <span className="font-mono text-[10.5px] text-[#a36114]">
                         (+{trSummary.tracks_partial} {isZh ? '进行中' : 'partial'})
                       </span>
                     )}
                   </>
                 ) : (
                   <>
-                    <span className="font-mono text-2xl font-bold text-[#157a54]">
+                    <span className="font-mono text-2xl font-bold text-[#147a57]">
                       {me.solved_challenges}
                     </span>
-                    <span className="font-mono text-xs text-[#78716c]">
+                    <span className="font-mono text-xs text-[#5f726e]">
                       / {me.total_challenges} {isZh ? '题参与' : 'challenges'}
                     </span>
                   </>
                 )}
               </div>
-              <div className="mt-1 font-mono text-[10.5px] text-[#57534e]">
+              <div className="mt-1 font-mono text-[10.5px] text-[#495b58]">
                 {trSummary && trSummary.levels_total > 0
                   ? `${trSummary.levels_solved}/${trSummary.levels_total} Levels · ${me.solved_challenges}/${me.total_challenges} ${
                       isZh ? '题命中' : 'touched'
@@ -503,19 +503,19 @@ export function LiveContestPanel({
             </div>
 
             <div className="p-3.5">
-              <div className="text-[11px] font-medium text-[#78716c]">{t('liveRemainingPts')}</div>
+              <div className="text-[11px] font-medium text-[#5f726e]">{t('liveRemainingPts')}</div>
               <div className="mt-1 flex items-baseline justify-between gap-2">
                 <div className="flex items-baseline gap-1.5">
                   <span
                     className={`font-mono text-2xl font-bold ${
-                      remainingPts > 0 ? 'text-[#1e40af]' : 'text-[#157a54]'
+                      remainingPts > 0 ? 'text-[#1d4f8a]' : 'text-[#147a57]'
                     }`}
                   >
                     {remainingPts}
                   </span>
-                  <span className="font-mono text-xs text-[#78716c]">pts</span>
+                  <span className="font-mono text-xs text-[#5f726e]">pts</span>
                 </div>
-                <div className="flex items-center gap-1.5 font-mono text-[11px] text-[#57534e]">
+                <div className="flex items-center gap-1.5 font-mono text-[11px] text-[#495b58]">
                   <span title="First Blood" className="rounded bg-[#fef3c7] px-1.5 py-0.5 text-[#92400e]">
                     1B:{me.bloods.first}
                   </span>
@@ -527,7 +527,7 @@ export function LiveContestPanel({
                   </span>
                 </div>
               </div>
-              <div className="mt-1 truncate font-mono text-[10.5px] text-[#57534e]">
+              <div className="mt-1 truncate font-mono text-[10.5px] text-[#495b58]">
                 {me.gap_to_first !== null && me.first_team_name
                   ? isZh
                     ? `距榜首 (${me.first_team_name}) 差 ${me.gap_to_first} pts`
@@ -543,11 +543,11 @@ export function LiveContestPanel({
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         {/* Left: Live Challenge Solve Matrix */}
         <div className="studio-card overflow-hidden xl:col-span-7">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
             <div className="flex items-center gap-2">
-              <Award className="h-3.5 w-3.5 text-[#1e40af]" />
-              <span className="text-xs font-bold text-[#18181b]">{t('liveSolveMatrix')}</span>
-              <span className="font-mono text-[11px] text-[#78716c]">({filteredChallenges.length})</span>
+              <Award className="h-3.5 w-3.5 text-[#1d4f8a]" />
+              <span className="text-xs font-bold text-[#121b1a]">{t('liveSolveMatrix')}</span>
+              <span className="font-mono text-[11px] text-[#5f726e]">({filteredChallenges.length})</span>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -564,8 +564,8 @@ export function LiveContestPanel({
                   onClick={() => setChFilter(k)}
                   className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
                     chFilter === k
-                      ? 'bg-[#18181b] text-white'
-                      : 'border border-[#dcd7cb] bg-white text-[#57534e] hover:border-[#18181b]'
+                      ? 'bg-[#121b1a] text-white'
+                      : 'border border-[#c4d2ce] bg-white text-[#495b58] hover:border-[#121b1a]'
                   }`}
                 >
                   {lbl}
@@ -573,16 +573,16 @@ export function LiveContestPanel({
               ))}
               <button
                 onClick={() => setChSort((s) => (s === 'remaining' ? 'solved' : 'remaining'))}
-                className="ml-1 rounded border border-[#d6d0c4] bg-white px-2 py-0.5 font-mono text-[10.5px] text-[#57534e] hover:border-[#18181b]"
+                className="ml-1 rounded border border-[#c4d2ce] bg-white px-2 py-0.5 font-mono text-[10.5px] text-[#495b58] hover:border-[#121b1a]"
               >
                 {chSort === 'remaining' ? t('sortRemainingFirst') : t('sortGlobalSolved')}
               </button>
             </div>
           </div>
 
-          <div className="max-h-[485px] divide-y divide-[#ece8df] overflow-y-auto">
+          <div className="max-h-[485px] divide-y divide-[#e9efed] overflow-y-auto">
             {filteredChallenges.length === 0 ? (
-              <div className="p-8 text-center text-xs text-[#78716c]">
+              <div className="p-8 text-center text-xs text-[#5f726e]">
                 {isZh ? '当前筛选条件下没有题目。' : 'No challenges match this filter.'}
               </div>
             ) : (
@@ -600,17 +600,17 @@ export function LiveContestPanel({
                 return (
                   <div
                     key={ch.id}
-                    className={`flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 text-xs transition hover:bg-[#faf8f4] ${
-                      gap > 0 && ch.tracks_loaded ? 'bg-[#fffdf9]' : ''
+                    className={`flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 text-xs transition hover:bg-[#f8fafa] ${
+                      gap > 0 && ch.tracks_loaded ? 'bg-[#f8fafa]' : ''
                     }`}
                   >
                     {/* Title & Metadata */}
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[10.5px] text-[#8c857b]">#{ch.id}</span>
-                        <span className="truncate font-semibold text-[#18181b]">{ch.title}</span>
+                        <span className="font-mono text-[10.5px] text-[#7b8e8a]">#{ch.id}</span>
+                        <span className="truncate font-semibold text-[#121b1a]">{ch.title}</span>
                         {ch.repository && ch.repository !== ch.title && (
-                          <span className="rounded border border-[#e6e2d8] bg-[#faf8f4] px-1.5 py-0.2 font-mono text-[10px] text-[#57534e]">
+                          <span className="rounded border border-[#d5dfdc] bg-[#f8fafa] px-1.5 py-0.2 font-mono text-[10px] text-[#495b58]">
                             {ch.repository}
                           </span>
                         )}
@@ -620,28 +620,28 @@ export function LiveContestPanel({
                           </span>
                         )}
                         {ch.cooldown_active && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-[#fef3c7] px-1.5 py-0.2 font-mono text-[9.5px] font-semibold text-[#9a5b13]">
+                          <span className="inline-flex items-center gap-0.5 rounded bg-[#fef3c7] px-1.5 py-0.2 font-mono text-[9.5px] font-semibold text-[#a36114]">
                             <Clock className="h-2.5 w-2.5" /> CD
                           </span>
                         )}
                         {ch.locked && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-[#fbece8] px-1.5 py-0.2 font-mono text-[9.5px] font-semibold text-[#a6341f]">
+                          <span className="inline-flex items-center gap-0.5 rounded bg-[#fceae8] px-1.5 py-0.2 font-mono text-[9.5px] font-semibold text-[#a42f22]">
                             <Lock className="h-2.5 w-2.5" /> LOCK
                           </span>
                         )}
                       </div>
 
-                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[10.5px] text-[#78716c]">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[10.5px] text-[#5f726e]">
                         <span>
                           {ch.global_solved} {isZh ? '队解' : 'solves'}
                         </span>
                         {ch.first_blood_team && (
                           <span className="truncate">
-                            1B: <span className="text-[#9a5b13]">{ch.first_blood_team}</span>
+                            1B: <span className="text-[#a36114]">{ch.first_blood_team}</span>
                           </span>
                         )}
                         {ch.local_source_ready && (
-                          <span className="text-[#157a54]">● {isZh ? '源码就绪' : 'src ready'}</span>
+                          <span className="text-[#147a57]">● {isZh ? '源码就绪' : 'src ready'}</span>
                         )}
                       </div>
                     </div>
@@ -651,24 +651,24 @@ export function LiveContestPanel({
                       <div className="w-[126px]">
                         <div className="flex items-center justify-between font-mono text-[10.5px]">
                           {ch.tracks_loaded && ch.tracks_total > 0 ? (
-                            <span className={isFullClear ? 'font-semibold text-[#157a54]' : 'font-semibold text-[#9a5b13]'}>
+                            <span className={isFullClear ? 'font-semibold text-[#147a57]' : 'font-semibold text-[#a36114]'}>
                               {ch.tracks_solved}/{ch.tracks_total}T · {ch.levels_solved}/{ch.levels_total}L
                             </span>
                           ) : ch.my_solved ? (
-                            <span className="inline-flex items-center gap-1 font-medium text-[#157a54]">
+                            <span className="inline-flex items-center gap-1 font-medium text-[#147a57]">
                               <CheckCircle2 className="h-3 w-3" /> {isZh ? '已命中' : 'Touched'}
                             </span>
                           ) : (
-                            <span className="text-[#8c857b]">{isZh ? '未解' : 'Unsolved'}</span>
+                            <span className="text-[#7b8e8a]">{isZh ? '未解' : 'Unsolved'}</span>
                           )}
-                          <span className={`font-bold ${gap > 0 ? 'text-[#b83b24]' : 'text-[#18181b]'}`}>
+                          <span className={`font-bold ${gap > 0 ? 'text-[#c23b2b]' : 'text-[#121b1a]'}`}>
                             {earned !== null ? `${earned}/${ch.score}` : `${ch.score}p`}
                           </span>
                         </div>
-                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#ece8df]">
+                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#e9efed]">
                           <div
                             className={`h-full transition-all ${
-                              isFullClear ? 'bg-[#157a54]' : ch.my_solved ? 'bg-[#d97706]' : 'bg-[#d6d0c4]'
+                              isFullClear ? 'bg-[#147a57]' : ch.my_solved ? 'bg-[#d97706]' : 'bg-[#c4d2ce]'
                             }`}
                             style={{ width: `${pct}%` }}
                           />
@@ -681,8 +681,8 @@ export function LiveContestPanel({
                         title={isZh ? '以此赛题参数发起作战任务' : 'Deploy contest task for this challenge'}
                         className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-35 ${
                           gap > 0
-                            ? 'bg-[#18181b] text-white hover:bg-[#2c2a27]'
-                            : 'border border-[#d6d0c4] bg-white text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]'
+                            ? 'bg-[#121b1a] text-white hover:bg-[#1b2e2c]'
+                            : 'border border-[#c4d2ce] bg-white text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]'
                         }`}
                       >
                         <Play className="h-3 w-3" /> {t('btnAttack')}
@@ -697,10 +697,10 @@ export function LiveContestPanel({
 
         {/* Right: Live Leaderboard + Score Trajectory */}
         <div className="studio-card overflow-hidden xl:col-span-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
             <div className="flex items-center gap-2">
-              <Trophy className="h-3.5 w-3.5 text-[#b83b24]" />
-              <span className="text-xs font-bold text-[#18181b]">{t('liveLeaderboard')}</span>
+              <Trophy className="h-3.5 w-3.5 text-[#0f665d]" />
+              <span className="text-xs font-bold text-[#121b1a]">{t('liveLeaderboard')}</span>
             </div>
             <div className="flex items-center gap-1.5">
               {data.timelines.length > 0 && (
@@ -708,23 +708,23 @@ export function LiveContestPanel({
                   onClick={() => setShowCurve((v) => !v)}
                   className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10.5px] transition ${
                     showCurve
-                      ? 'border-[#18181b] bg-[#18181b] text-white'
-                      : 'border-[#d6d0c4] bg-white text-[#57534e]'
+                      ? 'border-[#121b1a] bg-[#121b1a] text-white'
+                      : 'border-[#c4d2ce] bg-white text-[#495b58]'
                   }`}
                 >
                   <TrendingUp className="h-3 w-3" /> {isZh ? '走势' : 'Curve'}
                 </button>
               )}
-              <div className="inline-flex rounded border border-[#d6d0c4] bg-white p-0.5 font-mono text-[10px]">
+              <div className="inline-flex rounded border border-[#c4d2ce] bg-white p-0.5 font-mono text-[10px]">
                 <button
                   onClick={() => setLbLimit(15)}
-                  className={`rounded px-1.5 py-0.5 ${lbLimit === 15 ? 'bg-[#18181b] text-white' : 'text-[#57534e]'}`}
+                  className={`rounded px-1.5 py-0.5 ${lbLimit === 15 ? 'bg-[#121b1a] text-white' : 'text-[#495b58]'}`}
                 >
                   Top 15
                 </button>
                 <button
                   onClick={() => setLbLimit(30)}
-                  className={`rounded px-1.5 py-0.5 ${lbLimit === 30 ? 'bg-[#18181b] text-white' : 'text-[#57534e]'}`}
+                  className={`rounded px-1.5 py-0.5 ${lbLimit === 30 ? 'bg-[#121b1a] text-white' : 'text-[#495b58]'}`}
                 >
                   Top 30
                 </button>
@@ -735,14 +735,14 @@ export function LiveContestPanel({
           {showCurve && data.timelines.length > 0 && <ScoreTrajectorySvg series={data.timelines} />}
 
           {/* Search box */}
-          <div className="border-b border-[#ece8df] bg-white px-3.5 py-2">
+          <div className="border-b border-[#e9efed] bg-white px-3.5 py-2">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#8c857b]" />
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#7b8e8a]" />
               <input
                 value={lbQuery}
                 onChange={(e) => setLbQuery(e.target.value)}
                 placeholder={isZh ? '筛选战队名称...' : 'Filter team name...'}
-                className="w-full rounded-md border border-[#e2ddd3] bg-[#faf8f4] py-1 pl-8 pr-2.5 text-xs text-[#18181b] placeholder:text-[#8c857b] focus:border-[#18181b] focus:bg-white focus:outline-none"
+                className="w-full rounded-md border border-[#d5dfdc] bg-[#f8fafa] py-1 pl-8 pr-2.5 text-xs text-[#121b1a] placeholder:text-[#7b8e8a] focus:border-[#121b1a] focus:bg-white focus:outline-none"
               />
             </div>
           </div>
@@ -750,7 +750,7 @@ export function LiveContestPanel({
           {/* Leaderboard Table */}
           <div className={`${showCurve ? 'max-h-[296px]' : 'max-h-[445px]'} overflow-y-auto`}>
             <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 border-b border-[#e2ddd3] bg-[#faf8f4] font-mono text-[10px] uppercase text-[#78716c]">
+              <thead className="sticky top-0 border-b border-[#d5dfdc] bg-[#f8fafa] font-mono text-[10px] uppercase text-[#5f726e]">
                 <tr>
                   <th className="w-11 px-3 py-2">#</th>
                   <th className="px-2 py-2">{t('colTeam')}</th>
@@ -759,7 +759,7 @@ export function LiveContestPanel({
                   <th className="w-20 px-3 py-2 text-right">{t('colPoints')}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#ece8df]">
+              <tbody className="divide-y divide-[#e9efed]">
                 {leaderboardRows.map((row, idx) => {
                   const isPinnedFooter =
                     !lbQuery && idx === leaderboardRows.length - 1 && row.is_me && row.rank > lbLimit;
@@ -770,16 +770,16 @@ export function LiveContestPanel({
                       ? 'bg-[#f1f5f9] text-[#334155] border-[#cbd5e1]'
                       : row.rank === 3
                       ? 'bg-[#ffedd5] text-[#9a3412] border-[#fdba74]'
-                      : 'bg-transparent text-[#78716c] border-transparent';
+                      : 'bg-transparent text-[#5f726e] border-transparent';
 
                   return (
                     <tr
                       key={`${row.rank}-${row.id ?? row.name}`}
                       className={`${
                         row.is_me
-                          ? 'border-l-2 border-l-[#b83b24] bg-[#fdf5f3] font-semibold'
-                          : 'hover:bg-[#faf8f4]'
-                      } ${isPinnedFooter ? 'border-t-2 border-t-[#d6d0c4]' : ''}`}
+                          ? 'border-l-2 border-l-[#0f665d] bg-[#e2f2f0]/75 font-semibold'
+                          : 'hover:bg-[#f8fafa]'
+                      } ${isPinnedFooter ? 'border-t-2 border-t-[#c4d2ce]' : ''}`}
                     >
                       <td className="px-3 py-2 font-mono">
                         <span
@@ -790,33 +790,33 @@ export function LiveContestPanel({
                       </td>
                       <td className="max-w-[140px] truncate px-2 py-2">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate text-[#18181b]">{row.name}</span>
+                          <span className="truncate text-[#121b1a]">{row.name}</span>
                           {row.is_me && (
-                            <span className="shrink-0 rounded bg-[#b83b24] px-1 py-0.2 font-mono text-[9px] font-bold text-white">
+                            <span className="shrink-0 rounded bg-[#0f665d] px-1 py-0.2 font-mono text-[9px] font-bold text-white">
                               ME
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="px-2 py-2 text-right font-mono text-[11px] text-[#57534e]">
+                      <td className="px-2 py-2 text-right font-mono text-[11px] text-[#495b58]">
                         {row.solved_count}/{me?.total_challenges || challenges.length || '-'}
                       </td>
                       <td className="px-2 py-2 text-right font-mono text-[10.5px]">
                         {row.first_bloods + row.second_bloods + row.third_bloods > 0 ? (
-                          <span className="inline-flex items-center gap-0.5 text-[#9a5b13]">
-                            <Flame className="h-3 w-3 text-[#b83b24]" />
+                          <span className="inline-flex items-center gap-0.5 text-[#a36114]">
+                            <Flame className="h-3 w-3 text-[#c23b2b]" />
                             {row.first_bloods}/{row.second_bloods}/{row.third_bloods}
                           </span>
                         ) : (
-                          <span className="text-[#c7c0b3]">—</span>
+                          <span className="text-[#b3c3be]">—</span>
                         )}
                       </td>
                       <td className="px-3 py-2 text-right font-mono">
-                        <span className={`font-bold ${row.is_me ? 'text-[#b83b24]' : 'text-[#18181b]'}`}>
+                        <span className={`font-bold ${row.is_me ? 'text-[#0f665d]' : 'text-[#121b1a]'}`}>
                           {row.score}
                         </span>
                         {row.zero_day_score > 0 && (
-                          <span className="ml-1 text-[9.5px] text-[#157a54]">+{row.zero_day_score}</span>
+                          <span className="ml-1 text-[9.5px] text-[#147a57]">+{row.zero_day_score}</span>
                         )}
                       </td>
                     </tr>

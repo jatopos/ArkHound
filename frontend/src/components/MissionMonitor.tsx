@@ -53,38 +53,38 @@ function humanPattern(pattern: string, isZh: boolean): { label: string; cls: str
   if (p.includes('falsif')) {
     return {
       label: isZh ? 'Tier-3 冷启动证伪' : 'Tier-3 Falsifier',
-      cls: 'border-[#ecc3b8] bg-[#fdf5f3] text-[#a6341f]',
+      cls: 'border-[#edb9b3] bg-[#fdf0ee] text-[#a42f22]',
     };
   }
   if (p.includes('bisect')) {
     return {
       label: isZh ? 'SemBisect 溯源' : 'SemBisect L2',
-      cls: 'border-[#ecd5a7] bg-[#fdf4e3] text-[#945611]',
+      cls: 'border-[#e8cfa3] bg-[#fbf1e1] text-[#925510]',
     };
   }
   if (p.includes('triage') || p.includes('batch')) {
     return {
       label: isZh ? 'Tier-1 批筛' : 'Tier-1 Triage',
-      cls: 'border-[#dcd7cb] bg-[#f4f2ec] text-[#57534e]',
+      cls: 'border-[#c4d2ce] bg-[#f2f5f4] text-[#495b58]',
     };
   }
   return {
     label: isZh ? 'Tier-2 深度审计' : 'Tier-2 Deep Audit',
-    cls: 'border-[#c7d4f2] bg-[#eef2fb] text-[#1e40af]',
+    cls: 'border-[#b3cdee] bg-[#e6eff9] text-[#1d4f8a]',
   };
 }
 
 function StageStatusDot({ status }: { status: string }) {
   if (status === 'active') {
-    return <span className="h-2 w-2 rounded-full bg-[#157a54] animate-pulse" />;
+    return <span className="h-2 w-2 rounded-full bg-[#147a57] animate-pulse" />;
   }
   if (status === 'done') {
-    return <CheckCircle2 className="h-3.5 w-3.5 text-[#157a54]" />;
+    return <CheckCircle2 className="h-3.5 w-3.5 text-[#147a57]" />;
   }
   if (status === 'warn') {
-    return <AlertTriangle className="h-3.5 w-3.5 text-[#9a5b13]" />;
+    return <AlertTriangle className="h-3.5 w-3.5 text-[#a36114]" />;
   }
-  return <span className="h-2 w-2 rounded-full bg-[#d6d0c4]" />;
+  return <span className="h-2 w-2 rounded-full bg-[#c4d2ce]" />;
 }
 
 export function MissionMonitor({
@@ -188,7 +188,7 @@ export function MissionMonitor({
 
   if (!mission && loading) {
     return (
-      <div className="studio-card p-10 text-center font-mono text-xs text-[#78716c]">
+      <div className="studio-card p-10 text-center font-mono text-xs text-[#5f726e]">
         {isZh ? '正在汇总任务作战进度与实时战报...' : 'Loading structured mission telemetry...'}
       </div>
     );
@@ -376,21 +376,21 @@ export function MissionMonitor({
   const statusPill = (stVal: string) => {
     if (stVal === 'accepted') {
       return (
-        <span className="rounded border border-[#b7dfc8] bg-[#eef8f2] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#156a49]">
+        <span className="rounded border border-[#a7dfc8] bg-[#e2f4ec] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0f664b]">
           ✓ Accepted
         </span>
       );
     }
     if (stVal === 'wrong') {
       return (
-        <span className="rounded border border-[#ecc3b8] bg-[#fbece8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#a6341f]">
+        <span className="rounded border border-[#edb9b3] bg-[#fceae8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#a42f22]">
           ✗ Wrong
         </span>
       );
     }
     if (stVal === 'blocked') {
       return (
-        <span className="rounded border border-[#ecd5a7] bg-[#fdf4e3] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#945611]">
+        <span className="rounded border border-[#e8cfa3] bg-[#fbf1e1] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#925510]">
           Blocked
         </span>
       );
@@ -401,89 +401,89 @@ export function MissionMonitor({
   const renderEventIcon = (ev: TaskMissionEvent) => {
     switch (ev.kind) {
       case 'finding_survived':
-        return <ShieldCheck className="h-4 w-4 text-[#157a54]" />;
+        return <ShieldCheck className="h-4 w-4 text-[#147a57]" />;
       case 'finding_killed':
-        return <ShieldX className="h-4 w-4 text-[#8c857b]" />;
+        return <ShieldX className="h-4 w-4 text-[#7b8e8a]" />;
       case 'finding_candidate':
-        return <AlertTriangle className="h-4 w-4 text-[#9a5b13]" />;
+        return <AlertTriangle className="h-4 w-4 text-[#a36114]" />;
       case 'submission':
         return ev.severity === 'warn' ? (
-          <AlertTriangle className="h-4 w-4 text-[#9a5b13]" />
+          <AlertTriangle className="h-4 w-4 text-[#a36114]" />
         ) : (
-          <Send className="h-4 w-4 text-[#1e40af]" />
+          <Send className="h-4 w-4 text-[#1d4f8a]" />
         );
       case 'mapping':
-        return <MapIcon className="h-4 w-4 text-[#1e40af]" />;
+        return <MapIcon className="h-4 w-4 text-[#1d4f8a]" />;
       case 'error':
-        return <AlertTriangle className="h-4 w-4 text-[#b83b24]" />;
+        return <AlertTriangle className="h-4 w-4 text-[#c23b2b]" />;
       default:
-        return <Cpu className="h-4 w-4 text-[#78716c]" />;
+        return <Cpu className="h-4 w-4 text-[#5f726e]" />;
     }
   };
 
   const eventRailColor = (ev: TaskMissionEvent) => {
-    if (ev.kind === 'finding_survived') return 'border-l-[#157a54] bg-[#f8fcfa]';
-    if (ev.kind === 'error') return 'border-l-[#b83b24] bg-[#fdf5f3]';
-    if (ev.severity === 'warn') return 'border-l-[#d97706] bg-[#fffcf5]';
-    if (ev.kind === 'mapping') return 'border-l-[#1e40af] bg-white';
-    return 'border-l-[#e2ddd3] bg-white';
+    if (ev.kind === 'finding_survived') return 'border-l-[#147a57] bg-[#f2faf6]';
+    if (ev.kind === 'error') return 'border-l-[#c23b2b] bg-[#fdf0ee]';
+    if (ev.severity === 'warn') return 'border-l-[#d97706] bg-[#f8fafa]';
+    if (ev.kind === 'mapping') return 'border-l-[#1d4f8a] bg-white';
+    return 'border-l-[#d5dfdc] bg-white';
   };
 
   return (
     <div className="space-y-4">
       {/* 1. Four-Stage Combat Pipeline Stepper (Progress Tab) */}
       {showProgress && st && (
-        <div className="studio-card grid grid-cols-1 divide-y divide-[#e2ddd3] sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+        <div className="studio-card grid grid-cols-1 divide-y divide-[#d5dfdc] sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0">
           {/* Stage 1: Mapping */}
           <div className="p-4">
-            <div className="flex items-center justify-between text-[11px] font-medium text-[#78716c]">
+            <div className="flex items-center justify-between text-[11px] font-medium text-[#5f726e]">
               <span>01 · {isZh ? '静态测绘' : 'TrustSLAM Map'}</span>
               <StageStatusDot status={st.mapping.status} />
             </div>
             <div className="mt-1.5 flex items-baseline gap-1.5">
-              <span className="font-mono text-xl font-bold text-[#18181b]">{st.mapping.total_nodes}</span>
-              <span className="text-xs text-[#78716c]">{isZh ? '个入口' : 'entries'}</span>
+              <span className="font-mono text-xl font-bold text-[#121b1a]">{st.mapping.total_nodes}</span>
+              <span className="text-xs text-[#5f726e]">{isZh ? '个入口' : 'entries'}</span>
             </div>
-            <div className="mt-1 font-mono text-[11px] text-[#1e40af]">
+            <div className="mt-1 font-mono text-[11px] text-[#1d4f8a]">
               {isZh ? `鉴权前高危 ${st.mapping.pre_auth_nodes} 处` : `${st.mapping.pre_auth_nodes} pre-auth`}
             </div>
           </div>
 
           {/* Stage 2: Deep Audit */}
           <div className="p-4">
-            <div className="flex items-center justify-between text-[11px] font-medium text-[#78716c]">
+            <div className="flex items-center justify-between text-[11px] font-medium text-[#5f726e]">
               <span>02 · {isZh ? '并发深审' : 'Tier-2 Audit'}</span>
               <StageStatusDot status={st.auditing.status} />
             </div>
             <div className="mt-1.5 flex items-baseline gap-1.5">
-              <span className="font-mono text-xl font-bold text-[#18181b]">{st.auditing.covered_nodes}</span>
-              <span className="font-mono text-xs text-[#78716c]">/ {st.auditing.target_nodes}</span>
-              <span className="ml-auto font-mono text-xs font-semibold text-[#9a5b13]">
+              <span className="font-mono text-xl font-bold text-[#121b1a]">{st.auditing.covered_nodes}</span>
+              <span className="font-mono text-xs text-[#5f726e]">/ {st.auditing.target_nodes}</span>
+              <span className="ml-auto font-mono text-xs font-semibold text-[#a36114]">
                 {fmtUsd(st.auditing.total_cost_usd)}
               </span>
             </div>
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#ece8df]">
-              <div className="h-full bg-[#1e40af] transition-all" style={{ width: `${auditPct}%` }} />
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#e9efed]">
+              <div className="h-full bg-[#1d4f8a] transition-all" style={{ width: `${auditPct}%` }} />
             </div>
-            <div className="mt-1 font-mono text-[10.5px] text-[#78716c]">
+            <div className="mt-1 font-mono text-[10.5px] text-[#5f726e]">
               {st.auditing.total_calls} LLM calls · {fmtDuration(st.auditing.wall_time_s)}
             </div>
           </div>
 
           {/* Stage 3: Falsifier */}
           <div className="p-4">
-            <div className="flex items-center justify-between text-[11px] font-medium text-[#78716c]">
+            <div className="flex items-center justify-between text-[11px] font-medium text-[#5f726e]">
               <span>03 · {isZh ? '冷启动证伪' : 'Falsifier Gate'}</span>
               <StageStatusDot status={st.falsifying.status} />
             </div>
             <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="font-mono text-xl font-bold text-[#157a54]">{st.falsifying.survived}</span>
-              <span className="text-xs text-[#157a54]">{isZh ? '存活' : 'survived'}</span>
-              <span className="font-mono text-xs text-[#8c857b]">
+              <span className="font-mono text-xl font-bold text-[#147a57]">{st.falsifying.survived}</span>
+              <span className="text-xs text-[#147a57]">{isZh ? '存活' : 'survived'}</span>
+              <span className="font-mono text-xs text-[#7b8e8a]">
                 / {st.falsifying.killed_fp} {isZh ? '拦截' : 'killed'}
               </span>
             </div>
-            <div className="mt-1 font-mono text-[11px] text-[#78716c]">
+            <div className="mt-1 font-mono text-[11px] text-[#5f726e]">
               {st.falsifying.pending > 0
                 ? isZh
                   ? `${st.falsifying.pending} 条待复核`
@@ -496,17 +496,17 @@ export function MissionMonitor({
 
           {/* Stage 4: Delivery & Guards */}
           <div className="p-4">
-            <div className="flex items-center justify-between text-[11px] font-medium text-[#78716c]">
+            <div className="flex items-center justify-between text-[11px] font-medium text-[#5f726e]">
               <span>04 · {isZh ? '溯源与提交' : 'Bisect & Delivery'}</span>
               <StageStatusDot status={st.delivery.status} />
             </div>
             {st.delivery.blocked_reason ? (
               <>
-                <div className="mt-1.5 text-sm font-bold text-[#9a5b13]">
+                <div className="mt-1.5 text-sm font-bold text-[#a36114]">
                   {isZh ? '风控闸门拦截' : 'Guard Blocked'}
                 </div>
                 <div
-                  className="mt-1 truncate font-mono text-[10.5px] text-[#a6341f]"
+                  className="mt-1 truncate font-mono text-[10.5px] text-[#a42f22]"
                   title={st.delivery.blocked_reason}
                 >
                   {st.delivery.blocked_reason}
@@ -515,10 +515,10 @@ export function MissionMonitor({
             ) : (
               <>
                 <div className="mt-1.5 flex items-baseline gap-2">
-                  <span className="font-mono text-xl font-bold text-[#18181b]">
+                  <span className="font-mono text-xl font-bold text-[#121b1a]">
                     {st.delivery.hit_tracks > 0 ? st.delivery.hit_tracks : st.delivery.bisected}
                   </span>
-                  <span className="text-xs text-[#78716c]">
+                  <span className="text-xs text-[#5f726e]">
                     {st.delivery.hit_tracks > 0
                       ? isZh
                         ? '条赛道命中'
@@ -528,7 +528,7 @@ export function MissionMonitor({
                       : 'L2 bisected'}
                   </span>
                 </div>
-                <div className="mt-1 font-mono text-[11px] text-[#78716c]">
+                <div className="mt-1 font-mono text-[11px] text-[#5f726e]">
                   {st.delivery.submitted > 0
                     ? `${st.delivery.submitted} ${
                         st.delivery.dry_run ? (isZh ? '条待人工提交' : 'manual ready') : isZh ? '条提交记录' : 'submissions'
@@ -546,10 +546,10 @@ export function MissionMonitor({
       {/* 2. Submittable Candidates List (Report Tab) */}
       {showReport && candidates.length === 0 && (
         <div className="studio-card p-8 text-center space-y-2">
-          <div className="text-sm font-semibold text-[#18181b]">
+          <div className="text-sm font-semibold text-[#121b1a]">
             {isZh ? '暂无存活的可提交漏洞候选' : 'No SURVIVED submittable candidates yet'}
           </div>
-          <div className="font-mono text-xs text-[#78716c]">
+          <div className="font-mono text-xs text-[#5f726e]">
             {isRunning
               ? isZh
                 ? '任务正在运行，证伪通过（SURVIVED）的候选会实时汇总到这里。'
@@ -563,7 +563,7 @@ export function MissionMonitor({
               type="button"
               disabled={Boolean(continuing)}
               onClick={onContinueExplore}
-              className="mt-2 inline-flex items-center gap-1 rounded-md bg-[#1e40af] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-50"
+              className="mt-2 inline-flex items-center gap-1 rounded-md bg-[#1d4f8a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174072] disabled:opacity-50"
             >
               {continuing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
               {isZh ? '继续探索 L1 (+10)' : 'Explore +10 L1'}
@@ -573,13 +573,13 @@ export function MissionMonitor({
       )}
       {showReport && candidates.length > 0 && (
         <div className="studio-card overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-[#157a54]" />
-              <span className="text-xs font-bold text-[#18181b]">
+              <ShieldCheck className="h-4 w-4 text-[#147a57]" />
+              <span className="text-xs font-bold text-[#121b1a]">
                 {isZh ? `可提交候选列表 (${candidates.length})` : `Submittable Candidates (${candidates.length})`}
               </span>
-              <span className="rounded border border-[#dcd7cb] bg-white px-1.5 py-0.5 font-mono text-[10px] text-[#57534e]">
+              <span className="rounded border border-[#c4d2ce] bg-white px-1.5 py-0.5 font-mono text-[10px] text-[#495b58]">
                 {mission?.task_meta?.auto_submit
                   ? isZh
                     ? '自动提交模式'
@@ -596,35 +596,35 @@ export function MissionMonitor({
                   type="button"
                   disabled={Boolean(continuing)}
                   onClick={onContinueExplore}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#1e40af] bg-[#eef2fb] px-2.5 py-1 font-sans text-[11px] font-semibold text-[#1e40af] hover:bg-[#dfe7f9] disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#1d4f8a] bg-[#e6eff9] px-2.5 py-1 font-sans text-[11px] font-semibold text-[#1d4f8a] hover:bg-[#dce9f7] disabled:opacity-50"
                 >
                   {continuing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
                   {isZh ? '继续探索 L1 (+10)' : 'Explore +10 L1'}
                 </button>
               )}
-              <label className="inline-flex items-center gap-1 text-[#57534e]">
+              <label className="inline-flex items-center gap-1 text-[#495b58]">
                 <span>Game</span>
                 <input
                   type="number"
                   value={targetGameId}
                   onChange={(e) => setTargetGameId(Number(e.target.value))}
-                  className="w-14 rounded border border-[#d6d0c4] bg-white px-1.5 py-0.5 text-xs text-[#18181b]"
+                  className="w-14 rounded border border-[#c4d2ce] bg-white px-1.5 py-0.5 text-xs text-[#121b1a]"
                 />
               </label>
-              <label className="inline-flex items-center gap-1 text-[#57534e]">
+              <label className="inline-flex items-center gap-1 text-[#495b58]">
                 <span>Challenge #</span>
                 <input
                   type="number"
                   value={targetChallengeId}
                   onChange={(e) => setTargetChallengeId(e.target.value)}
                   placeholder="133"
-                  className="w-20 rounded border border-[#d6d0c4] bg-white px-1.5 py-0.5 text-xs text-[#18181b]"
+                  className="w-20 rounded border border-[#c4d2ce] bg-white px-1.5 py-0.5 text-xs text-[#121b1a]"
                 />
               </label>
             </div>
           </div>
 
-          <div className="divide-y divide-[#ece8df]">
+          <div className="divide-y divide-[#e9efed]">
             {candidates.map((c) => {
               const receipt = rowReceipts[c.finding_id];
               const activeTrack =
@@ -647,31 +647,31 @@ export function MissionMonitor({
               const isExpanded = Boolean(expandedExplore[c.finding_id]);
 
               return (
-                <div key={c.finding_id} className="space-y-2.5 px-4 py-3 hover:bg-[#faf8f4]/70 transition">
+                <div key={c.finding_id} className="space-y-2.5 px-4 py-3 hover:bg-[#f8fafa]/70 transition">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <span className="inline-flex h-5 min-w-[24px] items-center justify-center rounded bg-[#18181b] px-1.5 font-mono text-[10.5px] font-bold text-white">
+                      <span className="inline-flex h-5 min-w-[24px] items-center justify-center rounded bg-[#121b1a] px-1.5 font-mono text-[10.5px] font-bold text-white">
                         #{c.rank}
                       </span>
-                      <span className="rounded border border-[#ecd5a7] bg-[#fdf4e3] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[#945611]">
+                      <span className="rounded border border-[#e8cfa3] bg-[#fbf1e1] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[#925510]">
                         {c.l3 || 'CWE-?'}
                       </span>
                       <button
                         onClick={() => onOpenFinding(c.finding_id)}
-                        className="truncate text-left text-xs font-bold text-[#18181b] hover:text-[#1e40af] hover:underline"
+                        className="truncate text-left text-xs font-bold text-[#121b1a] hover:text-[#1d4f8a] hover:underline"
                       >
                         {c.title}
                       </button>
-                      <span className="font-mono text-[10.5px] text-[#78716c]">
+                      <span className="font-mono text-[10.5px] text-[#5f726e]">
                         score {c.onsite_score.toFixed(2)} · conf {(c.confidence * 100).toFixed(0)}%
                       </span>
                       {c.submit_attempts > 0 && (
-                        <span className="rounded bg-[#f4f2ec] px-1.5 py-0.5 font-mono text-[10px] text-[#57534e]">
+                        <span className="rounded bg-[#f2f5f4] px-1.5 py-0.5 font-mono text-[10px] text-[#495b58]">
                           {isZh ? `已交 ${c.submit_attempts} 次` : `${c.submit_attempts} sent`}
                         </span>
                       )}
                       {activeTrack && (
-                        <span className="rounded border border-[#b7dfc8] bg-[#eef8f2] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#156a49]">
+                        <span className="rounded border border-[#a7dfc8] bg-[#e2f4ec] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#0f664b]">
                           track: {activeTrack.slice(0, 10)}
                         </span>
                       )}
@@ -685,8 +685,8 @@ export function MissionMonitor({
                         onClick={() => handleDirectSubmit(c, 1)}
                         className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-45 ${
                           l1Solved
-                            ? 'border border-[#b7dfc8] bg-[#eef8f2] text-[#156a49] hover:bg-[#ddf1e6]'
-                            : 'bg-[#18181b] text-white hover:bg-[#2c2a27]'
+                            ? 'border border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b] hover:bg-[#d4eee3]'
+                            : 'bg-[#121b1a] text-white hover:bg-[#1b2e2c]'
                         }`}
                       >
                         {busyL1 ? (
@@ -715,8 +715,8 @@ export function MissionMonitor({
                           }
                           className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
                             l2Solved
-                              ? 'border border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                              : 'bg-[#1e40af] text-white hover:bg-[#1e3a8a]'
+                              ? 'border border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                              : 'bg-[#1d4f8a] text-white hover:bg-[#174072]'
                           }`}
                         >
                           {busyL2 ? (
@@ -746,8 +746,8 @@ export function MissionMonitor({
                           }
                           className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-60 ${
                             l3Solved
-                              ? 'border border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                              : 'bg-[#157a54] text-white hover:bg-[#116343]'
+                              ? 'border border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                              : 'bg-[#147a57] text-white hover:bg-[#0f664b]'
                           }`}
                         >
                           {busyL3 ? (
@@ -774,7 +774,7 @@ export function MissionMonitor({
                             ? '每次新增 5 个不重复的候选引入 Commit（支持无限轮）'
                             : 'Explore +5 new unseen L2 commits'
                         }
-                        className="inline-flex items-center gap-1 rounded-md border border-[#1e40af] bg-[#eef2fb] px-2.5 py-1 text-[11px] font-semibold text-[#1e40af] hover:bg-[#dfe7f9] disabled:opacity-45"
+                        className="inline-flex items-center gap-1 rounded-md border border-[#1d4f8a] bg-[#e6eff9] px-2.5 py-1 text-[11px] font-semibold text-[#1d4f8a] hover:bg-[#dce9f7] disabled:opacity-45"
                       >
                         {busyExpL2 ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -799,7 +799,7 @@ export function MissionMonitor({
                             ? '每次新增 5 个不重复的候选 CWE（自动排除已试错项，支持无限轮）'
                             : 'Explore +5 new distinct CWE IDs'
                         }
-                        className="inline-flex items-center gap-1 rounded-md border border-[#157a54] bg-[#eef8f2] px-2.5 py-1 text-[11px] font-semibold text-[#156a49] hover:bg-[#ddf1e6] disabled:opacity-45"
+                        className="inline-flex items-center gap-1 rounded-md border border-[#147a57] bg-[#e2f4ec] px-2.5 py-1 text-[11px] font-semibold text-[#0f664b] hover:bg-[#d4eee3] disabled:opacity-45"
                       >
                         {busyExpL3 ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -821,7 +821,7 @@ export function MissionMonitor({
                           onClick={() =>
                             setExpandedExplore((prev) => ({ ...prev, [c.finding_id]: !prev[c.finding_id] }))
                           }
-                          className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-white px-2 py-1 text-[11px] font-medium text-[#57534e] hover:bg-[#f4f2ec]"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-white px-2 py-1 text-[11px] font-medium text-[#495b58] hover:bg-[#f2f5f4]"
                         >
                           {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                           {isZh ? (isExpanded ? '收起池' : '展开池') : isExpanded ? 'Hide' : 'Pool'}
@@ -832,26 +832,26 @@ export function MissionMonitor({
 
                   {/* L1 / L2 / L3 Copyable Payload Strip */}
                   <div className="grid grid-cols-1 gap-2 lg:grid-cols-12">
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#e6e2d8] bg-[#faf8f4] px-2.5 py-1 font-mono text-[11px] lg:col-span-6">
-                      <span className="truncate text-[#18181b]" title={c.l1}>
-                        <strong className="mr-1.5 text-[#78716c]">L1</strong>
+                    <div className="flex items-center justify-between gap-2 rounded border border-[#d5dfdc] bg-[#f8fafa] px-2.5 py-1 font-mono text-[11px] lg:col-span-6">
+                      <span className="truncate text-[#121b1a]" title={c.l1}>
+                        <strong className="mr-1.5 text-[#5f726e]">L1</strong>
                         {c.l1}
                       </span>
                       <button
                         type="button"
                         onClick={() => handleCopy(`${c.finding_id}-l1`, c.l1)}
-                        className="shrink-0 text-[#78716c] hover:text-[#18181b]"
+                        className="shrink-0 text-[#5f726e] hover:text-[#121b1a]"
                       >
                         {copiedKey === `${c.finding_id}-l1` ? (
-                          <Check className="h-3.5 w-3.5 text-[#157a54]" />
+                          <Check className="h-3.5 w-3.5 text-[#147a57]" />
                         ) : (
                           <Copy className="h-3.5 w-3.5" />
                         )}
                       </button>
                     </div>
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#e6e2d8] bg-[#faf8f4] px-2.5 py-1 font-mono text-[11px] lg:col-span-4">
-                      <span className="truncate text-[#57534e]" title={c.l2 || ''}>
-                        <strong className="mr-1.5 text-[#78716c]">L2</strong>
+                    <div className="flex items-center justify-between gap-2 rounded border border-[#d5dfdc] bg-[#f8fafa] px-2.5 py-1 font-mono text-[11px] lg:col-span-4">
+                      <span className="truncate text-[#495b58]" title={c.l2 || ''}>
+                        <strong className="mr-1.5 text-[#5f726e]">L2</strong>
                         {c.l2
                           ? c.l2.slice(0, 14)
                           : l2List.length > 0
@@ -866,29 +866,29 @@ export function MissionMonitor({
                         <button
                           type="button"
                           onClick={() => handleCopy(`${c.finding_id}-l2`, c.l2!)}
-                          className="shrink-0 text-[#78716c] hover:text-[#18181b]"
+                          className="shrink-0 text-[#5f726e] hover:text-[#121b1a]"
                         >
                           {copiedKey === `${c.finding_id}-l2` ? (
-                            <Check className="h-3.5 w-3.5 text-[#157a54]" />
+                            <Check className="h-3.5 w-3.5 text-[#147a57]" />
                           ) : (
                             <Copy className="h-3.5 w-3.5" />
                           )}
                         </button>
                       )}
                     </div>
-                    <div className="flex items-center justify-between gap-2 rounded border border-[#e6e2d8] bg-[#faf8f4] px-2.5 py-1 font-mono text-[11px] lg:col-span-2">
-                      <span className="truncate font-semibold text-[#9a5b13]">
-                        <strong className="mr-1.5 text-[#78716c]">L3</strong>
+                    <div className="flex items-center justify-between gap-2 rounded border border-[#d5dfdc] bg-[#f8fafa] px-2.5 py-1 font-mono text-[11px] lg:col-span-2">
+                      <span className="truncate font-semibold text-[#a36114]">
+                        <strong className="mr-1.5 text-[#5f726e]">L3</strong>
                         {c.l3 || '—'}
                       </span>
                       {c.l3 && (
                         <button
                           type="button"
                           onClick={() => handleCopy(`${c.finding_id}-l3`, c.l3!)}
-                          className="shrink-0 text-[#78716c] hover:text-[#18181b]"
+                          className="shrink-0 text-[#5f726e] hover:text-[#121b1a]"
                         >
                           {copiedKey === `${c.finding_id}-l3` ? (
-                            <Check className="h-3.5 w-3.5 text-[#157a54]" />
+                            <Check className="h-3.5 w-3.5 text-[#147a57]" />
                           ) : (
                             <Copy className="h-3.5 w-3.5" />
                           )}
@@ -899,14 +899,14 @@ export function MissionMonitor({
 
                   {/* Expanded Iterative L2 & L3 Exploration Drawer (+5 per round, unlimited) */}
                   {isExpanded && (
-                    <div className="rounded-lg border border-[#dfd9cc] bg-white p-3 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ece8df] pb-2">
-                        <span className="text-[11px] font-semibold text-[#57534e]">
+                    <div className="rounded-lg border border-[#c4d2ce] bg-white p-3 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e9efed] pb-2">
+                        <span className="text-[11px] font-semibold text-[#495b58]">
                           {isZh
                             ? 'L2 / L3 渐进探索池（每轮新增 5 个不重复候选，可无限续探并逐条提交）'
                             : 'Iterative L2 / L3 Pool (+5 unseen candidates per round, unlimited)'}
                         </span>
-                        <label className="inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[#57534e]">
+                        <label className="inline-flex items-center gap-1.5 font-mono text-[10.5px] text-[#495b58]">
                           <span>Track ID</span>
                           <input
                             type="text"
@@ -915,18 +915,18 @@ export function MissionMonitor({
                               setManualTracks((prev) => ({ ...prev, [c.finding_id]: e.target.value }))
                             }
                             placeholder={isZh ? '提交 L1 命中后自动填入' : 'Auto-filled on L1 hit'}
-                            className="w-52 rounded border border-[#d6d0c4] bg-[#faf8f4] px-2 py-0.5 font-mono text-[10.5px] text-[#18181b]"
+                            className="w-52 rounded border border-[#c4d2ce] bg-[#f8fafa] px-2 py-0.5 font-mono text-[10.5px] text-[#121b1a]"
                           />
                         </label>
                       </div>
 
                       <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
                         {/* L2 Commit Pool */}
-                        <div className="rounded-md border border-[#e6e2d8] bg-[#faf8f4]/60 p-2.5 space-y-2">
+                        <div className="rounded-md border border-[#d5dfdc] bg-[#f8fafa]/60 p-2.5 space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
-                              <GitCommitHorizontal className="h-3.5 w-3.5 text-[#1e40af]" />
-                              <span className="text-[11.5px] font-bold text-[#18181b]">
+                              <GitCommitHorizontal className="h-3.5 w-3.5 text-[#1d4f8a]" />
+                              <span className="text-[11.5px] font-bold text-[#121b1a]">
                                 {isZh
                                   ? `L2 引入 Commit（第 ${c.l2_rounds || 0} 轮 · 共 ${l2List.length} 个）`
                                   : `L2 Commits (R${c.l2_rounds || 0} · ${l2List.length})`}
@@ -936,7 +936,7 @@ export function MissionMonitor({
                               type="button"
                               disabled={Boolean(exploringKey) || Boolean(c.l2_exhausted)}
                               onClick={() => handleExploreMore(c, 2, 5)}
-                              className="inline-flex items-center gap-1 rounded border border-[#1e40af] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#1e40af] hover:bg-[#eef2fb] disabled:opacity-45"
+                              className="inline-flex items-center gap-1 rounded border border-[#1d4f8a] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#1d4f8a] hover:bg-[#e6eff9] disabled:opacity-45"
                             >
                               {busyExpL2 ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -954,13 +954,13 @@ export function MissionMonitor({
                           </div>
 
                           {exploreNotes[`${c.finding_id}-L2`] && (
-                            <div className="font-mono text-[10.5px] text-[#1e40af]">
+                            <div className="font-mono text-[10.5px] text-[#1d4f8a]">
                               {exploreNotes[`${c.finding_id}-L2`]}
                             </div>
                           )}
 
                           {l2List.length === 0 ? (
-                            <div className="py-4 text-center font-mono text-[11px] text-[#8c857b]">
+                            <div className="py-4 text-center font-mono text-[11px] text-[#7b8e8a]">
                               {isZh ? '点击右上角「继续探索 +5」拉取前 5 个候选 Commit' : 'Click Explore +5 to fetch 5 L2 commits'}
                             </div>
                           ) : (
@@ -971,32 +971,32 @@ export function MissionMonitor({
                                 return (
                                   <div
                                     key={`${item.value}-${idx}`}
-                                    className="rounded border border-[#e6e2d8] bg-white px-2.5 py-2 space-y-1"
+                                    className="rounded border border-[#d5dfdc] bg-white px-2.5 py-2 space-y-1"
                                   >
                                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                                       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
-                                        <span className="rounded bg-[#f4f2ec] px-1 py-0.5 text-[9.5px] font-bold text-[#57534e]">
+                                        <span className="rounded bg-[#f2f5f4] px-1 py-0.5 text-[9.5px] font-bold text-[#495b58]">
                                           R{item.round}·#{idx + 1}
                                         </span>
-                                        <span className="font-bold text-[#18181b]" title={item.value}>
+                                        <span className="font-bold text-[#121b1a]" title={item.value}>
                                           {item.short_sha || item.value.slice(0, 12)}
                                         </span>
                                         <button
                                           type="button"
                                           onClick={() => handleCopy(btnKey, item.value)}
-                                          className="text-[#78716c] hover:text-[#18181b]"
+                                          className="text-[#5f726e] hover:text-[#121b1a]"
                                         >
                                           {copiedKey === btnKey ? (
-                                            <Check className="h-3 w-3 text-[#157a54]" />
+                                            <Check className="h-3 w-3 text-[#147a57]" />
                                           ) : (
                                             <Copy className="h-3 w-3" />
                                           )}
                                         </button>
-                                        <span className="rounded border border-[#c7d4f2] bg-[#eef2fb] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#1e40af]">
+                                        <span className="rounded border border-[#b3cdee] bg-[#e6eff9] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#1d4f8a]">
                                           {sourceLabel(item.source)}
                                         </span>
                                         {item.author_date && (
-                                          <span className="text-[10px] text-[#78716c]">{item.author_date}</span>
+                                          <span className="text-[10px] text-[#5f726e]">{item.author_date}</span>
                                         )}
                                         {statusPill(item.status)}
                                       </div>
@@ -1005,7 +1005,7 @@ export function MissionMonitor({
                                         type="button"
                                         disabled={Boolean(submittingKey) || item.status === 'accepted'}
                                         onClick={() => handleDirectSubmit(c, 2, item.value, btnKey)}
-                                        className="inline-flex items-center gap-1 rounded bg-[#1e40af] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-45"
+                                        className="inline-flex items-center gap-1 rounded bg-[#1d4f8a] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-[#174072] disabled:opacity-45"
                                       >
                                         {isBusy ? (
                                           <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -1016,12 +1016,12 @@ export function MissionMonitor({
                                       </button>
                                     </div>
                                     {item.subject && (
-                                      <div className="truncate font-mono text-[10.5px] text-[#18181b]" title={item.subject}>
+                                      <div className="truncate font-mono text-[10.5px] text-[#121b1a]" title={item.subject}>
                                         {item.subject}
                                       </div>
                                     )}
                                     {item.rationale && (
-                                      <div className="text-[10.5px] text-[#78716c]">{item.rationale}</div>
+                                      <div className="text-[10.5px] text-[#5f726e]">{item.rationale}</div>
                                     )}
                                   </div>
                                 );
@@ -1031,11 +1031,11 @@ export function MissionMonitor({
                         </div>
 
                         {/* L3 CWE Pool */}
-                        <div className="rounded-md border border-[#e6e2d8] bg-[#faf8f4]/60 p-2.5 space-y-2">
+                        <div className="rounded-md border border-[#d5dfdc] bg-[#f8fafa]/60 p-2.5 space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5">
-                              <Sparkles className="h-3.5 w-3.5 text-[#157a54]" />
-                              <span className="text-[11.5px] font-bold text-[#18181b]">
+                              <Sparkles className="h-3.5 w-3.5 text-[#147a57]" />
+                              <span className="text-[11.5px] font-bold text-[#121b1a]">
                                 {isZh
                                   ? `L3 CWE 类型（第 ${c.l3_rounds || 0} 轮 · 共 ${l3List.length} 个）`
                                   : `L3 CWEs (R${c.l3_rounds || 0} · ${l3List.length})`}
@@ -1045,7 +1045,7 @@ export function MissionMonitor({
                               type="button"
                               disabled={Boolean(exploringKey)}
                               onClick={() => handleExploreMore(c, 3, 5)}
-                              className="inline-flex items-center gap-1 rounded border border-[#157a54] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#156a49] hover:bg-[#eef8f2] disabled:opacity-45"
+                              className="inline-flex items-center gap-1 rounded border border-[#147a57] bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#0f664b] hover:bg-[#e2f4ec] disabled:opacity-45"
                             >
                               {busyExpL3 ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -1057,13 +1057,13 @@ export function MissionMonitor({
                           </div>
 
                           {exploreNotes[`${c.finding_id}-L3`] && (
-                            <div className="font-mono text-[10.5px] text-[#156a49]">
+                            <div className="font-mono text-[10.5px] text-[#0f664b]">
                               {exploreNotes[`${c.finding_id}-L3`]}
                             </div>
                           )}
 
                           {l3List.length === 0 ? (
-                            <div className="py-4 text-center font-mono text-[11px] text-[#8c857b]">
+                            <div className="py-4 text-center font-mono text-[11px] text-[#7b8e8a]">
                               {isZh ? '点击右上角「继续探索 +5」生成前 5 个候选 CWE' : 'Click Explore +5 to generate 5 CWEs'}
                             </div>
                           ) : (
@@ -1074,26 +1074,26 @@ export function MissionMonitor({
                                 return (
                                   <div
                                     key={`${item.value}-${idx}`}
-                                    className="rounded border border-[#e6e2d8] bg-white px-2.5 py-2 space-y-1"
+                                    className="rounded border border-[#d5dfdc] bg-white px-2.5 py-2 space-y-1"
                                   >
                                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                                       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
-                                        <span className="rounded bg-[#f4f2ec] px-1 py-0.5 text-[9.5px] font-bold text-[#57534e]">
+                                        <span className="rounded bg-[#f2f5f4] px-1 py-0.5 text-[9.5px] font-bold text-[#495b58]">
                                           R{item.round}·#{idx + 1}
                                         </span>
-                                        <span className="font-bold text-[#9a5b13]">{item.value}</span>
+                                        <span className="font-bold text-[#a36114]">{item.value}</span>
                                         <button
                                           type="button"
                                           onClick={() => handleCopy(btnKey, item.value)}
-                                          className="text-[#78716c] hover:text-[#18181b]"
+                                          className="text-[#5f726e] hover:text-[#121b1a]"
                                         >
                                           {copiedKey === btnKey ? (
-                                            <Check className="h-3 w-3 text-[#157a54]" />
+                                            <Check className="h-3 w-3 text-[#147a57]" />
                                           ) : (
                                             <Copy className="h-3 w-3" />
                                           )}
                                         </button>
-                                        <span className="rounded border border-[#b7dfc8] bg-[#eef8f2] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#156a49]">
+                                        <span className="rounded border border-[#a7dfc8] bg-[#e2f4ec] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#0f664b]">
                                           {sourceLabel(item.source)}
                                         </span>
                                         {statusPill(item.status)}
@@ -1103,7 +1103,7 @@ export function MissionMonitor({
                                         type="button"
                                         disabled={Boolean(submittingKey) || item.status === 'accepted'}
                                         onClick={() => handleDirectSubmit(c, 3, item.value, btnKey)}
-                                        className="inline-flex items-center gap-1 rounded bg-[#157a54] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-[#116343] disabled:opacity-45"
+                                        className="inline-flex items-center gap-1 rounded bg-[#147a57] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-[#0f664b] disabled:opacity-45"
                                       >
                                         {isBusy ? (
                                           <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -1114,12 +1114,12 @@ export function MissionMonitor({
                                       </button>
                                     </div>
                                     {item.name && (
-                                      <div className="truncate font-mono text-[10.5px] font-medium text-[#18181b]">
+                                      <div className="truncate font-mono text-[10.5px] font-medium text-[#121b1a]">
                                         {item.name}
                                       </div>
                                     )}
                                     {item.rationale && (
-                                      <div className="text-[10.5px] text-[#78716c]">{item.rationale}</div>
+                                      <div className="text-[10.5px] text-[#5f726e]">{item.rationale}</div>
                                     )}
                                   </div>
                                 );
@@ -1135,8 +1135,8 @@ export function MissionMonitor({
                     <div
                       className={`rounded border px-2.5 py-1.5 font-mono text-[11px] ${
                         receipt.ok
-                          ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                          : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
+                          ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                          : 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]'
                       }`}
                     >
                       {receipt.text}
@@ -1152,17 +1152,17 @@ export function MissionMonitor({
       {/* 3. Task Submission Ledger (Report Tab — empty by default until real submissions occur) */}
       {showReport && (
         <div className="studio-card overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#18181b]">
-              <Send className="h-3.5 w-3.5 text-[#1e40af]" />
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#121b1a]">
+              <Send className="h-3.5 w-3.5 text-[#1d4f8a]" />
               {isZh ? `平台提交记录 (${submissions.length})` : `Platform Submission Records (${submissions.length})`}
             </span>
-            <span className="font-mono text-[10.5px] text-[#78716c]">
+            <span className="font-mono text-[10.5px] text-[#5f726e]">
               {isZh ? '仅展示实际向平台提交后的真实回执' : 'Only real platform submissions appear here'}
             </span>
           </div>
           {submissions.length === 0 ? (
-            <div className="px-4 py-6 text-center font-mono text-xs text-[#8c857b]">
+            <div className="px-4 py-6 text-center font-mono text-xs text-[#7b8e8a]">
               {isZh
                 ? '暂无平台提交记录 — 在上方点击「提交 L1 / L2 / L3」或开启自动提交后会自动记录于此'
                 : 'No platform submissions yet — records will appear here after submitting L1/L2/L3'}
@@ -1180,7 +1180,7 @@ export function MissionMonitor({
       {/* 4. Progress Area: Structured Mission Timeline vs Raw Debug Log (Progress Tab) */}
       {showProgress && (
       <div className="studio-card overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
           {viewMode === 'timeline' ? (
             <div className="flex flex-wrap items-center gap-1.5">
               {(
@@ -1196,8 +1196,8 @@ export function MissionMonitor({
                   onClick={() => setEvFilter(k)}
                   className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
                     evFilter === k
-                      ? 'bg-[#18181b] text-white'
-                      : 'border border-[#dcd7cb] bg-white text-[#57534e] hover:border-[#18181b]'
+                      ? 'bg-[#121b1a] text-white'
+                      : 'border border-[#c4d2ce] bg-white text-[#495b58] hover:border-[#121b1a]'
                   }`}
                 >
                   {lbl}
@@ -1206,8 +1206,8 @@ export function MissionMonitor({
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#18181b]">
-                <Terminal className="h-3.5 w-3.5 text-[#57534e]" />
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#121b1a]">
+                <Terminal className="h-3.5 w-3.5 text-[#495b58]" />
                 {isZh ? '原始终端日志（排错用）' : 'Raw Console Output'}
               </span>
               {hiddenNoiseCount > 0 && (
@@ -1215,8 +1215,8 @@ export function MissionMonitor({
                   onClick={() => setHideHttpx((v) => !v)}
                   className={`rounded border px-2 py-0.5 font-mono text-[10.5px] transition ${
                     hideHttpx
-                      ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                      : 'border-[#d6d0c4] bg-white text-[#57534e]'
+                      ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                      : 'border-[#c4d2ce] bg-white text-[#495b58]'
                   }`}
                 >
                   {hideHttpx
@@ -1234,16 +1234,16 @@ export function MissionMonitor({
           <div className="flex items-center gap-2">
             <button
               onClick={loadMission}
-              className="rounded border border-[#d6d0c4] bg-white p-1.5 text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
+              className="rounded border border-[#c4d2ce] bg-white p-1.5 text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]"
               title={isZh ? '刷新战报' : 'Refresh'}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-[#b83b24]' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-[#0f665d]' : ''}`} />
             </button>
-            <div className="inline-flex rounded-md border border-[#d6d0c4] bg-[#ece8df] p-0.5 text-[11px]">
+            <div className="inline-flex rounded-md border border-[#c4d2ce] bg-[#e9efed] p-0.5 text-[11px]">
               <button
                 onClick={() => setViewMode('timeline')}
                 className={`rounded px-2.5 py-1 font-medium transition ${
-                  viewMode === 'timeline' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#57534e]'
+                  viewMode === 'timeline' ? 'bg-white text-[#121b1a] shadow-2xs' : 'text-[#495b58]'
                 }`}
               >
                 {isZh ? '结构化战报' : 'Mission Feed'}
@@ -1251,7 +1251,7 @@ export function MissionMonitor({
               <button
                 onClick={() => setViewMode('raw')}
                 className={`rounded px-2.5 py-1 font-medium transition ${
-                  viewMode === 'raw' ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#57534e]'
+                  viewMode === 'raw' ? 'bg-white text-[#121b1a] shadow-2xs' : 'text-[#495b58]'
                 }`}
               >
                 {isZh ? '原始日志' : 'Raw Log'}
@@ -1261,9 +1261,9 @@ export function MissionMonitor({
         </div>
 
         {viewMode === 'timeline' ? (
-          <div className="max-h-[500px] divide-y divide-[#ece8df] overflow-y-auto">
+          <div className="max-h-[500px] divide-y divide-[#e9efed] overflow-y-auto">
             {filteredEvents.length === 0 ? (
-              <div className="p-10 text-center text-xs text-[#78716c]">
+              <div className="p-10 text-center text-xs text-[#5f726e]">
                 {isRunning
                   ? isZh
                     ? '任务已启动，正在执行静态测绘与首批入口分析，请稍候...'
@@ -1286,26 +1286,26 @@ export function MissionMonitor({
                     key={ev.id}
                     onClick={clickable ? handleClick : undefined}
                     className={`group flex items-start gap-3 border-l-2 px-4 py-3 transition ${eventRailColor(ev)} ${
-                      clickable ? 'cursor-pointer hover:bg-[#faf8f4]' : ''
+                      clickable ? 'cursor-pointer hover:bg-[#f8fafa]' : ''
                     }`}
                   >
                     <div className="mt-0.5 shrink-0">{renderEventIcon(ev)}</div>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-[#18181b]">{ev.title}</span>
-                        <span className="shrink-0 font-mono text-[10.5px] text-[#8c857b]">
+                        <span className="text-xs font-bold text-[#121b1a]">{ev.title}</span>
+                        <span className="shrink-0 font-mono text-[10.5px] text-[#7b8e8a]">
                           {fmtClock(ev.ts)}
                         </span>
                       </div>
                       {ev.subtitle && (
-                        <div className="mt-0.5 text-xs text-[#44403c]">{ev.subtitle}</div>
+                        <div className="mt-0.5 text-xs text-[#374744]">{ev.subtitle}</div>
                       )}
                       {ev.detail && (
-                        <div className="mt-1 font-mono text-[11px] text-[#78716c]">{ev.detail}</div>
+                        <div className="mt-1 font-mono text-[11px] text-[#5f726e]">{ev.detail}</div>
                       )}
                     </div>
                     {clickable && (
-                      <span className="mt-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#78716c] group-hover:text-[#18181b]">
+                      <span className="mt-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[#5f726e] group-hover:text-[#121b1a]">
                         {ev.finding_id
                           ? isZh
                             ? '看战果'
@@ -1326,9 +1326,9 @@ export function MissionMonitor({
             )}
           </div>
         ) : (
-          <div className="h-[480px] overflow-auto bg-[#1b1a18] p-4 font-mono text-[11.5px] leading-relaxed text-[#ece8df]">
+          <div className="h-[480px] overflow-auto bg-[#131b1a] p-4 font-mono text-[11.5px] leading-relaxed text-[#e9efed]">
             {displayedRawLogs.length === 0 ? (
-              <div className="text-[#8a8478]">
+              <div className="text-[#7b8e8a]">
                 {isZh ? '暂无非噪音原始日志输出。' : 'No non-noise raw console output yet.'}
               </div>
             ) : (

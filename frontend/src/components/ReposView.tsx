@@ -295,13 +295,13 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
       <div className="studio-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-xs font-bold text-[#18181b]">
+            <div className="text-xs font-bold text-[#121b1a]">
               {isZh ? '源码根目录切换（点击即切换并自动解析）' : 'Source Root Profiles (Click to Switch & Scan)'}
             </div>
-            <div className="mt-0.5 font-mono text-[11px] text-[#78716c]">
+            <div className="mt-0.5 font-mono text-[11px] text-[#5f726e]">
               {isZh ? '当前生效：' : 'Active: '}
-              <strong className="text-[#18181b]">{sourceRoot || '未配置'}</strong>
-              <span className={`ml-3 font-semibold ${sepolicyOk ? 'text-[#157a54]' : 'text-[#b83b24]'}`}>
+              <strong className="text-[#121b1a]">{sourceRoot || '未配置'}</strong>
+              <span className={`ml-3 font-semibold ${sepolicyOk ? 'text-[#147a57]' : 'text-[#c23b2b]'}`}>
                 SELinux：{sepolicyOk ? (isZh ? '已就绪 ✓' : 'READY ✓') : isZh ? '未找到' : 'MISSING'}
               </span>
             </div>
@@ -311,7 +311,7 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
             <button
               type="button"
               onClick={() => setShowAddProfile((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md border border-[#1e40af] bg-[#eef2fb] px-2.5 py-1.5 text-xs font-semibold text-[#1e40af] hover:bg-[#dfe7f9]"
+              className="inline-flex items-center gap-1 rounded-md border border-[#1d4f8a] bg-[#e6eff9] px-2.5 py-1.5 text-xs font-semibold text-[#1d4f8a] hover:bg-[#dce9f7]"
             >
               <FolderPlus className="h-3.5 w-3.5" />
               {isZh ? '添加源码目录' : 'Add Source Root'}
@@ -320,7 +320,7 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
               type="button"
               disabled={Boolean(busyKey)}
               onClick={handleRescanActive}
-              className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181b] hover:border-[#18181b] disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs font-medium text-[#121b1a] hover:border-[#121b1a] disabled:opacity-50"
             >
               {busyKey === 'rescan' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -341,8 +341,8 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                 key={p.id}
                 className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
                   p.active
-                    ? 'border-[#18181b] bg-[#18181b] text-[#faf8f4]'
-                    : 'border-[#dcd7cb] bg-[#faf8f4] text-[#18181b] hover:border-[#18181b] hover:bg-white'
+                    ? 'border-[#121b1a] bg-[#121b1a] text-[#f8fafa]'
+                    : 'border-[#c4d2ce] bg-[#f8fafa] text-[#121b1a] hover:border-[#121b1a] hover:bg-white'
                 }`}
               >
                 <button
@@ -360,13 +360,13 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                   <span className="font-semibold">{p.label}</span>
                   <span
                     className={`font-mono text-[10.5px] ${
-                      p.active ? 'text-[#d6d0c4]' : 'text-[#78716c]'
+                      p.active ? 'text-[#c4d2ce]' : 'text-[#5f726e]'
                     }`}
                   >
                     ({p.repo_count} {isZh ? '仓' : 'repos'})
                   </span>
                   {!p.exists && (
-                    <span className="rounded bg-[#fbece8] px-1 py-0.5 font-mono text-[9.5px] text-[#a6341f]">
+                    <span className="rounded bg-[#fceae8] px-1 py-0.5 font-mono text-[9.5px] text-[#a42f22]">
                       {isZh ? '路径不存在' : 'Missing'}
                     </span>
                   )}
@@ -376,7 +376,7 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                     type="button"
                     onClick={() => handleDeleteProfile(p)}
                     title={isZh ? '移除此预设' : 'Remove preset'}
-                    className="text-[#8c857b] hover:text-[#b83b24]"
+                    className="text-[#7b8e8a] hover:text-[#c23b2b]"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -390,63 +390,63 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
         {showAddProfile && (
           <form
             onSubmit={handleAddProfile}
-            className="rounded-lg border border-[#d6d0c4] bg-[#faf8f4] p-3.5 space-y-2.5 text-xs"
+            className="rounded-lg border border-[#c4d2ce] bg-[#f8fafa] p-3.5 space-y-2.5 text-xs"
           >
-            <div className="font-bold text-[#18181b]">
+            <div className="font-bold text-[#121b1a]">
               {isZh ? '添加新的本地源码根目录（自动扫描代码仓并切换）' : 'Add New Local Source Root'}
             </div>
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
               <label className="block md:col-span-3">
-                <span className="text-[10.5px] text-[#78716c]">{isZh ? '显示名称' : 'Label'}</span>
+                <span className="text-[10.5px] text-[#5f726e]">{isZh ? '显示名称' : 'Label'}</span>
                 <input
                   value={newProfLabel}
                   onChange={(e) => setNewProfLabel(e.target.value)}
                   placeholder="如 v7.0-Release / 决赛基线"
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs"
+                  className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs"
                 />
               </label>
               <label className="block md:col-span-5">
-                <span className="text-[10.5px] text-[#78716c]">{isZh ? '源码根目录绝对路径 *' : 'Source Root Path *'}</span>
+                <span className="text-[10.5px] text-[#5f726e]">{isZh ? '源码根目录绝对路径 *' : 'Source Root Path *'}</span>
                 <input
                   required
                   value={newProfPath}
                   onChange={(e) => setNewProfPath(e.target.value)}
                   placeholder="/Users/.../openharmony/v7.0-Release"
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                  className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-xs"
                 />
               </label>
               <label className="block md:col-span-4">
-                <span className="text-[10.5px] text-[#78716c]">{isZh ? 'SELinux 路径（留空自动识别）' : 'SELinux Path (Optional)'}</span>
+                <span className="text-[10.5px] text-[#5f726e]">{isZh ? 'SELinux 路径（留空自动识别）' : 'SELinux Path (Optional)'}</span>
                 <input
                   value={newProfSepolicy}
                   onChange={(e) => setNewProfSepolicy(e.target.value)}
                   placeholder="留空自动识别"
-                  className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                  className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-xs"
                 />
               </label>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <label className="inline-flex items-center gap-2">
-                <span className="text-[10.5px] text-[#78716c]">{isZh ? '默认基线 Tag（可选）' : 'Release Tag'}</span>
+                <span className="text-[10.5px] text-[#5f726e]">{isZh ? '默认基线 Tag（可选）' : 'Release Tag'}</span>
                 <input
                   value={newProfTag}
                   onChange={(e) => setNewProfTag(e.target.value)}
                   placeholder="OpenHarmony-v7.0-Release"
-                  className="w-56 rounded border border-[#d6d0c4] bg-white px-2.5 py-1 font-mono text-xs"
+                  className="w-56 rounded border border-[#c4d2ce] bg-white px-2.5 py-1 font-mono text-xs"
                 />
               </label>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setShowAddProfile(false)}
-                  className="rounded-md border border-[#d6d0c4] bg-white px-3 py-1.5 text-xs text-[#57534e]"
+                  className="rounded-md border border-[#c4d2ce] bg-white px-3 py-1.5 text-xs text-[#495b58]"
                 >
                   {isZh ? '取消' : 'Cancel'}
                 </button>
                 <button
                   type="submit"
                   disabled={Boolean(busyKey)}
-                  className="inline-flex items-center gap-1 rounded-md bg-[#18181b] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#2c2a27] disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-md bg-[#121b1a] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1b2e2c] disabled:opacity-50"
                 >
                   {busyKey === 'add-profile' && <Loader2 className="h-3 w-3 animate-spin" />}
                   {isZh ? '保存并切换解析' : 'Save & Switch'}
@@ -460,8 +460,8 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
           <div
             className={`rounded border px-3 py-1.5 font-mono text-[11px] ${
               statusMsg.ok
-                ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                : 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
+                ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                : 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]'
             }`}
           >
             {statusMsg.text}
@@ -471,7 +471,7 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
 
       {/* 2. Repository Filter & Add Custom Repo Bar */}
       <div className="studio-card flex flex-wrap items-center justify-between gap-3 p-3">
-        <div className="flex flex-wrap items-center gap-1 rounded-md border border-[#dcd7cb] bg-[#f4f2ec] p-0.5 text-xs">
+        <div className="flex flex-wrap items-center gap-1 rounded-md border border-[#c4d2ce] bg-[#f2f5f4] p-0.5 text-xs">
           {(
             [
               ['ALL', isZh ? `全部 (${counts.all})` : `All (${counts.all})`],
@@ -485,7 +485,7 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
               type="button"
               onClick={() => setFilter(k)}
               className={`rounded px-2.5 py-1 font-medium transition ${
-                filter === k ? 'bg-white text-[#18181b] shadow-2xs font-semibold' : 'text-[#78716c] hover:text-[#18181b]'
+                filter === k ? 'bg-white text-[#121b1a] shadow-2xs font-semibold' : 'text-[#5f726e] hover:text-[#121b1a]'
               }`}
             >
               {lbl}
@@ -496,7 +496,7 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
         <button
           type="button"
           onClick={() => setShowAddRepo((v) => !v)}
-          className="inline-flex items-center gap-1.5 rounded-md bg-[#18181b] px-3.5 py-1.5 text-xs font-semibold text-[#faf8f4] hover:bg-[#2c2a27]"
+          className="inline-flex items-center gap-1.5 rounded-md bg-[#121b1a] px-3.5 py-1.5 text-xs font-semibold text-[#f8fafa] hover:bg-[#1b2e2c]"
         >
           <Plus className="h-3.5 w-3.5" />
           {isZh ? '添加代码仓' : 'Add Repository'}
@@ -506,35 +506,35 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
       {/* Inline Add Custom Repository Form */}
       {showAddRepo && (
         <form onSubmit={handleAddRepo} className="studio-card p-4 space-y-3 text-xs">
-          <div className="font-bold text-[#18181b]">
+          <div className="font-bold text-[#121b1a]">
             {isZh ? '手动添加代码仓到当前资产清单' : 'Add Repository to Active Inventory'}
           </div>
           <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
             <label className="block md:col-span-3">
-              <span className="text-[10.5px] text-[#78716c]">{isZh ? '代码仓名称 *' : 'Repo Name *'}</span>
+              <span className="text-[10.5px] text-[#5f726e]">{isZh ? '代码仓名称 *' : 'Repo Name *'}</span>
               <input
                 required
                 value={newRepoName}
                 onChange={(e) => setNewRepoName(e.target.value)}
                 placeholder="如 communication_dsoftbus"
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-xs"
               />
             </label>
             <label className="block md:col-span-3">
-              <span className="text-[10.5px] text-[#78716c]">{isZh ? '相对路径（留空同名称）' : 'Relative Path'}</span>
+              <span className="text-[10.5px] text-[#5f726e]">{isZh ? '相对路径（留空同名称）' : 'Relative Path'}</span>
               <input
                 value={newRepoPath}
                 onChange={(e) => setNewRepoPath(e.target.value)}
                 placeholder="如 foundation/communication/dsoftbus"
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-xs"
               />
             </label>
             <label className="block md:col-span-2">
-              <span className="text-[10.5px] text-[#78716c]">{isZh ? '架构原型' : 'Archetype'}</span>
+              <span className="text-[10.5px] text-[#5f726e]">{isZh ? '架构原型' : 'Archetype'}</span>
               <select
                 value={newRepoArch}
                 onChange={(e) => setNewRepoArch(e.target.value)}
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1.5 font-mono text-xs"
+                className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1.5 font-mono text-xs"
               >
                 {['SA_IPC', 'DSOFTBUS_NET', 'MEDIA_PARSER', 'ENGINE_SUBDIR'].map((a) => (
                   <option key={a} value={a}>
@@ -544,21 +544,21 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
               </select>
             </label>
             <label className="block md:col-span-2">
-              <span className="text-[10.5px] text-[#78716c]">{isZh ? '子目录（可选）' : 'Subdir'}</span>
+              <span className="text-[10.5px] text-[#5f726e]">{isZh ? '子目录（可选）' : 'Subdir'}</span>
               <input
                 value={newRepoSubdir}
                 onChange={(e) => setNewRepoSubdir(e.target.value)}
                 placeholder="如 ecmascript/regexp"
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-xs"
               />
             </label>
             <label className="block md:col-span-2">
-              <span className="text-[10.5px] text-[#78716c]">{isZh ? '基线 Ref（可选）' : 'Baseline Ref'}</span>
+              <span className="text-[10.5px] text-[#5f726e]">{isZh ? '基线 Ref（可选）' : 'Baseline Ref'}</span>
               <input
                 value={newRepoBaseline}
                 onChange={(e) => setNewRepoBaseline(e.target.value)}
                 placeholder="如 69f182c"
-                className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 font-mono text-xs"
+                className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 font-mono text-xs"
               />
             </label>
           </div>
@@ -566,14 +566,14 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
             <button
               type="button"
               onClick={() => setShowAddRepo(false)}
-              className="rounded-md border border-[#d6d0c4] bg-white px-3 py-1.5 text-xs text-[#57534e]"
+              className="rounded-md border border-[#c4d2ce] bg-white px-3 py-1.5 text-xs text-[#495b58]"
             >
               {isZh ? '取消' : 'Cancel'}
             </button>
             <button
               type="submit"
               disabled={Boolean(busyKey)}
-              className="inline-flex items-center gap-1 rounded-md bg-[#18181b] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#2c2a27] disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-md bg-[#121b1a] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1b2e2c] disabled:opacity-50"
             >
               {busyKey === 'add-repo' && <Loader2 className="h-3 w-3 animate-spin" />}
               {isZh ? '确认添加并启用' : 'Add & Enable'}
@@ -584,7 +584,7 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
 
       {/* 3. Repository Cards Grid */}
       {filteredRepos.length === 0 ? (
-        <div className="studio-card p-10 text-center font-mono text-xs text-[#8c857b]">
+        <div className="studio-card p-10 text-center font-mono text-xs text-[#7b8e8a]">
           {isZh ? '当前筛选下暂无代码仓，可切换上方源码目录或点击「添加代码仓」。' : 'No repositories in this view.'}
         </div>
       ) : (
@@ -597,14 +597,14 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
               <div
                 key={r.name}
                 className={`studio-card flex flex-col justify-between p-4 space-y-3.5 transition ${
-                  isReg ? '' : 'opacity-80 border-dashed bg-[#faf8f4]/70'
+                  isReg ? '' : 'opacity-80 border-dashed bg-[#f8fafa]/70'
                 }`}
               >
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate font-mono text-sm font-bold text-[#18181b]">{r.name}</div>
-                      <div className="truncate font-mono text-[10.5px] text-[#78716c]">{r.rel_path}</div>
+                      <div className="truncate font-mono text-sm font-bold text-[#121b1a]">{r.name}</div>
+                      <div className="truncate font-mono text-[10.5px] text-[#5f726e]">{r.rel_path}</div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       <ArchetypePill archetype={r.archetype} />
@@ -623,8 +623,8 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                         }
                         className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition disabled:opacity-45 ${
                           isReg
-                            ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49] hover:border-[#ecc3b8] hover:bg-[#fbece8] hover:text-[#a6341f]'
-                            : 'border-[#1e40af] bg-[#eef2fb] text-[#1e40af] hover:bg-[#dfe7f9]'
+                            ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b] hover:border-[#edb9b3] hover:bg-[#fceae8] hover:text-[#a42f22]'
+                            : 'border-[#1d4f8a] bg-[#e6eff9] text-[#1d4f8a] hover:bg-[#dce9f7]'
                         }`}
                       >
                         {toggling ? (
@@ -642,7 +642,7 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                   <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px]">
                     <span
                       className={`inline-flex items-center gap-1 ${
-                        r.source_exists ? 'text-[#157a54]' : 'text-[#b83b24]'
+                        r.source_exists ? 'text-[#147a57]' : 'text-[#c23b2b]'
                       }`}
                     >
                       {r.source_exists ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
@@ -652,8 +652,8 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                       <span
                         className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${
                           r.git_source === 'hydrated_cache'
-                            ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                            : 'border-[#e6e2d8] bg-[#faf8f4] text-[#57534e]'
+                            ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                            : 'border-[#d5dfdc] bg-[#f8fafa] text-[#495b58]'
                         }`}
                         title={
                           r.git_source === 'hydrated_cache'
@@ -680,7 +680,7 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                             ? '该源码目录无 .git（如全量 tar.gz 包）；点击立即拉取该仓完整 .git 历史到缓存，或触发 L2/PR-Delta 时自动补齐'
                             : 'No .git history in source dir; click to hydrate into cache'
                         }
-                        className="inline-flex items-center gap-1 rounded border border-[#ecd5a7] bg-[#fdf4e3] px-1.5 py-0.5 text-[10px] font-semibold text-[#945611] hover:border-[#945611] disabled:opacity-50"
+                        className="inline-flex items-center gap-1 rounded border border-[#e8cfa3] bg-[#fbf1e1] px-1.5 py-0.5 text-[10px] font-semibold text-[#925510] hover:border-[#925510] disabled:opacity-50"
                       >
                         {busyKey === `git-${r.name}` ? (
                           <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -697,37 +697,37 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                       </button>
                     ) : null}
                     {r.baseline_ref && (
-                      <span className="truncate max-w-[140px] rounded border border-[#e6e2d8] bg-white px-1.5 py-0.5 text-[#78716c]">
+                      <span className="truncate max-w-[140px] rounded border border-[#d5dfdc] bg-white px-1.5 py-0.5 text-[#5f726e]">
                         {r.baseline_ref}
                       </span>
                     )}
                   </div>
 
                   <div className="grid grid-cols-3 gap-1.5 pt-1 font-mono text-[10.5px]">
-                    <div className="rounded border border-[#e6e2d8] bg-[#faf8f4] px-2 py-1.5">
-                      <div className="text-[9.5px] text-[#8c857b]">{isZh ? '已审入口' : 'NODES'}</div>
-                      <div className="font-semibold text-[#18181b]">
+                    <div className="rounded border border-[#d5dfdc] bg-[#f8fafa] px-2 py-1.5">
+                      <div className="text-[9.5px] text-[#7b8e8a]">{isZh ? '已审入口' : 'NODES'}</div>
+                      <div className="font-semibold text-[#121b1a]">
                         {r.nodes_covered}/{r.nodes_total}
                       </div>
                     </div>
-                    <div className="rounded border border-[#e6e2d8] bg-[#faf8f4] px-2 py-1.5">
-                      <div className="text-[9.5px] text-[#8c857b]">{isZh ? '鉴权前' : 'PRE-AUTH'}</div>
-                      <div className="font-semibold text-[#1e40af]">{r.pre_auth_nodes}</div>
+                    <div className="rounded border border-[#d5dfdc] bg-[#f8fafa] px-2 py-1.5">
+                      <div className="text-[9.5px] text-[#7b8e8a]">{isZh ? '鉴权前' : 'PRE-AUTH'}</div>
+                      <div className="font-semibold text-[#1d4f8a]">{r.pre_auth_nodes}</div>
                     </div>
-                    <div className="rounded border border-[#e6e2d8] bg-[#faf8f4] px-2 py-1.5">
-                      <div className="text-[9.5px] text-[#8c857b]">{isZh ? '存活漏洞' : 'SURVIVED'}</div>
-                      <div className="font-semibold text-[#157a54]">{r.survived}</div>
+                    <div className="rounded border border-[#d5dfdc] bg-[#f8fafa] px-2 py-1.5">
+                      <div className="text-[9.5px] text-[#7b8e8a]">{isZh ? '存活漏洞' : 'SURVIVED'}</div>
+                      <div className="font-semibold text-[#147a57]">{r.survived}</div>
                     </div>
                   </div>
 
                   {r.nodes_total > 0 && (
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#e8e4da]">
-                      <div className="h-full bg-[#1e40af]" style={{ width: `${Math.min(100, pct)}%` }} />
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#d5dfdc]">
+                      <div className="h-full bg-[#1d4f8a]" style={{ width: `${Math.min(100, pct)}%` }} />
                     </div>
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 border-t border-[#ece8df] pt-3">
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-[#e9efed] pt-3">
                   <button
                     disabled={!r.source_exists}
                     onClick={() =>
@@ -740,16 +740,16 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                         title: `0day · ${r.name}`,
                       })
                     }
-                    className="inline-flex items-center gap-1 rounded bg-[#18181b] px-2.5 py-1.5 text-[11px] font-semibold text-[#faf8f4] hover:bg-[#2c2a27] disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded bg-[#121b1a] px-2.5 py-1.5 text-[11px] font-semibold text-[#f8fafa] hover:bg-[#1b2e2c] disabled:opacity-40"
                   >
                     <Play className="h-3 w-3" /> {t('btnAuditRepo')}
                   </button>
                   <button
                     disabled={!r.source_exists}
                     onClick={() => onDirectMap(r.name, r.archetype === 'AUTO' ? 'SA_IPC' : r.archetype)}
-                    className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#18181b] hover:border-[#18181b] disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#121b1a] hover:border-[#121b1a] disabled:opacity-40"
                   >
-                    <Map className="h-3 w-3 text-[#1e40af]" /> {t('btnStaticMap')}
+                    <Map className="h-3 w-3 text-[#1d4f8a]" /> {t('btnStaticMap')}
                   </button>
                   <button
                     disabled={!r.source_exists}
@@ -762,14 +762,14 @@ export function ReposView({ ws, onLaunchTask, onDirectMap, onBrowseSurface }: Pr
                         title: `0day PR增量 · ${r.name}`,
                       })
                     }
-                    className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#18181b] hover:border-[#18181b] disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#121b1a] hover:border-[#121b1a] disabled:opacity-40"
                   >
-                    <GitCompare className="h-3 w-3 text-[#9a5b13]" /> {t('btnPrDelta')}
+                    <GitCompare className="h-3 w-3 text-[#a36114]" /> {t('btnPrDelta')}
                   </button>
                   {r.nodes_total > 0 && (
                     <button
                       onClick={() => onBrowseSurface(r.name)}
-                      className="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-[#1e40af] hover:underline"
+                      className="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-[#1d4f8a] hover:underline"
                     >
                       <Layers className="h-3 w-3" /> {t('btnBrowseSurface')}
                     </button>

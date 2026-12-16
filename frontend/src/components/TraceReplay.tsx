@@ -97,15 +97,15 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
   return (
     <div className="space-y-4">
       <div className="studio-card flex flex-wrap items-center justify-between gap-2.5 p-3">
-        <div className="flex flex-wrap items-center gap-1 rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 font-mono text-[10.5px]">
+        <div className="flex flex-wrap items-center gap-1 rounded-md border border-[#c4d2ce] bg-[#edf2f0] p-0.5 font-mono text-[10.5px]">
           {(['ALL', 'deep_audit', 'falsify', 'batch_triage', 'sem_bisect'] as const).map((p) => (
             <button
               key={p}
               onClick={() => setPattern(p)}
               className={`rounded px-2.5 py-1 transition ${
                 pattern === p
-                  ? 'bg-white text-[#18181b] font-semibold shadow-2xs'
-                  : 'text-[#78716c] hover:text-[#18181b]'
+                  ? 'bg-white text-[#121b1a] font-semibold shadow-2xs'
+                  : 'text-[#5f726e] hover:text-[#121b1a]'
               }`}
             >
               {p}
@@ -114,12 +114,12 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
         </div>
 
         <div className="relative">
-          <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[#8c857b]" />
+          <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[#7b8e8a]" />
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder={t('searchTracePlaceholder')}
-            className="w-60 rounded-md border border-[#d6d0c4] bg-[#faf8f4] py-1.5 pr-3 pl-8 font-mono text-xs text-[#18181b] placeholder:text-[#a8a29e] outline-none focus:border-[#18181b] focus:bg-white"
+            className="w-60 rounded-md border border-[#c4d2ce] bg-[#f8fafa] py-1.5 pr-3 pl-8 font-mono text-xs text-[#121b1a] placeholder:text-[#8fa29e] outline-none focus:border-[#121b1a] focus:bg-white"
           />
         </div>
       </div>
@@ -127,48 +127,48 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         {/* Session List */}
         <div className="studio-card flex max-h-[760px] flex-col overflow-hidden xl:col-span-4">
-          <div className="flex items-center justify-between border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
-            <span className="text-xs font-semibold text-[#18181b]">
+          <div className="flex items-center justify-between border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
+            <span className="text-xs font-semibold text-[#121b1a]">
               {t('sessionsTitle')} ({traces.length})
             </span>
-            <span className="font-mono text-[10px] text-[#8c857b]">JSONL</span>
+            <span className="font-mono text-[10px] text-[#7b8e8a]">JSONL</span>
           </div>
-          <div className="flex-1 divide-y divide-[#ece8df] overflow-y-auto">
+          <div className="flex-1 divide-y divide-[#e9efed] overflow-y-auto">
             {traces.length === 0 ? (
-              <div className="p-6 text-center text-xs text-[#78716c]">{t('noTraces')}</div>
+              <div className="p-6 text-center text-xs text-[#5f726e]">{t('noTraces')}</div>
             ) : (
               traces.map((tr) => {
                 const active = tr.session_id === selectedId;
                 const patColor =
                   tr.pattern === 'falsify'
-                    ? 'bg-[#fdf4e3] text-[#945611] border-[#ecd5a7]'
+                    ? 'bg-[#fbf1e1] text-[#925510] border-[#e8cfa3]'
                     : tr.pattern === 'deep_audit'
-                    ? 'bg-[#eef2fb] text-[#1e40af] border-[#c7d4f2]'
-                    : 'bg-[#f1efe9] text-[#57534e] border-[#dcd7cb]';
+                    ? 'bg-[#e6eff9] text-[#1d4f8a] border-[#b3cdee]'
+                    : 'bg-[#e9efed] text-[#495b58] border-[#c4d2ce]';
                 return (
                   <button
                     key={tr.session_id}
                     onClick={() => setSelectedId(tr.session_id)}
                     className={`w-full px-3.5 py-3 text-left transition ${
                       active
-                        ? 'bg-[#faf6ef] border-l-2 border-l-[#b83b24]'
-                        : 'border-l-2 border-l-transparent hover:bg-[#faf8f4]'
+                        ? 'bg-[#e2f2f0] border-l-2 border-l-[#0f665d]'
+                        : 'border-l-2 border-l-transparent hover:bg-[#f8fafa]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase ${patColor}`}>
                         T{tr.tier} · {tr.pattern}
                       </span>
-                      <span className="font-mono text-[10.5px] font-semibold text-[#9a5b13]">{fmtUsd(tr.cost_usd)}</span>
+                      <span className="font-mono text-[10.5px] font-semibold text-[#a36114]">{fmtUsd(tr.cost_usd)}</span>
                     </div>
-                    <div className="mt-1.5 truncate font-mono text-[11px] font-medium text-[#18181b]">
+                    <div className="mt-1.5 truncate font-mono text-[11px] font-medium text-[#121b1a]">
                       {tr.session_id}
                     </div>
-                    <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-[#78716c]">
+                    <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-[#5f726e]">
                       <span>
                         {tr.turns}T · {tr.tool_calls} tools · {fmtDuration(tr.duration_s)}
                       </span>
-                      <span className="text-[#157a54]">KV {(tr.cache_hit_rate * 100).toFixed(0)}%</span>
+                      <span className="text-[#147a57]">KV {(tr.cache_hit_rate * 100).toFixed(0)}%</span>
                     </div>
                   </button>
                 );
@@ -180,7 +180,7 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
         {/* Scrubber & Events */}
         <div className="space-y-4 xl:col-span-8">
           {!detail ? (
-            <div className="studio-card flex h-72 items-center justify-center text-xs text-[#78716c]">
+            <div className="studio-card flex h-72 items-center justify-center text-xs text-[#5f726e]">
               {t('selectTraceHint')}
             </div>
           ) : (
@@ -188,31 +188,31 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
               <div className="studio-card p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="font-mono text-xs font-bold text-[#18181b]">{detail.summary.session_id}</div>
-                    <div className="mt-0.5 font-mono text-[11px] text-[#78716c]">
+                    <div className="font-mono text-xs font-bold text-[#121b1a]">{detail.summary.session_id}</div>
+                    <div className="mt-0.5 font-mono text-[11px] text-[#5f726e]">
                       {detail.summary.model || 'LLM'} · {detail.summary.repo} · {detail.summary.turns} turns ·{' '}
                       {detail.summary.tool_calls} tools · {fmtDuration(detail.summary.duration_s)}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 font-mono text-[11px]">
-                    <span className="rounded border border-[#ead2a2] bg-[#fdf4e3] px-2 py-0.5 font-semibold text-[#9a5b13]">
+                    <span className="rounded border border-[#e8cfa3] bg-[#fbf1e1] px-2 py-0.5 font-semibold text-[#a36114]">
                       {fmtUsd(detail.summary.cost_usd)}
                     </span>
-                    <span className="rounded border border-[#b7dfc8] bg-[#e8f5ee] px-2 py-0.5 font-semibold text-[#156a49]">
+                    <span className="rounded border border-[#a7dfc8] bg-[#e2f4ec] px-2 py-0.5 font-semibold text-[#0f664b]">
                       KV {(detail.summary.cache_hit_rate * 100).toFixed(1)}%
                     </span>
                   </div>
                 </div>
 
                 {/* Scrubber */}
-                <div className="rounded-lg border border-[#e6e2d8] bg-[#faf8f4] p-3 space-y-2">
+                <div className="rounded-lg border border-[#d5dfdc] bg-[#f8fafa] p-3 space-y-2">
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => {
                         setPlaying(false);
                         setCursor((c) => Math.max(0, c - 1));
                       }}
-                      className="rounded border border-[#d6d0c4] bg-white p-1.5 text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
+                      className="rounded border border-[#c4d2ce] bg-white p-1.5 text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]"
                     >
                       <ChevronLeft className="h-3.5 w-3.5" />
                     </button>
@@ -221,7 +221,7 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
                         if (cursor >= detail.events.length - 1) setCursor(0);
                         setPlaying((p) => !p);
                       }}
-                      className="inline-flex items-center gap-1.5 rounded bg-[#18181b] px-3 py-1.5 text-[11px] font-semibold text-[#faf8f4] hover:bg-[#2c2a27]"
+                      className="inline-flex items-center gap-1.5 rounded bg-[#121b1a] px-3 py-1.5 text-[11px] font-semibold text-[#f8fafa] hover:bg-[#1b2e2c]"
                     >
                       {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                       {playing ? t('btnPause') : t('btnReplayAuto')}
@@ -231,7 +231,7 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
                         setPlaying(false);
                         setCursor((c) => Math.min(detail.events.length - 1, c + 1));
                       }}
-                      className="rounded border border-[#d6d0c4] bg-white p-1.5 text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
+                      className="rounded border border-[#c4d2ce] bg-white p-1.5 text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]"
                     >
                       <ChevronRight className="h-3.5 w-3.5" />
                     </button>
@@ -245,10 +245,10 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
                         setPlaying(false);
                         setCursor(Number(e.target.value));
                       }}
-                      className="flex-1 accent-[#b83b24] cursor-pointer"
+                      className="flex-1 accent-[#c23b2b] cursor-pointer"
                     />
 
-                    <span className="w-24 text-right font-mono text-[11px] text-[#57534e]">
+                    <span className="w-24 text-right font-mono text-[11px] text-[#495b58]">
                       {t('stepLabel')} {cursor + 1}/{detail.events.length}
                     </span>
                   </div>
@@ -257,7 +257,7 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
                     <svg viewBox="0 0 600 40" className="h-10 w-full">
                       <polyline
                         fill="none"
-                        stroke="#1e40af"
+                        stroke="#1d4f8a"
                         strokeWidth="1.6"
                         points={meterSeries
                           .map((m, i) => {
@@ -273,8 +273,8 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
                         const cy = 35 - (cur.cumCost / maxCost) * 28;
                         return (
                           <>
-                            <line x1={cx} y1="2" x2={cx} y2="38" stroke="#b83b24" strokeDasharray="3 2" strokeWidth="1" />
-                            <circle cx={cx} cy={cy} r="3.8" fill="#b83b24" stroke="#ffffff" strokeWidth="1.5" />
+                            <line x1={cx} y1="2" x2={cx} y2="38" stroke="#c23b2b" strokeDasharray="3 2" strokeWidth="1" />
+                            <circle cx={cx} cy={cy} r="3.8" fill="#c23b2b" stroke="#ffffff" strokeWidth="1.5" />
                           </>
                         );
                       })()}
@@ -290,9 +290,9 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
                     return (
                       <div
                         key={ev._idx}
-                        className="flex items-center justify-between rounded-md border border-[#e2ddd3] bg-[#faf8f4] px-3.5 py-2 font-mono text-[11px] text-[#57534e]"
+                        className="flex items-center justify-between rounded-md border border-[#d5dfdc] bg-[#f8fafa] px-3.5 py-2 font-mono text-[11px] text-[#495b58]"
                       >
-                        <span className="font-semibold text-[#18181b]">
+                        <span className="font-semibold text-[#121b1a]">
                           SESSION_START · Tier {ev.tier} · {ev.pattern}
                         </span>
                         <span>native_tools={String(ev.native_tools)}</span>
@@ -306,29 +306,29 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
                     const outT = Number(ev.output_tokens || 0);
                     const cachePct = inT > 0 ? (100 * caT) / inT : 0;
                     return (
-                      <div key={ev._idx} className="studio-card border-l-2 border-l-[#1e40af] p-3.5 space-y-2">
+                      <div key={ev._idx} className="studio-card border-l-2 border-l-[#1d4f8a] p-3.5 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#1e40af]">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#1d4f8a]">
                             <Cpu className="h-3.5 w-3.5" /> TURN {ev.turn} · {ev.model}
                           </span>
                           <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
                             {Number(ev.native_tool_calls || 0) > 0 && (
-                              <span className="rounded border border-[#c7d4f2] bg-[#eef2fb] px-1.5 py-0.5 font-semibold text-[#1e40af]">
+                              <span className="rounded border border-[#b3cdee] bg-[#e6eff9] px-1.5 py-0.5 font-semibold text-[#1d4f8a]">
                                 {ev.native_tool_calls}× {t('parallelTools')}
                               </span>
                             )}
-                            <span className="text-[#78716c]">
+                            <span className="text-[#5f726e]">
                               in {fmtTokens(inT)} (KV {cachePct.toFixed(0)}%) · out {fmtTokens(outT)}
                             </span>
-                            <span className="font-semibold text-[#9a5b13]">{fmtUsd(ev.cost_usd)}</span>
+                            <span className="font-semibold text-[#a36114]">{fmtUsd(ev.cost_usd)}</span>
                           </div>
                         </div>
                         {ev.content && (
                           <details open={ev._idx === cursor}>
-                            <summary className="cursor-pointer font-mono text-[10.5px] text-[#78716c] hover:text-[#18181b]">
+                            <summary className="cursor-pointer font-mono text-[10.5px] text-[#5f726e] hover:text-[#121b1a]">
                               {t('modelResponse')} ({ev.content.length} {t('chars')})
                             </summary>
-                            <pre className="mt-2 max-h-60 overflow-auto rounded-md border border-[#2e2c28] bg-[#1b1a18] p-3 font-mono text-[11px] leading-relaxed text-[#ece8df] whitespace-pre-wrap">
+                            <pre className="mt-2 max-h-60 overflow-auto rounded-md border border-[#1b2e2c] bg-[#131b1a] p-3 font-mono text-[11px] leading-relaxed text-[#e9efed] whitespace-pre-wrap">
                               {ev.content}
                             </pre>
                           </details>
@@ -341,18 +341,18 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
                     return (
                       <div
                         key={ev._idx}
-                        className="ml-5 rounded-md border border-[#e2ddd3] bg-[#faf8f4] p-3 font-mono text-[11px] space-y-1.5"
+                        className="ml-5 rounded-md border border-[#d5dfdc] bg-[#f8fafa] p-3 font-mono text-[11px] space-y-1.5"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#18181b]">
-                            <Wrench className="h-3 w-3 text-[#b83b24]" /> {ev.tool}
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#121b1a]">
+                            <Wrench className="h-3 w-3 text-[#c23b2b]" /> {ev.tool}
                           </span>
-                          <span className="text-[10px] text-[#78716c] break-all">
+                          <span className="text-[10px] text-[#5f726e] break-all">
                             {JSON.stringify(ev.args || {}).slice(0, 120)}
                           </span>
                         </div>
                         {ev.result_preview && (
-                          <pre className="max-h-40 overflow-auto rounded border border-[#2e2c28] bg-[#1b1a18] p-2.5 text-[10.5px] text-[#e5e0d6] whitespace-pre-wrap">
+                          <pre className="max-h-40 overflow-auto rounded border border-[#1b2e2c] bg-[#131b1a] p-2.5 text-[10.5px] text-[#d5dfdc] whitespace-pre-wrap">
                             {ev.result_preview}
                           </pre>
                         )}
@@ -364,7 +364,7 @@ export function TraceReplay({ ws, initialSessionId }: Props) {
                     return (
                       <div
                         key={ev._idx}
-                        className="flex items-center justify-between rounded-md border border-[#b7dfc8] bg-[#e8f5ee] px-3.5 py-2 font-mono text-[11px] text-[#156a49]"
+                        className="flex items-center justify-between rounded-md border border-[#a7dfc8] bg-[#e2f4ec] px-3.5 py-2 font-mono text-[11px] text-[#0f664b]"
                       >
                         <span className="font-semibold">
                           SESSION_END · {ev.turns_used} turns · {ev.tool_calls_count} tools

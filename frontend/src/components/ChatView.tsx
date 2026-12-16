@@ -421,44 +421,44 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
   const quickCommands = isZh
     ? [
         {
-          icon: <ShieldCheck className="h-3.5 w-3.5 text-[#157a54]" />,
+          icon: <ShieldCheck className="h-3.5 w-3.5 text-[#147a57]" />,
           title: '全局态势盘点',
           prompt: '帮我汇总当前所有任务状态、环境就绪情况以及最新高优先级存活漏洞 Top 5',
         },
         {
-          icon: <Swords className="h-3.5 w-3.5 text-[#b83b24]" />,
+          icon: <Swords className="h-3.5 w-3.5 text-[#0f665d]" />,
           title: '赛场实况与出击建议',
           prompt: '查看当前赛场实时排名和还有余分的题目，推荐我下一步优先打哪一道题',
         },
         {
-          icon: <Sparkles className="h-3.5 w-3.5 text-[#1e40af]" />,
+          icon: <Sparkles className="h-3.5 w-3.5 text-[#1d4f8a]" />,
           title: '一键发起审计任务',
           prompt: '帮我发起一个 arkcompiler_ets_runtime 的 0day 深度挖掘任务，子目录选 ecmascript/containers',
         },
         {
-          icon: <FolderGit2 className="h-3.5 w-3.5 text-[#9a5b13]" />,
+          icon: <FolderGit2 className="h-3.5 w-3.5 text-[#a36114]" />,
           title: '代码仓与版本管理',
           prompt: '列出当前已配置的代码仓资产和本地源码版本配置，检查有没有缺失仓库',
         },
       ]
     : [
         {
-          icon: <ShieldCheck className="h-3.5 w-3.5 text-[#157a54]" />,
+          icon: <ShieldCheck className="h-3.5 w-3.5 text-[#147a57]" />,
           title: 'Global Operations Brief',
           prompt: 'Summarize all active/recent tasks, environment readiness, and top 5 survived findings.',
         },
         {
-          icon: <Swords className="h-3.5 w-3.5 text-[#b83b24]" />,
+          icon: <Swords className="h-3.5 w-3.5 text-[#0f665d]" />,
           title: 'Live Contest Strategy',
           prompt: 'Check live contest standings and unsolved challenges, and recommend the best next target.',
         },
         {
-          icon: <Sparkles className="h-3.5 w-3.5 text-[#1e40af]" />,
+          icon: <Sparkles className="h-3.5 w-3.5 text-[#1d4f8a]" />,
           title: 'Launch Audit Task',
           prompt: 'Start a 0day audit task on arkcompiler_ets_runtime subdir ecmascript/containers.',
         },
         {
-          icon: <FolderGit2 className="h-3.5 w-3.5 text-[#9a5b13]" />,
+          icon: <FolderGit2 className="h-3.5 w-3.5 text-[#a36114]" />,
           title: 'Repo & Profile Check',
           prompt: 'List all configured repositories and local source profiles, flagging any missing repos.',
         },
@@ -472,8 +472,8 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
         key={c.chat_id}
         className={`group relative rounded-lg px-2.5 py-2 transition ${
           isSel
-            ? 'bg-white border border-[#dcd7cb] shadow-2xs'
-            : 'border border-transparent hover:bg-[#efece4]'
+            ? 'bg-white border border-[#c4d2ce] shadow-2xs'
+            : 'border border-transparent hover:bg-[#e9efed]'
         }`}
       >
         {isRenaming ? (
@@ -487,7 +487,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                 if (e.key === 'Escape') setRenamingId(null);
               }}
               onBlur={() => void handleRenameCommit(c.chat_id)}
-              className="w-full rounded border border-[#18181b] bg-white px-1.5 py-0.5 text-xs text-[#18181b]"
+              className="w-full rounded border border-[#121b1a] bg-white px-1.5 py-0.5 text-xs text-[#121b1a]"
             />
           </div>
         ) : (
@@ -497,10 +497,10 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
             className="w-full text-left pr-8"
           >
             <div className="flex items-center gap-1.5">
-              {c.pinned && <Pin className="h-2.5 w-2.5 shrink-0 text-[#b83b24]" />}
-              <span className="truncate text-xs font-semibold text-[#18181b]">{c.title}</span>
+              {c.pinned && <Pin className="h-2.5 w-2.5 shrink-0 text-[#0f665d]" />}
+              <span className="truncate text-xs font-semibold text-[#121b1a]">{c.title}</span>
             </div>
-            <div className="mt-0.5 flex items-center justify-between gap-1 text-[10.5px] text-[#8c857b]">
+            <div className="mt-0.5 flex items-center justify-between gap-1 text-[10.5px] text-[#7b8e8a]">
               <span className="truncate">{c.preview || (isZh ? '暂无消息' : 'Empty thread')}</span>
               <span className="shrink-0 font-mono text-[9.5px]">{fmtAgo(c.updated_at)}</span>
             </div>
@@ -529,10 +529,10 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
             }}
             className={`absolute right-1.5 top-2 rounded-md p-1 transition ${
               menuState?.chatId === c.chat_id
-                ? 'bg-[#e6e2d8] text-[#18181b] opacity-100'
+                ? 'bg-[#d5dfdc] text-[#121b1a] opacity-100'
                 : isSel
-                ? 'text-[#78716c] opacity-80 hover:bg-[#efece4] hover:text-[#18181b] hover:opacity-100'
-                : 'text-[#8c857b] opacity-40 group-hover:opacity-100 hover:bg-[#e6e2d8] hover:text-[#18181b]'
+                ? 'text-[#5f726e] opacity-80 hover:bg-[#e9efed] hover:text-[#121b1a] hover:opacity-100'
+                : 'text-[#7b8e8a] opacity-40 group-hover:opacity-100 hover:bg-[#d5dfdc] hover:text-[#121b1a]'
             }`}
           >
             <MoreHorizontal className="h-4 w-4" />
@@ -547,16 +547,16 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
   return (
     <div className="studio-card grid h-[calc(100vh-148px)] min-h-[620px] grid-cols-1 overflow-hidden lg:grid-cols-12">
       {/* Left Conversation Rail (3 cols) */}
-      <div className="flex flex-col border-b border-[#e2ddd3] bg-[#faf8f4] lg:col-span-3 lg:border-b-0 lg:border-r">
-        <div className="flex items-center justify-between gap-2 border-b border-[#e2ddd3] p-3">
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#18181b]">
-            <MessageSquare className="h-3.5 w-3.5 text-[#b83b24]" />
+      <div className="flex flex-col border-b border-[#d5dfdc] bg-[#f8fafa] lg:col-span-3 lg:border-b-0 lg:border-r">
+        <div className="flex items-center justify-between gap-2 border-b border-[#d5dfdc] p-3">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#121b1a]">
+            <MessageSquare className="h-3.5 w-3.5 text-[#0f665d]" />
             {isZh ? '总控会话' : 'Sessions'}
           </span>
           <button
             type="button"
             onClick={() => void handleNewChat()}
-            className="inline-flex items-center gap-1 rounded-md bg-[#18181b] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#2c2a27] transition"
+            className="inline-flex items-center gap-1 rounded-md bg-[#121b1a] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#1b2e2c] transition"
           >
             <Plus className="h-3 w-3" />
             {isZh ? '新对话' : 'New'}
@@ -565,14 +565,14 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
 
         <div className="flex-1 space-y-3 overflow-y-auto p-2">
           {loadingList ? (
-            <div className="p-4 text-center text-xs text-[#8c857b]">
+            <div className="p-4 text-center text-xs text-[#7b8e8a]">
               {isZh ? '加载对话列表...' : 'Loading...'}
             </div>
           ) : (
             <>
               {pinnedChats.length > 0 && (
                 <div className="space-y-1">
-                  <div className="px-2 text-[10px] font-semibold uppercase tracking-wide text-[#8c857b]">
+                  <div className="px-2 text-[10px] font-semibold uppercase tracking-wide text-[#7b8e8a]">
                     {isZh ? '置顶对话' : 'Pinned'}
                   </div>
                   {pinnedChats.map(renderChatRow)}
@@ -580,7 +580,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
               )}
               <div className="space-y-1">
                 {pinnedChats.length > 0 && (
-                  <div className="px-2 text-[10px] font-semibold uppercase tracking-wide text-[#8c857b]">
+                  <div className="px-2 text-[10px] font-semibold uppercase tracking-wide text-[#7b8e8a]">
                     {isZh ? '近期对话' : 'Recent'}
                   </div>
                 )}
@@ -591,12 +591,12 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
         </div>
 
         {/* Live Agent Runtime Strip */}
-        <div className="border-t border-[#e2ddd3] bg-[#f4f2ec] px-3 py-2.5 font-mono text-[10.5px] text-[#57534e] space-y-1">
+        <div className="border-t border-[#d5dfdc] bg-[#f2f5f4] px-3 py-2.5 font-mono text-[10.5px] text-[#495b58] space-y-1">
           <div className="flex items-center justify-between">
             <span>{isZh ? '运行中任务' : 'Running'}</span>
             <span
               className={`font-bold ${
-                (dashboard?.stats.running_tasks || 0) > 0 ? 'text-[#157a54]' : 'text-[#18181b]'
+                (dashboard?.stats.running_tasks || 0) > 0 ? 'text-[#147a57]' : 'text-[#121b1a]'
               }`}
             >
               {dashboard?.stats.running_tasks || 0} / {dashboard?.stats.total_campaigns || 0}
@@ -604,11 +604,11 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
           </div>
           <div className="flex items-center justify-between">
             <span>{isZh ? '累计存活漏洞' : 'Survived'}</span>
-            <span className="font-bold text-[#157a54]">{dashboard?.stats.total_survived || 0}</span>
+            <span className="font-bold text-[#147a57]">{dashboard?.stats.total_survived || 0}</span>
           </div>
           <div className="flex items-center justify-between">
             <span>{isZh ? '当前主模型' : 'Model'}</span>
-            <span className="truncate max-w-[120px] font-semibold text-[#18181b]">
+            <span className="truncate max-w-[120px] font-semibold text-[#121b1a]">
               {dashboard?.readiness.model || 'GLM-5.3-Flash'}
             </span>
           </div>
@@ -618,21 +618,21 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
       {/* Right Main Commander Conversation Pane (9 cols) */}
       <div className="flex min-h-0 flex-col bg-white lg:col-span-9">
         {/* Chat Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#18181b] text-[#faf8f4]">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#121b1a] text-[#f8fafa]">
               <Bot className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="truncate text-xs font-bold text-[#18181b]">
+              <div className="truncate text-xs font-bold text-[#121b1a]">
                 {activeChat?.title || (isZh ? 'ArkHound 全局总控对话' : 'ArkHound Global Commander')}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#78716c]">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#5f726e]">
                 {(isZh
                   ? ['任务调度', '漏洞处置', '源码检索', '赛题提交', '系统配置']
                   : ['Tasks', 'Findings', 'Source Code', 'Contest', 'Settings']
                 ).map((cap) => (
-                  <span key={cap} className="rounded bg-[#ece8df] px-1.5 py-0.25 text-[#57534e]">
+                  <span key={cap} className="rounded bg-[#e9efed] px-1.5 py-0.25 text-[#495b58]">
                     {cap}
                   </span>
                 ))}
@@ -644,7 +644,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
             type="button"
             disabled={streaming || messages.length === 0}
             onClick={() => void handleClearChat()}
-            className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2.5 py-1 text-[11px] font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b] disabled:opacity-45"
+            className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-white px-2.5 py-1 text-[11px] font-medium text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a] disabled:opacity-45"
           >
             <Eraser className="h-3 w-3" />
             {isZh ? '清空记录' : 'Clear'}
@@ -654,20 +654,20 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
         {/* Message Stream */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           {loadingMsgs ? (
-            <div className="flex h-full items-center justify-center text-xs text-[#8c857b]">
+            <div className="flex h-full items-center justify-center text-xs text-[#7b8e8a]">
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               {isZh ? '正在读取历史会话...' : 'Loading messages...'}
             </div>
           ) : messages.length === 0 && !streaming ? (
             <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center space-y-5 py-6">
               <div className="text-center space-y-1.5">
-                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#18181b] text-[#faf8f4] shadow-xs">
+                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#121b1a] text-[#f8fafa] shadow-xs">
                   <Bot className="h-6 w-6" />
                 </div>
-                <h3 className="font-editorial text-lg font-bold text-[#18181b]">
+                <h3 className="font-editorial text-lg font-bold text-[#121b1a]">
                   {isZh ? 'ArkHound 全局总控 Agent' : 'ArkHound Global Commander'}
                 </h3>
-                <p className="text-xs text-[#78716c]">
+                <p className="text-xs text-[#5f726e]">
                   {isZh
                     ? '直接用自然语言指挥整个控制台：发起/停止/继续任何编号任务、查漏洞、跑反证与 L2/L3 探索、读源码、看排行榜或改模型配置。'
                     : 'Control every part of ArkHound in natural language: tasks, findings, refalsify, L2/L3 exploration, source code, contest ops, and settings.'}
@@ -680,13 +680,13 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                     key={qc.title}
                     type="button"
                     onClick={() => void sendMessage(qc.prompt)}
-                    className="rounded-lg border border-[#e2ddd3] bg-[#faf8f4] p-3 text-left transition hover:border-[#18181b] hover:bg-white"
+                    className="rounded-lg border border-[#d5dfdc] bg-[#f8fafa] p-3 text-left transition hover:border-[#121b1a] hover:bg-white"
                   >
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#18181b]">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#121b1a]">
                       {qc.icon}
                       <span>{qc.title}</span>
                     </div>
-                    <div className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[#57534e]">
+                    <div className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[#495b58]">
                       {qc.prompt}
                     </div>
                   </button>
@@ -708,7 +708,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                 if (isUser) {
                   return (
                     <div key={m.msg_id} className="flex justify-end">
-                      <div className="max-w-[82%] rounded-xl rounded-tr-xs bg-[#18181b] px-4 py-2.5 text-[13px] leading-relaxed text-[#faf8f4] whitespace-pre-wrap">
+                      <div className="max-w-[82%] rounded-xl rounded-tr-xs bg-[#121b1a] px-4 py-2.5 text-[13px] leading-relaxed text-[#f8fafa] whitespace-pre-wrap">
                         {m.content}
                       </div>
                     </div>
@@ -717,19 +717,19 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
 
                 return (
                   <div key={m.msg_id} className="flex items-start gap-2.5">
-                    <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#d6d0c4] bg-[#faf8f4] text-[#18181b]">
+                    <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#c4d2ce] bg-[#f8fafa] text-[#121b1a]">
                       <Bot className="h-4 w-4" />
                     </div>
                     <div className="min-w-0 flex-1 space-y-2">
                       {/* Collapsible Execution Trace */}
                       {hasTrace && (
-                        <div className="rounded-lg border border-[#e6e2d8] bg-[#faf8f4] overflow-hidden">
+                        <div className="rounded-lg border border-[#d5dfdc] bg-[#f8fafa] overflow-hidden">
                           <button
                             type="button"
                             onClick={() =>
                               setExpandedTraces((prev) => ({ ...prev, [m.msg_id]: !prev[m.msg_id] }))
                             }
-                            className="flex w-full items-center justify-between px-3 py-1.5 text-[11px] font-medium text-[#57534e] hover:bg-[#f2efe8]"
+                            className="flex w-full items-center justify-between px-3 py-1.5 text-[11px] font-medium text-[#495b58] hover:bg-[#edf2f0]"
                           >
                             <span className="inline-flex items-center gap-1.5">
                               {traceOpen ? (
@@ -737,25 +737,25 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                               ) : (
                                 <ChevronRight className="h-3.5 w-3.5" />
                               )}
-                              <Wrench className="h-3 w-3 text-[#1e40af]" />
+                              <Wrench className="h-3 w-3 text-[#1d4f8a]" />
                               {isZh
                                 ? `已调用 ${tools.length} 个控制工具${thoughts.length > 0 ? ` · ${thoughts.length} 步思考` : ''}`
                                 : `Executed ${tools.length} tool(s)`}
                             </span>
-                            <span className="font-mono text-[10px] text-[#8c857b]">
+                            <span className="font-mono text-[10px] text-[#7b8e8a]">
                               {tools.map((tc) => toolDisplayName(tc.tool, isZh)).slice(0, 3).join(' · ')}
                               {tools.length > 3 ? ` +${tools.length - 3}` : ''}
                             </span>
                           </button>
 
                           {traceOpen && (
-                            <div className="border-t border-[#e6e2d8] bg-white p-2.5 space-y-2 text-[11px]">
+                            <div className="border-t border-[#d5dfdc] bg-white p-2.5 space-y-2 text-[11px]">
                               {thoughts.map((th, idx) => (
                                 <div
                                   key={`th-${idx}`}
-                                  className="rounded border border-[#ece8df] bg-[#faf8f4] px-2.5 py-1.5 text-[#57534e]"
+                                  className="rounded border border-[#e9efed] bg-[#f8fafa] px-2.5 py-1.5 text-[#495b58]"
                                 >
-                                  <div className="font-mono text-[10px] font-semibold text-[#8c857b]">
+                                  <div className="font-mono text-[10px] font-semibold text-[#7b8e8a]">
                                     思考 #{th.turn || idx + 1}
                                   </div>
                                   <div className="mt-0.5 whitespace-pre-wrap">{th.text}</div>
@@ -764,18 +764,18 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                               {tools.map((tc, idx) => (
                                 <div
                                   key={`tc-${idx}`}
-                                  className="rounded border border-[#e2ddd3] bg-[#faf8f4] px-2.5 py-1.5 space-y-1"
+                                  className="rounded border border-[#d5dfdc] bg-[#f8fafa] px-2.5 py-1.5 space-y-1"
                                 >
                                   <div className="flex items-center justify-between gap-2 font-mono text-[10.5px]">
-                                    <span className="font-bold text-[#1e40af]">
+                                    <span className="font-bold text-[#1d4f8a]">
                                       {toolDisplayName(tc.tool, isZh)} ({tc.tool})
                                     </span>
-                                    <span className="truncate max-w-[280px] text-[#78716c]">
+                                    <span className="truncate max-w-[280px] text-[#5f726e]">
                                       {JSON.stringify(tc.args)}
                                     </span>
                                   </div>
                                   {tc.preview && (
-                                    <pre className="max-h-28 overflow-auto rounded bg-white p-1.5 font-mono text-[10px] text-[#44403c] whitespace-pre-wrap">
+                                    <pre className="max-h-28 overflow-auto rounded bg-white p-1.5 font-mono text-[10px] text-[#374744] whitespace-pre-wrap">
                                       {tc.preview}
                                     </pre>
                                   )}
@@ -787,12 +787,12 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                       )}
 
                       {/* Main Answer Body */}
-                      <div className="rounded-xl rounded-tl-xs border border-[#e6e2d8] bg-white px-4 py-3 shadow-2xs">
+                      <div className="rounded-xl rounded-tl-xs border border-[#d5dfdc] bg-white px-4 py-3 shadow-2xs">
                         <MarkdownContent content={m.content} />
 
                         {/* Interactive Action Chips */}
                         {actions.length > 0 && (
-                          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#f0ede5] pt-2.5">
+                          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#e9efed] pt-2.5">
                             {actions.map((act, idx) => {
                               if (act.type === 'open_task' && act.ws_id) {
                                 return (
@@ -800,7 +800,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                                     key={idx}
                                     type="button"
                                     onClick={() => onOpenTask(act.ws_id!, act.task_id)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-[#18181b] bg-[#18181b] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#2c2a27]"
+                                    className="inline-flex items-center gap-1 rounded-md border border-[#121b1a] bg-[#121b1a] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#1b2e2c]"
                                   >
                                     {act.label || `打开任务 ${act.task_id}`}
                                     <ArrowUpRight className="h-3 w-3" />
@@ -813,7 +813,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                                     key={idx}
                                     type="button"
                                     onClick={() => onOpenFinding(act.ws_id!, act.finding_id!)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-[#c7d4f2] bg-[#eef2fb] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#1e40af] hover:bg-[#dfe8fa]"
+                                    className="inline-flex items-center gap-1 rounded-md border border-[#b3cdee] bg-[#e6eff9] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#1d4f8a] hover:bg-[#dce9f7]"
                                   >
                                     {act.label || act.finding_id}
                                     <ArrowUpRight className="h-3 w-3" />
@@ -828,7 +828,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
 
                       {/* Subtle Meta Footer */}
                       {(m.model || m.cost_usd !== undefined) && (
-                        <div className="flex flex-wrap items-center gap-2 px-1 font-mono text-[10px] text-[#8c857b]">
+                        <div className="flex flex-wrap items-center gap-2 px-1 font-mono text-[10px] text-[#7b8e8a]">
                           {m.model && <span>{m.model}</span>}
                           {m.latency_ms ? <span>· {(m.latency_ms / 1000).toFixed(1)}s</span> : null}
                           {m.cost_usd !== undefined ? <span>· {fmtUsd(m.cost_usd)}</span> : null}
@@ -842,11 +842,11 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
               {/* Live Streaming Execution Card */}
               {streaming && (
                 <div className="flex items-start gap-2.5">
-                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#1e40af] text-white">
+                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#1d4f8a] text-white">
                     <Loader2 className="h-4 w-4 animate-spin" />
                   </div>
-                  <div className="min-w-0 flex-1 rounded-xl border border-[#c7d4f2] bg-[#f6f8fe] p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between text-xs font-semibold text-[#1e3a8a]">
+                  <div className="min-w-0 flex-1 rounded-xl border border-[#b3cdee] bg-[#f0f5fc] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs font-semibold text-[#174072]">
                       <span className="inline-flex items-center gap-1.5">
                         <Sparkles className="h-3.5 w-3.5" />
                         {liveStatus || (isZh ? '全局总控 Agent 思考中...' : 'Thinking...')}
@@ -858,7 +858,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                         {liveThinking.map((th, idx) => (
                           <div
                             key={idx}
-                            className="rounded border border-[#dce4f8] bg-white/85 px-2.5 py-1.5 text-[11.5px] text-[#334155] whitespace-pre-wrap"
+                            className="rounded border border-[#d4e4f5] bg-white/85 px-2.5 py-1.5 text-[11.5px] text-[#334155] whitespace-pre-wrap"
                           >
                             {th.text}
                           </div>
@@ -871,17 +871,17 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                         {liveTools.map((lt) => (
                           <div
                             key={lt.id}
-                            className="flex items-center justify-between gap-2 rounded border border-[#dce4f8] bg-white px-2.5 py-1.5 font-mono text-[11px]"
+                            className="flex items-center justify-between gap-2 rounded border border-[#d4e4f5] bg-white px-2.5 py-1.5 font-mono text-[11px]"
                           >
-                            <span className="inline-flex items-center gap-1.5 text-[#18181b]">
+                            <span className="inline-flex items-center gap-1.5 text-[#121b1a]">
                               {lt.status === 'running' ? (
-                                <Loader2 className="h-3 w-3 animate-spin text-[#1e40af]" />
+                                <Loader2 className="h-3 w-3 animate-spin text-[#1d4f8a]" />
                               ) : (
-                                <Check className="h-3 w-3 text-[#157a54]" />
+                                <Check className="h-3 w-3 text-[#147a57]" />
                               )}
                               <span className="font-semibold">{toolDisplayName(lt.tool, isZh)}</span>
                             </span>
-                            <span className="truncate max-w-[300px] text-[10px] text-[#78716c]">
+                            <span className="truncate max-w-[300px] text-[10px] text-[#5f726e]">
                               {JSON.stringify(lt.args)}
                             </span>
                           </div>
@@ -893,7 +893,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
               )}
 
               {errorMsg && (
-                <div className="rounded-lg border border-[#ecc3b8] bg-[#fbece8] px-3.5 py-2 text-xs text-[#a6341f]">
+                <div className="rounded-lg border border-[#edb9b3] bg-[#fceae8] px-3.5 py-2 text-xs text-[#a42f22]">
                   {errorMsg}
                 </div>
               )}
@@ -903,8 +903,8 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
         </div>
 
         {/* Bottom Composer */}
-        <div className="border-t border-[#e2ddd3] bg-[#faf8f4] p-3">
-          <div className="rounded-lg border border-[#d6d0c4] bg-white p-2 focus-within:border-[#18181b] transition">
+        <div className="border-t border-[#d5dfdc] bg-[#f8fafa] p-3">
+          <div className="rounded-lg border border-[#c4d2ce] bg-white p-2 focus-within:border-[#121b1a] transition">
             <textarea
               rows={2}
               value={draft}
@@ -920,15 +920,15 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                   ? '输入指令管理整个 ArkHound（例如：“把 #17 继续深挖 +10”、“发起 sensors_medical_sensor 的 0day 挖掘”、“查看未解赛题”）… Enter 发送'
                   : 'Command ArkHound (e.g. "continue task #17 +10", "audit sensors_medical_sensor", "show live contest")... Enter to send'
               }
-              className="w-full resize-none bg-transparent px-1.5 py-1 text-xs leading-relaxed text-[#18181b] placeholder:text-[#a8a29e] focus:outline-none"
+              className="w-full resize-none bg-transparent px-1.5 py-1 text-xs leading-relaxed text-[#121b1a] placeholder:text-[#8fa29e] focus:outline-none"
             />
-            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-[#f0ede5] pt-1.5">
-              <div className="flex items-center gap-2 text-[11px] text-[#78716c]">
+            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-[#e9efed] pt-1.5">
+              <div className="flex items-center gap-2 text-[11px] text-[#5f726e]">
                 <select
                   value={selectedModel}
                   onChange={(e) => setSelectedModel(e.target.value)}
                   title={isZh ? '选择对话模型' : 'Select model'}
-                  className="rounded border border-[#dcd7cb] bg-[#faf8f4] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[#18181b]"
+                  className="rounded border border-[#c4d2ce] bg-[#f8fafa] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[#121b1a]"
                 >
                   {availableModels.map((m) => (
                     <option key={m} value={m}>
@@ -936,7 +936,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                     </option>
                   ))}
                 </select>
-                <span className="hidden sm:inline text-[10.5px] text-[#8c857b]">
+                <span className="hidden sm:inline text-[10.5px] text-[#7b8e8a]">
                   {isZh ? 'Enter 发送 · Shift+Enter 换行' : 'Enter send · Shift+Enter newline'}
                 </span>
               </div>
@@ -945,7 +945,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                 <button
                   type="button"
                   onClick={handleStopStream}
-                  className="inline-flex items-center gap-1 rounded-md bg-[#b83b24] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#992d19]"
+                  className="inline-flex items-center gap-1 rounded-md bg-[#c23b2b] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#93271c]"
                 >
                   <Square className="h-3 w-3" />
                   {isZh ? '中止' : 'Stop'}
@@ -955,7 +955,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
                   type="button"
                   disabled={!draft.trim()}
                   onClick={() => void sendMessage()}
-                  className="inline-flex items-center gap-1 rounded-md bg-[#18181b] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#2c2a27] disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-md bg-[#121b1a] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1b2e2c] disabled:opacity-40"
                 >
                   <Send className="h-3.5 w-3.5" />
                   {isZh ? '发送' : 'Send'}
@@ -971,7 +971,7 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
         <div
           ref={menuRef}
           style={{ top: menuState.top, left: menuState.left }}
-          className="fixed z-50 w-[148px] overflow-hidden rounded-xl border border-[#e2ddd3] bg-white py-1 shadow-lg"
+          className="fixed z-50 w-[148px] overflow-hidden rounded-xl border border-[#d5dfdc] bg-white py-1 shadow-lg"
         >
           <button
             type="button"
@@ -980,9 +980,9 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
               setRenameVal(menuTargetChat.title);
               setMenuState(null);
             }}
-            className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-[#18181b] hover:bg-[#f4f2ec] transition"
+            className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-[#121b1a] hover:bg-[#f2f5f4] transition"
           >
-            <Pencil className="h-3.5 w-3.5 text-[#57534e]" />
+            <Pencil className="h-3.5 w-3.5 text-[#495b58]" />
             <span>{isZh ? '重命名' : 'Rename'}</span>
           </button>
 
@@ -992,19 +992,19 @@ export function ChatView({ health, dashboard, onOpenTask, onOpenFinding, onRefre
               setMenuState(null);
               void handleTogglePin(menuTargetChat);
             }}
-            className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-[#18181b] hover:bg-[#f4f2ec] transition"
+            className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-[#121b1a] hover:bg-[#f2f5f4] transition"
           >
             {menuTargetChat.pinned ? (
-              <PinOff className="h-3.5 w-3.5 text-[#57534e]" />
+              <PinOff className="h-3.5 w-3.5 text-[#495b58]" />
             ) : (
-              <Pin className="h-3.5 w-3.5 text-[#57534e]" />
+              <Pin className="h-3.5 w-3.5 text-[#495b58]" />
             )}
             <span>
               {menuTargetChat.pinned ? (isZh ? '取消置顶' : 'Unpin') : isZh ? '置顶' : 'Pin'}
             </span>
           </button>
 
-          <div className="my-1 border-t border-[#ece8df]" />
+          <div className="my-1 border-t border-[#e9efed]" />
 
           <button
             type="button"

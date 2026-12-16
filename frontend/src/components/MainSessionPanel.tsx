@@ -69,31 +69,31 @@ function ToolTraceAccordion({
   if (!tools.length && !thoughtCount) return null;
 
   return (
-    <div className="mb-2.5 rounded-md border border-[#e6e2d8] bg-[#faf8f4]">
+    <div className="mb-2.5 rounded-md border border-[#d5dfdc] bg-[#f8fafa]">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left font-mono text-[11px] text-[#57534e] hover:text-[#18181b]"
+        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left font-mono text-[11px] text-[#495b58] hover:text-[#121b1a]"
       >
         <span className="inline-flex items-center gap-1.5">
           {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          <Wrench className="h-3 w-3 text-[#1e40af]" />
+          <Wrench className="h-3 w-3 text-[#1d4f8a]" />
           <span>
             {isZh
               ? `思考与执行过程（${tools.length} 次工具调用${thoughtCount ? ` · ${thoughtCount} 段推演` : ''}）`
               : `Reasoning & Tools (${tools.length} tool call(s))`}
           </span>
         </span>
-        <span className="text-[10.5px] text-[#8c857b]">
+        <span className="text-[10.5px] text-[#7b8e8a]">
           {latencyMs ? `${(latencyMs / 1000).toFixed(1)}s` : ''}
           {costUsd !== undefined ? ` · ${fmtUsd(costUsd)}` : ''}
         </span>
       </button>
       {open && (
-        <div className="divide-y divide-[#ece8df] border-t border-[#e6e2d8] px-3 py-1.5 font-mono text-[10.5px]">
+        <div className="divide-y divide-[#e9efed] border-t border-[#d5dfdc] px-3 py-1.5 font-mono text-[10.5px]">
           {(thinkingSteps || []).map((st, idx) => (
-            <div key={`th-${idx}`} className="py-1.5 text-[#57534e]">
-              <div className="mb-0.5 inline-flex items-center gap-1 font-semibold text-[#9a5b13]">
+            <div key={`th-${idx}`} className="py-1.5 text-[#495b58]">
+              <div className="mb-0.5 inline-flex items-center gap-1 font-semibold text-[#a36114]">
                 <Brain className="h-3 w-3" />
                 {isZh ? `第 ${st.turn || idx + 1} 轮思考` : `Turn ${st.turn || idx + 1} Thought`}
               </div>
@@ -103,13 +103,13 @@ function ToolTraceAccordion({
           {tools.map((tc, i) => (
             <div key={i} className="py-1.5">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="rounded bg-[#eef2fb] px-1.5 py-0.5 font-semibold text-[#1e40af]">
+                <span className="rounded bg-[#e6eff9] px-1.5 py-0.5 font-semibold text-[#1d4f8a]">
                   {tc.tool}
                 </span>
-                <span className="truncate text-[#57534e]">{JSON.stringify(tc.args)}</span>
+                <span className="truncate text-[#495b58]">{JSON.stringify(tc.args)}</span>
               </div>
               {tc.preview && (
-                <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap rounded bg-white p-2 text-[10px] text-[#44403c] border border-[#ece8df]">
+                <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap rounded bg-white p-2 text-[10px] text-[#374744] border border-[#e9efed]">
                   {tc.preview}
                 </pre>
               )}
@@ -354,17 +354,17 @@ export function MainSessionPanel({
   return (
     <div className="studio-card flex h-[660px] flex-col overflow-hidden">
       {/* Top Coordinator Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2ddd3] bg-[#faf8f4] px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d5dfdc] bg-[#f8fafa] px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#18181b]">
-            <Compass className="h-4 w-4 text-[#b83b24]" />
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#121b1a]">
+            <Compass className="h-4 w-4 text-[#0f665d]" />
             {isZh ? '任务主会话 · 主控审计官' : 'Task Main Session · Coordinator'}
           </span>
           <span
             className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] ${
               sourceEnabled
-                ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49]'
-                : 'border-[#dcd7cb] bg-white text-[#78716c]'
+                ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
+                : 'border-[#c4d2ce] bg-white text-[#5f726e]'
             }`}
           >
             <Code2 className="h-3 w-3" />
@@ -377,9 +377,9 @@ export function MainSessionPanel({
               : 'StateDB Only'}
           </span>
           {brief && (
-            <span className="font-mono text-[11px] text-[#78716c]">
+            <span className="font-mono text-[11px] text-[#5f726e]">
               {brief.covered_nodes}/{brief.total_nodes} {isZh ? '已审' : 'audited'} ·{' '}
-              <strong className="text-[#157a54]">{brief.survived_count} SURVIVED</strong> · {brief.worker_count}{' '}
+              <strong className="text-[#147a57]">{brief.survived_count} SURVIVED</strong> · {brief.worker_count}{' '}
               Workers · {fmtUsd(brief.total_cost_usd)}
             </span>
           )}
@@ -389,7 +389,7 @@ export function MainSessionPanel({
           <button
             onClick={loadSession}
             disabled={loading}
-            className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2 py-1 text-[11px] font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
+            className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-white px-2 py-1 text-[11px] font-medium text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]"
           >
             <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
             {isZh ? '刷新态势' : 'Refresh'}
@@ -398,7 +398,7 @@ export function MainSessionPanel({
             <button
               onClick={handleClear}
               disabled={sending}
-              className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2 py-1 text-[11px] font-medium text-[#78716c] hover:border-[#b83b24] hover:text-[#b83b24]"
+              className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-white px-2 py-1 text-[11px] font-medium text-[#5f726e] hover:border-[#0f665d] hover:text-[#0f665d]"
             >
               <Trash2 className="h-3 w-3" />
               {isZh ? '清空对话' : 'Clear'}
@@ -408,13 +408,13 @@ export function MainSessionPanel({
       </div>
 
       {/* Scrollable Conversation Thread */}
-      <div className="flex-1 space-y-4 overflow-y-auto bg-[#f9f7f2] px-5 py-4">
+      <div className="flex-1 space-y-4 overflow-y-auto bg-[#f5f8f7] px-5 py-4">
         {/* Live Zero-Token Coordinator Opening Brief */}
         {brief && (
-          <div className="rounded-lg border border-[#e2ddd3] bg-white p-4 shadow-2xs">
+          <div className="rounded-lg border border-[#d5dfdc] bg-white p-4 shadow-2xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#18181b]">
-                <Sparkles className="h-3.5 w-3.5 text-[#1e40af]" />
+              <div className="flex items-center gap-2 text-xs font-bold text-[#121b1a]">
+                <Sparkles className="h-3.5 w-3.5 text-[#1d4f8a]" />
                 <span>
                   {isZh
                     ? `主控态势简报 · ${brief.primary_repo || brief.ws_id}`
@@ -423,13 +423,13 @@ export function MainSessionPanel({
               </div>
               <button
                 onClick={onOpenMission}
-                className="inline-flex items-center gap-1 font-mono text-[10.5px] font-medium text-[#1e40af] hover:underline"
+                className="inline-flex items-center gap-1 font-mono text-[10.5px] font-medium text-[#1d4f8a] hover:underline"
               >
                 {isZh ? '查看 4 阶段战报' : 'Open Mission Monitor'} <ArrowRight className="h-3 w-3" />
               </button>
             </div>
 
-            <p className="mt-2 text-xs leading-relaxed text-[#44403c]">
+            <p className="mt-2 text-xs leading-relaxed text-[#374744]">
               {isZh
                 ? `本任务共测绘 ${brief.total_nodes} 个攻击面入口（其中 ${brief.pre_auth_nodes} 处鉴权前热点），已由 ${brief.worker_count} 个子 Worker 覆盖 ${brief.covered_nodes} 个入口；当前证伪存活 ${brief.survived_count} 条、拦截误报 ${brief.killed_count} 条、待复核 ${brief.pending_count} 条。你可以直接在此主会话中向主控审计官追问任意漏洞细节、核查源码调用链或规划下一步挖掘重点。`
                 : `Mapped ${brief.total_nodes} surface entries (${brief.pre_auth_nodes} pre-auth), covered ${brief.covered_nodes} via ${brief.worker_count} sub-workers: ${brief.survived_count} SURVIVED, ${brief.killed_count} KILLED_FP, ${brief.pending_count} pending. Ask the Coordinator below to verify findings in source, trace callers, or plan the next audit wave.`}
@@ -437,8 +437,8 @@ export function MainSessionPanel({
 
             {/* Clickable Top Findings Chips */}
             {brief.top_findings.length > 0 && (
-              <div className="mt-3 space-y-1.5 border-t border-[#ece8df] pt-2.5">
-                <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#78716c]">
+              <div className="mt-3 space-y-1.5 border-t border-[#e9efed] pt-2.5">
+                <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#5f726e]">
                   {isZh ? '核心战果速览（点击直达复核）' : 'Key Findings (Click to Inspect)'}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -451,8 +451,8 @@ export function MainSessionPanel({
                         onClick={() => onOpenFinding(f.finding_id)}
                         className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px] transition ${
                           isSurv
-                            ? 'border-[#b7dfc8] bg-[#eef8f2] text-[#156a49] hover:border-[#157a54]'
-                            : 'border-[#dcd7cb] bg-[#faf8f4] text-[#57534e] hover:border-[#18181b]'
+                            ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b] hover:border-[#147a57]'
+                            : 'border-[#c4d2ce] bg-[#f8fafa] text-[#495b58] hover:border-[#121b1a]'
                         }`}
                       >
                         {isSurv && <ShieldCheck className="h-3 w-3 shrink-0" />}
@@ -470,8 +470,8 @@ export function MainSessionPanel({
 
             {/* Top Unvisited Hotspots if no findings yet */}
             {brief.top_findings.length === 0 && brief.top_unvisited.length > 0 && (
-              <div className="mt-3 space-y-1.5 border-t border-[#ece8df] pt-2.5">
-                <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#78716c]">
+              <div className="mt-3 space-y-1.5 border-t border-[#e9efed] pt-2.5">
+                <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#5f726e]">
                   {isZh ? '高优先级待审热点' : 'Top Priority Unvisited Hotspots'}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -479,9 +479,9 @@ export function MainSessionPanel({
                     <button
                       key={n.node_id}
                       onClick={() => onOpenNode(n.node_id)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[#d6d0c4] bg-[#faf8f4] px-2 py-1 font-mono text-[11px] text-[#18181b] hover:border-[#18181b]"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#c4d2ce] bg-[#f8fafa] px-2 py-1 font-mono text-[11px] text-[#121b1a] hover:border-[#121b1a]"
                     >
-                      <span className="font-bold text-[#1e40af]">P{n.priority_score.toFixed(0)}</span>
+                      <span className="font-bold text-[#1d4f8a]">P{n.priority_score.toFixed(0)}</span>
                       <span className="max-w-[190px] truncate">{n.symbol}</span>
                     </button>
                   ))}
@@ -494,7 +494,7 @@ export function MainSessionPanel({
         {/* Quick Starter Prompts (shown when chat is empty) */}
         {messages.length === 0 && (
           <div className="space-y-2">
-            <div className="font-mono text-[10.5px] text-[#8c857b]">
+            <div className="font-mono text-[10.5px] text-[#7b8e8a]">
               {isZh ? '快捷指挥指令：' : 'Quick Coordinator Prompts:'}
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -504,10 +504,10 @@ export function MainSessionPanel({
                   type="button"
                   disabled={sending}
                   onClick={() => sendMessage(qp)}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-[#e2ddd3] bg-white px-3.5 py-2.5 text-left text-xs text-[#292524] transition hover:border-[#18181b] hover:bg-[#faf8f4]"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[#d5dfdc] bg-white px-3.5 py-2.5 text-left text-xs text-[#1b2e2c] transition hover:border-[#121b1a] hover:bg-[#f8fafa]"
                 >
                   <span className="leading-snug">{qp}</span>
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#8c857b]" />
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#7b8e8a]" />
                 </button>
               ))}
             </div>
@@ -522,11 +522,11 @@ export function MainSessionPanel({
               <div
                 className={`max-w-[88%] rounded-lg border px-4 py-3 text-xs leading-relaxed shadow-2xs ${
                   isUser
-                    ? 'border-[#d6d0c4] bg-[#ece8df] text-[#18181b]'
-                    : 'border-[#e2ddd3] bg-white text-[#18181b]'
+                    ? 'border-[#c4d2ce] bg-[#e9efed] text-[#121b1a]'
+                    : 'border-[#d5dfdc] bg-white text-[#121b1a]'
                 }`}
               >
-                <div className="mb-1.5 flex items-center justify-between gap-3 font-mono text-[10px] text-[#78716c]">
+                <div className="mb-1.5 flex items-center justify-between gap-3 font-mono text-[10px] text-[#5f726e]">
                   <span className="inline-flex items-center gap-1 font-semibold">
                     {isUser ? (
                       <>
@@ -534,7 +534,7 @@ export function MainSessionPanel({
                       </>
                     ) : (
                       <>
-                        <Compass className="h-3 w-3 text-[#b83b24]" />
+                        <Compass className="h-3 w-3 text-[#0f665d]" />
                         {isZh ? '主控审计官' : 'Coordinator'}
                         {m.model ? ` · ${m.model}` : ''}
                       </>
@@ -557,7 +557,7 @@ export function MainSessionPanel({
                 )}
 
                 {isUser ? (
-                  <div className="whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-[#1c1917]">
+                  <div className="whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-[#131b1a]">
                     {m.content}
                   </div>
                 ) : (
@@ -565,12 +565,12 @@ export function MainSessionPanel({
                 )}
 
                 {!isUser && m.finding_refs && m.finding_refs.length > 0 && (
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#ece8df] pt-2">
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#e9efed] pt-2">
                     {m.finding_refs.map((fid) => (
                       <button
                         key={fid}
                         onClick={() => onOpenFinding(fid)}
-                        className="inline-flex items-center gap-1 rounded border border-[#c7d4f2] bg-[#eef2fb] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#1e40af] hover:border-[#1e40af]"
+                        className="inline-flex items-center gap-1 rounded border border-[#b3cdee] bg-[#e6eff9] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#1d4f8a] hover:border-[#1d4f8a]"
                       >
                         {fid} <ArrowRight className="h-2.5 w-2.5" />
                       </button>
@@ -584,24 +584,24 @@ export function MainSessionPanel({
 
         {sending && (
           <div className="flex justify-start">
-            <div className="w-full max-w-[88%] rounded-lg border border-[#dfd9cc] bg-white p-3.5 text-xs shadow-2xs space-y-2.5">
-              <div className="flex items-center justify-between gap-2 border-b border-[#ece8df] pb-2">
-                <span className="inline-flex items-center gap-2 font-semibold text-[#18181b]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#b83b24]" />
+            <div className="w-full max-w-[88%] rounded-lg border border-[#c4d2ce] bg-white p-3.5 text-xs shadow-2xs space-y-2.5">
+              <div className="flex items-center justify-between gap-2 border-b border-[#e9efed] pb-2">
+                <span className="inline-flex items-center gap-2 font-semibold text-[#121b1a]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0f665d]" />
                   {isZh ? '实时思考与执行过程' : 'Live Reasoning & Execution'}
                   {liveModel && (
-                    <span className="rounded bg-[#f4f2ec] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#57534e]">
+                    <span className="rounded bg-[#f2f5f4] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#495b58]">
                       {liveModel}
                     </span>
                   )}
                 </span>
-                <span className="font-mono text-[10px] text-[#8c857b]">
+                <span className="font-mono text-[10px] text-[#7b8e8a]">
                   {isZh ? `已记录 ${liveSteps.length} 步` : `${liveSteps.length} step(s)`}
                 </span>
               </div>
 
               {liveSteps.length === 0 ? (
-                <div className="font-mono text-[11px] text-[#78716c]">
+                <div className="font-mono text-[11px] text-[#5f726e]">
                   {isZh ? '正在建立上下文快照并唤醒主控审计官...' : 'Building context snapshot...'}
                 </div>
               ) : (
@@ -609,8 +609,8 @@ export function MainSessionPanel({
                   {liveSteps.map((st) => {
                     if (st.kind === 'thinking') {
                       return (
-                        <div key={st.id} className="flex items-center gap-2 text-[#78716c]">
-                          <Brain className="h-3.5 w-3.5 shrink-0 text-[#9a5b13]" />
+                        <div key={st.id} className="flex items-center gap-2 text-[#5f726e]">
+                          <Brain className="h-3.5 w-3.5 shrink-0 text-[#a36114]" />
                           <span>{st.text}</span>
                         </div>
                       );
@@ -619,9 +619,9 @@ export function MainSessionPanel({
                       return (
                         <div
                           key={st.id}
-                          className="rounded border border-[#ecd5a7] bg-[#fffcf5] px-2.5 py-1.5 text-[11px] text-[#57534e] whitespace-pre-wrap"
+                          className="rounded border border-[#e8cfa3] bg-[#f8fafa] px-2.5 py-1.5 text-[11px] text-[#495b58] whitespace-pre-wrap"
                         >
-                          <div className="mb-0.5 text-[10px] font-bold text-[#9a5b13]">
+                          <div className="mb-0.5 text-[10px] font-bold text-[#a36114]">
                             {isZh ? `第 ${st.turn} 轮推演` : `Turn ${st.turn} Reasoning`}
                           </div>
                           {st.text}
@@ -631,28 +631,28 @@ export function MainSessionPanel({
                     return (
                       <div
                         key={st.id}
-                        className="rounded border border-[#e6e2d8] bg-[#faf8f4] px-2.5 py-1.5 space-y-1"
+                        className="rounded border border-[#d5dfdc] bg-[#f8fafa] px-2.5 py-1.5 space-y-1"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5">
                             {st.done ? (
-                              <CheckCircle2 className="h-3.5 w-3.5 text-[#157a54]" />
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[#147a57]" />
                             ) : (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1e40af]" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1d4f8a]" />
                             )}
-                            <span className="rounded bg-[#eef2fb] px-1.5 py-0.5 font-semibold text-[#1e40af]">
+                            <span className="rounded bg-[#e6eff9] px-1.5 py-0.5 font-semibold text-[#1d4f8a]">
                               {st.tool}
                             </span>
-                            <span className="max-w-[360px] truncate text-[#57534e]">
+                            <span className="max-w-[360px] truncate text-[#495b58]">
                               {JSON.stringify(st.args)}
                             </span>
                           </span>
                           {st.done && st.durationMs !== undefined && (
-                            <span className="text-[10px] text-[#8c857b]">{st.durationMs}ms</span>
+                            <span className="text-[10px] text-[#7b8e8a]">{st.durationMs}ms</span>
                           )}
                         </div>
                         {st.done && st.preview && (
-                          <pre className="max-h-20 overflow-auto whitespace-pre-wrap rounded bg-white p-1.5 text-[10px] text-[#44403c] border border-[#ece8df]">
+                          <pre className="max-h-20 overflow-auto whitespace-pre-wrap rounded bg-white p-1.5 text-[10px] text-[#374744] border border-[#e9efed]">
                             {st.preview}
                           </pre>
                         )}
@@ -666,7 +666,7 @@ export function MainSessionPanel({
         )}
 
         {error && (
-          <div className="rounded-md border border-[#ecc3b8] bg-[#fbece8] px-3 py-2 font-mono text-[11px] text-[#a6341f]">
+          <div className="rounded-md border border-[#edb9b3] bg-[#fceae8] px-3 py-2 font-mono text-[11px] text-[#a42f22]">
             {error}
           </div>
         )}
@@ -680,7 +680,7 @@ export function MainSessionPanel({
           e.preventDefault();
           sendMessage();
         }}
-        className="border-t border-[#e2ddd3] bg-white p-3"
+        className="border-t border-[#d5dfdc] bg-white p-3"
       >
         <div className="flex items-end gap-2">
           <textarea
@@ -699,12 +699,12 @@ export function MainSessionPanel({
                 ? '向本任务主会话下达指令或追问（Enter 发送，Shift+Enter 换行）...'
                 : 'Message this task Coordinator (Enter to send, Shift+Enter for newline)...'
             }
-            className="flex-1 resize-none rounded-md border border-[#d6d0c4] bg-[#faf8f4] px-3 py-2 text-xs text-[#18181b] placeholder:text-[#a8a29e] outline-none focus:border-[#18181b] focus:bg-white disabled:opacity-60"
+            className="flex-1 resize-none rounded-md border border-[#c4d2ce] bg-[#f8fafa] px-3 py-2 text-xs text-[#121b1a] placeholder:text-[#8fa29e] outline-none focus:border-[#121b1a] focus:bg-white disabled:opacity-60"
           />
           <button
             type="submit"
             disabled={sending || !draft.trim()}
-            className="inline-flex h-[54px] items-center gap-1.5 rounded-md bg-[#18181b] px-4 text-xs font-semibold text-[#faf8f4] transition hover:bg-[#2c2a27] disabled:opacity-45"
+            className="inline-flex h-[54px] items-center gap-1.5 rounded-md bg-[#121b1a] px-4 text-xs font-semibold text-[#f8fafa] transition hover:bg-[#1b2e2c] disabled:opacity-45"
           >
             <Send className="h-3.5 w-3.5" />
             <span>{isZh ? '发送' : 'Send'}</span>

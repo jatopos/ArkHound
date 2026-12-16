@@ -1,158 +1,106 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="ArkHound Cybernetic Emblem Icon">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="ArkHound Celadon Slate Emblem Icon">
   <defs>
-    <clipPath id="squircleClip">
-      <rect x="9" y="9" width="238" height="238" rx="53"/>
-    </clipPath>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0b1426"/>
-      <stop offset="55%" stop-color="#070c17"/>
-      <stop offset="100%" stop-color="#04070e"/>
+    <!-- Deep Kiln Celadon Ceramic Base -->
+    <linearGradient id="tileBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#172C29"/>
+      <stop offset="55%" stop-color="#11211F"/>
+      <stop offset="100%" stop-color="#0B1615"/>
     </linearGradient>
-    <radialGradient id="ambientGlow" cx="55%" cy="46%" r="54%">
-      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.24"/>
-      <stop offset="50%" stop-color="#0ea5e9" stop-opacity="0.09"/>
-      <stop offset="100%" stop-color="#04070e" stop-opacity="0"/>
+
+    <!-- Subtle Kiln Glaze Sheen -->
+    <radialGradient id="glazeSheen" cx="30%" cy="22%" r="72%">
+      <stop offset="0%" stop-color="#34BFA9" stop-opacity="0.16"/>
+      <stop offset="58%" stop-color="#0F665D" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#0B1615" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="frameStroke" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.85"/>
-      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.5"/>
-      <stop offset="100%" stop-color="#818cf8" stop-opacity="0.75"/>
+
+    <!-- Porcelain Alabaster Facet -->
+    <linearGradient id="porcelainLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#DAE8E5"/>
     </linearGradient>
-    <linearGradient id="earBright" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#99f6e4"/>
-      <stop offset="55%" stop-color="#2dd4bf"/>
-      <stop offset="100%" stop-color="#0ea5e9"/>
+
+    <!-- Soft Celadon Porcelain Cheek -->
+    <linearGradient id="celadonSoft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#CBE3DE"/>
+      <stop offset="100%" stop-color="#96C5BC"/>
     </linearGradient>
-    <linearGradient id="earDark" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0d9488"/>
-      <stop offset="100%" stop-color="#0c4a6e"/>
+
+    <!-- Kiln Celadon Jade Primary Facet -->
+    <linearGradient id="celadonJade" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#48C9B6"/>
+      <stop offset="52%" stop-color="#1A9284"/>
+      <stop offset="100%" stop-color="#0F665D"/>
     </linearGradient>
-    <linearGradient id="crownGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#99f6e4"/>
-      <stop offset="55%" stop-color="#2dd4bf"/>
-      <stop offset="100%" stop-color="#38bdf8"/>
+
+    <!-- Deep Mineral Teal Shadow Facet -->
+    <linearGradient id="mineralShadow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1A655C"/>
+      <stop offset="100%" stop-color="#0E403A"/>
     </linearGradient>
-    <linearGradient id="snoutGrad" x1="0%" y1="0%" x2="100%" y2="65%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#0284c7"/>
+
+    <!-- Kiln Ochre Precision Accent -->
+    <linearGradient id="ochreAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EBC075"/>
+      <stop offset="100%" stop-color="#C2842B"/>
     </linearGradient>
-    <linearGradient id="noseCap" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#34d399"/>
-      <stop offset="100%" stop-color="#0d9488"/>
+
+    <linearGradient id="rimStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9ED2CB" stop-opacity="0.58"/>
+      <stop offset="50%" stop-color="#2D6D65" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#0F665D" stop-opacity="0.62"/>
     </linearGradient>
-    <linearGradient id="cheekGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0ea5e9"/>
-      <stop offset="100%" stop-color="#1d4ed8"/>
-    </linearGradient>
-    <linearGradient id="templeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#14b8a6"/>
-      <stop offset="100%" stop-color="#1e40af"/>
-    </linearGradient>
-    <linearGradient id="jawGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#2563eb"/>
-      <stop offset="100%" stop-color="#1e1b4b"/>
-    </linearGradient>
-    <linearGradient id="neckLight" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0284c7"/>
-      <stop offset="100%" stop-color="#1e3a8a"/>
-    </linearGradient>
-    <linearGradient id="neckDark" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#155e75"/>
-      <stop offset="100%" stop-color="#0f172a"/>
-    </linearGradient>
-    <linearGradient id="arkKeel" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#2dd4bf"/>
-      <stop offset="55%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#818cf8"/>
-    </linearGradient>
-    <filter id="amberGlow" x="-60%" y="-60%" width="220%" height="220%">
-      <feGaussianBlur stdDeviation="3.5" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-    <filter id="emeraldGlow" x="-80%" y="-80%" width="260%" height="260%">
-      <feGaussianBlur stdDeviation="4" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-    <filter id="markShadow" x="-15%" y="-15%" width="130%" height="130%">
-      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.58"/>
-    </filter>
   </defs>
 
-  <!-- Outer Dark Obsidian Squircle -->
-  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#bg)"/>
+  <!-- Outer Architectural Ceramic Squircle -->
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#tileBg)"/>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#glazeSheen)"/>
+  <rect x="9.5" y="9.5" width="237" height="237" rx="52.5" fill="none" stroke="url(#rimStroke)" stroke-width="2.2"/>
 
-  <!-- Clipped Inner Atmosphere & SLAM Radar Arcs -->
-  <g clip-path="url(#squircleClip)">
-    <rect x="8" y="8" width="240" height="240" fill="url(#ambientGlow)"/>
-    <polygon points="128,24 216,74 216,182 128,232 40,182 40,74" fill="none" stroke="#1e293b" stroke-width="1.1" opacity="0.85"/>
-    <circle cx="218" cy="122" r="28" fill="none" stroke="#2dd4bf" stroke-width="0.9" stroke-dasharray="3 4" opacity="0.34"/>
-    <circle cx="218" cy="122" r="54" fill="none" stroke="#38bdf8" stroke-width="0.8" stroke-dasharray="2 6" opacity="0.22"/>
-    <path d="M 46 164 A 92 92 0 0 1 92 46" fill="none" stroke="#2dd4bf" stroke-width="1.4" stroke-linecap="round" opacity="0.38"/>
-    <path d="M 164 212 A 92 92 0 0 0 218 156" fill="none" stroke="#818cf8" stroke-width="1.4" stroke-linecap="round" opacity="0.38"/>
+  <!-- Precision Instrument Calibration Ring -->
+  <circle cx="128" cy="128" r="92" fill="none" stroke="#223F3B" stroke-width="1.15" stroke-dasharray="3 6"/>
+  <g stroke="#2F5B55" stroke-width="1.4" stroke-linecap="round">
+    <line x1="128" y1="26" x2="128" y2="36"/>
+    <line x1="128" y1="220" x2="128" y2="230"/>
+    <line x1="26" y1="128" x2="36" y2="128"/>
+    <line x1="220" y1="128" x2="230" y2="128"/>
   </g>
 
-  <!-- Crisp Squircle Border -->
-  <rect x="8" y="8" width="240" height="240" rx="54" fill="none" stroke="url(#frameStroke)" stroke-width="2.2"/>
+  <!-- Sleek Sculpted Sighthound Crest (Facing Right, Origami Architectural Planes) -->
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <!-- 1. Far Ear (Tucked sleekly behind near ear) -->
+    <polygon points="102,86 124,48 134,92" fill="url(#mineralShadow)"/>
 
-  <!-- Origami-Faceted Cybernetic Hound Emblem (Clean Hairline Facet Seams) -->
-  <g filter="url(#markShadow)" stroke="#7dd3fc" stroke-opacity="0.18" stroke-width="0.65" stroke-linejoin="round">
-    <!-- Far Ear (3D Depth) -->
-    <polygon points="94,58 118,76 96,86" fill="#1e3a8a"/>
+    <!-- 2. Rear Neck / Shoulder Swept Collar (Deep Mineral Teal) -->
+    <polygon points="62,196 86,118 118,142 104,206" fill="url(#mineralShadow)"/>
 
-    <!-- Main Ear Upper Blade & Inner Fold -->
-    <polygon points="56,48 116,76 94,94" fill="url(#earBright)"/>
-    <polygon points="56,48 94,94 82,110" fill="url(#earDark)"/>
+    <!-- 3. Front Throat & Chest Cut (Soft Celadon Porcelain) -->
+    <polygon points="104,206 118,142 150,152 134,192" fill="url(#celadonSoft)"/>
 
-    <!-- Crown / Forehead -->
-    <polygon points="116,76 144,84 122,106 94,94" fill="url(#crownGrad)"/>
+    <!-- 4. Near Ear & Sweeping Forehead Blade (Crisp Porcelain Alabaster) -->
+    <polygon points="86,118 90,50 120,92 162,108 118,128" fill="url(#porcelainLight)"/>
 
-    <!-- Brow-Eye Bridge & Upper Snout Ridge -->
-    <polygon points="144,84 154,102 122,106" fill="#38bdf8"/>
-    <polygon points="144,84 202,116 156,126 154,102" fill="url(#snoutGrad)"/>
+    <!-- 5. Upper Muzzle Bridge (Sleek Tapered Sighthound Snout in Celadon Jade) -->
+    <polygon points="118,128 162,108 206,134 196,144 148,142" fill="url(#celadonJade)"/>
 
-    <!-- Sleek Snout Tip Cap -->
-    <polygon points="202,116 190,130 156,126" fill="url(#noseCap)"/>
+    <!-- 6. Lower Jaw & Cheek Plane (Clean Closed Jawline) -->
+    <polygon points="86,118 118,128 148,142 184,148 150,158 118,142" fill="#DCEAE7"/>
 
-    <!-- Cheek & Temple Facets -->
-    <polygon points="82,110 94,94 122,106 100,138" fill="url(#templeGrad)"/>
-    <polygon points="122,106 154,102 156,126 100,138" fill="url(#cheekGrad)"/>
+    <!-- 7. Kiln Ochre Precision Nose Tip -->
+    <polygon points="198,129 208,135 196,144 192,136" fill="url(#ochreAccent)"/>
 
-    <!-- Sleek Lower Jaw & Chin -->
-    <polygon points="156,126 176,139 128,150" fill="url(#jawGrad)"/>
-    <polygon points="100,138 156,126 128,150" fill="#0369a1"/>
+    <!-- Subtle Inner Geometric Facet Lines -->
+    <path d="M 90 50 L 120 92 L 162 108 L 206 134" fill="none" stroke="#FFFFFF" stroke-width="1.4" opacity="0.72"/>
+    <path d="M 86 118 L 118 128 L 148 142 L 196 144" fill="none" stroke="#11211F" stroke-width="1.5" opacity="0.5"/>
+    <path d="M 118 128 L 162 108" fill="none" stroke="#11211F" stroke-width="1.3" opacity="0.4"/>
+    <path d="M 118 142 L 104 206" fill="none" stroke="#11211F" stroke-width="1.4" opacity="0.45"/>
 
-    <!-- Neck & Ark-Shield Collar -->
-    <polygon points="82,110 100,138 60,150" fill="url(#neckDark)"/>
-    <polygon points="60,150 100,138 52,194" fill="#0f2942"/>
-    <polygon points="100,138 106,196 52,194" fill="#172554"/>
-    <polygon points="100,138 128,150 144,184 106,196" fill="url(#neckLight)"/>
-
-    <!-- Ark Shield Bottom Keel Chevron -->
-    <polygon points="52,194 106,196 116,214" fill="#0f766e"/>
-    <polygon points="106,196 144,184 116,214" fill="url(#arkKeel)"/>
+    <!-- Sharp Focused Sighthound Eye -->
+    <polygon points="131,112 147,109 142,118 128,118" fill="#11211F"/>
+    <polygon points="135,112.5 143,111 140.5,115.5 133.5,115.5" fill="#5EEAD4"/>
   </g>
 
-  <!-- Crisp Edge Rim Highlights -->
-  <polyline points="56,48 116,76 144,84 202,116" fill="none" stroke="#ccfbf1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>
-  <polyline points="52,194 116,214 144,184" fill="none" stroke="#5eead4" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>
-
-  <!-- Cybernetic Amber Target-Lock Eye -->
-  <g filter="url(#amberGlow)">
-    <polygon points="128,108 145,102.5 149,108.5 133,113.5" fill="#fbbf24"/>
-    <polygon points="136,107.5 143,105 145,108 138,110" fill="#fef9c3"/>
-  </g>
-
-  <!-- Active SLAM Target Reticle Beacon (Precision Lock Ahead of Snout) -->
-  <line x1="202" y1="116" x2="213" y2="120.5" stroke="#34d399" stroke-width="1.2" stroke-dasharray="2 2" opacity="0.8"/>
-  <g filter="url(#emeraldGlow)">
-    <circle cx="218" cy="122" r="9.5" fill="none" stroke="#34d399" stroke-width="1.25" opacity="0.6"/>
-    <circle cx="218" cy="122" r="4" fill="#34d399"/>
-    <circle cx="218" cy="122" r="1.7" fill="#ecfdf5"/>
-  </g>
+  <!-- Minimal Architectural Registration Accents -->
+  <line x1="56" y1="206" x2="76" y2="206" stroke="#48C9B6" stroke-width="2.4" stroke-linecap="round" opacity="0.82"/>
+  <circle cx="196" cy="206" r="3.2" fill="#EBC075" opacity="0.92"/>
 </svg>

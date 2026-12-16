@@ -220,7 +220,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#18181b]/45 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#121b1a]/45 p-4 backdrop-blur-[1px]"
       onClick={onClose}
     >
       <form
@@ -228,14 +228,14 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
         onClick={(e) => e.stopPropagation()}
         className="studio-card w-full max-w-xl overflow-hidden bg-white shadow-2xl"
       >
-        <div className="flex items-center justify-between border-b border-[#e2ddd3] bg-[#faf8f4] px-5 py-3.5">
-          <h3 className="font-editorial text-lg font-bold text-[#18181b]">
+        <div className="flex items-center justify-between border-b border-[#d5dfdc] bg-[#f8fafa] px-5 py-3.5">
+          <h3 className="font-editorial text-lg font-bold text-[#121b1a]">
             {isZh ? '新建作战任务' : 'New Combat Task'}
           </h3>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md border border-[#d6d0c4] bg-white p-1 text-[#57534e] hover:border-[#18181b]"
+            className="rounded-md border border-[#c4d2ce] bg-white p-1 text-[#495b58] hover:border-[#121b1a]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -249,17 +249,17 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
               onClick={() => setModeType('prompt')}
               className={`rounded-lg border p-3 text-left transition ${
                 modeType === 'prompt'
-                  ? 'border-[#18181b] bg-[#faf8f4] ring-1 ring-[#18181b]'
-                  : 'border-[#e2ddd3] bg-white hover:border-[#bfb7a8]'
+                  ? 'border-[#121b1a] bg-[#f8fafa] ring-1 ring-[#121b1a]'
+                  : 'border-[#d5dfdc] bg-white hover:border-[#a5b7b2]'
               }`}
             >
-              <div className="flex items-center gap-1.5 font-bold text-[#18181b]">
+              <div className="flex items-center gap-1.5 font-bold text-[#121b1a]">
                 <MessageSquareText
-                  className={`h-4 w-4 ${modeType === 'prompt' ? 'text-[#157a54]' : 'text-[#8c857b]'}`}
+                  className={`h-4 w-4 ${modeType === 'prompt' ? 'text-[#147a57]' : 'text-[#7b8e8a]'}`}
                 />
                 <span>{isZh ? '立即开始' : 'Quick Start'}</span>
               </div>
-              <div className="mt-1 text-[10.5px] text-[#78716c]">
+              <div className="mt-1 text-[10.5px] text-[#5f726e]">
                 {isZh ? '一句话直接开跑' : 'Describe & run'}
               </div>
             </button>
@@ -269,15 +269,15 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
               onClick={() => setModeType('0day')}
               className={`rounded-lg border p-3 text-left transition ${
                 modeType === '0day'
-                  ? 'border-[#18181b] bg-[#faf8f4] ring-1 ring-[#18181b]'
-                  : 'border-[#e2ddd3] bg-white hover:border-[#bfb7a8]'
+                  ? 'border-[#121b1a] bg-[#f8fafa] ring-1 ring-[#121b1a]'
+                  : 'border-[#d5dfdc] bg-white hover:border-[#a5b7b2]'
               }`}
             >
-              <div className="flex items-center gap-1.5 font-bold text-[#18181b]">
-                <Flame className={`h-4 w-4 ${modeType === '0day' ? 'text-[#b83b24]' : 'text-[#8c857b]'}`} />
+              <div className="flex items-center gap-1.5 font-bold text-[#121b1a]">
+                <Flame className={`h-4 w-4 ${modeType === '0day' ? 'text-[#0f665d]' : 'text-[#7b8e8a]'}`} />
                 <span>{isZh ? '0day 挖掘' : '0day Mining'}</span>
               </div>
-              <div className="mt-1 text-[10.5px] text-[#78716c]">
+              <div className="mt-1 text-[10.5px] text-[#5f726e]">
                 {isZh ? '选仓库直接深挖' : 'Pick repo & hunt'}
               </div>
             </button>
@@ -287,15 +287,15 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
               onClick={() => setModeType('nday')}
               className={`rounded-lg border p-3 text-left transition ${
                 modeType === 'nday'
-                  ? 'border-[#18181b] bg-[#faf8f4] ring-1 ring-[#18181b]'
-                  : 'border-[#e2ddd3] bg-white hover:border-[#bfb7a8]'
+                  ? 'border-[#121b1a] bg-[#f8fafa] ring-1 ring-[#121b1a]'
+                  : 'border-[#d5dfdc] bg-white hover:border-[#a5b7b2]'
               }`}
             >
-              <div className="flex items-center gap-1.5 font-bold text-[#18181b]">
-                <Swords className={`h-4 w-4 ${modeType === 'nday' ? 'text-[#1e40af]' : 'text-[#8c857b]'}`} />
+              <div className="flex items-center gap-1.5 font-bold text-[#121b1a]">
+                <Swords className={`h-4 w-4 ${modeType === 'nday' ? 'text-[#1d4f8a]' : 'text-[#7b8e8a]'}`} />
                 <span>{isZh ? 'Nday 作战' : 'Nday Contest'}</span>
               </div>
-              <div className="mt-1 text-[10.5px] text-[#78716c]">
+              <div className="mt-1 text-[10.5px] text-[#5f726e]">
                 {isZh ? '赛题定位与提交' : 'CTF track solver'}
               </div>
             </button>
@@ -320,7 +320,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
                     ? '直接口述你的需求，系统自动匹配仓库/赛题并立即开始执行…\n\n例如：\n• 帮我挖一下 multimedia_audio_framework 的并发竞争和空指针漏洞\n• 做一下 #154 ecmascript/containers，人工提交\n• 深度审计 sensors_medical_sensor 整仓的内存安全问题'
                     : 'Describe your security auditing goal in plain language...'
                 }
-                className="w-full resize-none rounded-lg border border-[#d6d0c4] bg-[#faf8f4] p-3.5 text-xs leading-relaxed text-[#18181b] placeholder:text-[#a8a29e] focus:border-[#18181b] focus:bg-white focus:outline-none"
+                className="w-full resize-none rounded-lg border border-[#c4d2ce] bg-[#f8fafa] p-3.5 text-xs leading-relaxed text-[#121b1a] placeholder:text-[#8fa29e] focus:border-[#121b1a] focus:bg-white focus:outline-none"
               />
             </div>
           ) : (
@@ -328,7 +328,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
             <div className="space-y-3.5">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="block">
-                  <span className="font-medium text-[#57534e]">
+                  <span className="font-medium text-[#495b58]">
                     {isZh ? `选择代码仓（${repoOptions.length}）` : `Repository (${repoOptions.length})`}
                   </span>
                   <select
@@ -339,7 +339,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
                       setChallengeId(null);
                     }}
                     required
-                    className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 font-mono text-xs text-[#18181b]"
+                    className="mt-1 w-full rounded-md border border-[#c4d2ce] bg-white px-2.5 py-2 font-mono text-xs text-[#121b1a]"
                   >
                     {repoOptions.map((o) => (
                       <option key={o.name} value={o.name}>
@@ -350,9 +350,9 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
                 </label>
 
                 <label className="block">
-                  <span className="flex items-center justify-between font-medium text-[#57534e]">
+                  <span className="flex items-center justify-between font-medium text-[#495b58]">
                     <span>{isZh ? '子仓库 / 子目录（可选）' : 'Subdir (Optional)'}</span>
-                    {loadingSubdirs && <Loader2 className="h-3 w-3 animate-spin text-[#78716c]" />}
+                    {loadingSubdirs && <Loader2 className="h-3 w-3 animate-spin text-[#5f726e]" />}
                   </span>
                   <select
                     value={subdir}
@@ -360,7 +360,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
                       setSubdir(e.target.value);
                       setChallengeId(null);
                     }}
-                    className="mt-1 w-full rounded-md border border-[#d6d0c4] bg-white px-2.5 py-2 font-mono text-xs text-[#18181b]"
+                    className="mt-1 w-full rounded-md border border-[#c4d2ce] bg-white px-2.5 py-2 font-mono text-xs text-[#121b1a]"
                   >
                     <option value="">{isZh ? '不选（默认整仓）' : 'Default (Whole Repo)'}</option>
                     {subdirOptions.map((sd) => (
@@ -376,25 +376,25 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
               {modeType === 'nday' && (
                 <div className="space-y-3">
                   {matchedChallenge && (
-                    <div className="flex items-center justify-between rounded-md border border-[#e6e2d8] bg-[#faf8f4] px-3 py-1.5 font-mono text-[11px] text-[#57534e]">
+                    <div className="flex items-center justify-between rounded-md border border-[#d5dfdc] bg-[#f8fafa] px-3 py-1.5 font-mono text-[11px] text-[#495b58]">
                       <span>
                         {isZh ? '已自动关联赛题：' : 'Matched Challenge: '}
-                        <strong className="text-[#18181b]">
+                        <strong className="text-[#121b1a]">
                           #{matchedChallenge.id} {matchedChallenge.title}
                         </strong>
                       </span>
-                      <span className="text-[#9a5b13]">{matchedChallenge.score} pts</span>
+                      <span className="text-[#a36114]">{matchedChallenge.score} pts</span>
                     </div>
                   )}
 
                   <div>
-                    <div className="mb-1 font-medium text-[#57534e]">{isZh ? '提交方式' : 'Submission Mode'}</div>
-                    <div className="grid grid-cols-2 rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 text-[11px]">
+                    <div className="mb-1 font-medium text-[#495b58]">{isZh ? '提交方式' : 'Submission Mode'}</div>
+                    <div className="grid grid-cols-2 rounded-md border border-[#c4d2ce] bg-[#edf2f0] p-0.5 text-[11px]">
                       <button
                         type="button"
                         onClick={() => setLive(false)}
                         className={`rounded py-1.5 font-medium transition ${
-                          !live ? 'bg-white text-[#18181b] shadow-2xs font-semibold' : 'text-[#78716c]'
+                          !live ? 'bg-white text-[#121b1a] shadow-2xs font-semibold' : 'text-[#5f726e]'
                         }`}
                       >
                         {isZh ? '人工提交' : 'Manual Submit'}
@@ -403,7 +403,7 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
                         type="button"
                         onClick={() => setLive(true)}
                         className={`rounded py-1.5 font-semibold transition ${
-                          live ? 'bg-[#b83b24] text-white shadow-2xs' : 'text-[#78716c]'
+                          live ? 'bg-[#c23b2b] text-white shadow-2xs' : 'text-[#5f726e]'
                         }`}
                       >
                         {isZh ? '自动提交' : 'Auto Submit'}
@@ -414,44 +414,44 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
               )}
 
               {/* Collapsed Advanced Overrides (hidden by default so form stays minimal) */}
-              <div className="border-t border-[#ece8df] pt-2">
+              <div className="border-t border-[#e9efed] pt-2">
                 <button
                   type="button"
                   onClick={() => setShowAdvanced((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#78716c] hover:text-[#18181b]"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5f726e] hover:text-[#121b1a]"
                 >
                   {showAdvanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                   {isZh ? `高级参数（默认 ${maxNodes} 节点 · ${concurrency} 并发）` : `Advanced (${maxNodes} nodes · ${concurrency} workers)`}
                 </button>
                 {showAdvanced && (
-                  <div className="mt-2.5 grid grid-cols-3 gap-2.5 rounded-lg border border-[#e6e2d8] bg-[#faf8f4] p-3">
+                  <div className="mt-2.5 grid grid-cols-3 gap-2.5 rounded-lg border border-[#d5dfdc] bg-[#f8fafa] p-3">
                     <label className="block">
-                      <span className="text-[10.5px] text-[#78716c]">{isZh ? '最大节点数' : 'Max Nodes'}</span>
+                      <span className="text-[10.5px] text-[#5f726e]">{isZh ? '最大节点数' : 'Max Nodes'}</span>
                       <input
                         type="number"
                         value={maxNodes}
                         onChange={(e) => setMaxNodes(Number(e.target.value))}
-                        className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono text-xs"
+                        className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1 font-mono text-xs"
                       />
                     </label>
                     <label className="block">
-                      <span className="text-[10.5px] text-[#78716c]">{isZh ? '并发数' : 'Concurrency'}</span>
+                      <span className="text-[10.5px] text-[#5f726e]">{isZh ? '并发数' : 'Concurrency'}</span>
                       <input
                         type="number"
                         min={1}
                         max={16}
                         value={concurrency}
                         onChange={(e) => setConcurrency(Number(e.target.value))}
-                        className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1 font-mono text-xs"
+                        className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1 font-mono text-xs"
                       />
                     </label>
                     <label className="block">
-                      <span className="text-[10.5px] text-[#78716c]">{isZh ? '自定义名称' : 'Title'}</span>
+                      <span className="text-[10.5px] text-[#5f726e]">{isZh ? '自定义名称' : 'Title'}</span>
                       <input
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
                         placeholder={isZh ? '自动生成' : 'Auto'}
-                        className="mt-1 w-full rounded border border-[#d6d0c4] bg-white px-2 py-1 text-xs"
+                        className="mt-1 w-full rounded border border-[#c4d2ce] bg-white px-2 py-1 text-xs"
                       />
                     </label>
                   </div>
@@ -461,24 +461,24 @@ export function NewTaskModal({ open, preset, repos, onClose, onLaunched }: Props
           )}
 
           {error && (
-            <div className="rounded-md border border-[#ecc3b8] bg-[#fbece8] px-3 py-2 font-mono text-[11px] text-[#a6341f]">
+            <div className="rounded-md border border-[#edb9b3] bg-[#fceae8] px-3 py-2 font-mono text-[11px] text-[#a42f22]">
               {error}
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[#e2ddd3] bg-[#faf8f4] px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-[#d5dfdc] bg-[#f8fafa] px-5 py-3">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md border border-[#d6d0c4] bg-white px-3.5 py-1.5 text-xs font-medium text-[#57534e] hover:border-[#18181b]"
+            className="rounded-md border border-[#c4d2ce] bg-white px-3.5 py-1.5 text-xs font-medium text-[#495b58] hover:border-[#121b1a]"
           >
             {isZh ? '取消' : 'Cancel'}
           </button>
           <button
             type="submit"
             disabled={submitting || (modeType === 'prompt' ? !promptText.trim() : !repo)}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#18181b] px-4 py-1.5 text-xs font-semibold text-[#faf8f4] hover:bg-[#2c2a27] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#121b1a] px-4 py-1.5 text-xs font-semibold text-[#f8fafa] hover:bg-[#1b2e2c] disabled:opacity-50"
           >
             {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
             {submitting

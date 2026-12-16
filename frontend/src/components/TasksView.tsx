@@ -154,36 +154,36 @@ export function TasksView({
             <div className="flex items-center gap-3 min-w-0">
               <button
                 onClick={() => onSelectTask(null)}
-                className="inline-flex items-center gap-1 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b]"
+                className="inline-flex items-center gap-1 rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs font-medium text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a]"
               >
                 <ArrowLeft className="h-3.5 w-3.5" /> {t('backToTasks')}
               </button>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   {selectedTask.seq_no != null && (
-                    <span className="shrink-0 rounded bg-[#18181b] px-1.5 py-0.5 font-mono text-xs font-bold text-[#faf8f4]">
+                    <span className="shrink-0 rounded bg-[#121b1a] px-1.5 py-0.5 font-mono text-xs font-bold text-[#f8fafa]">
                       #{selectedTask.seq_no}
                     </span>
                   )}
-                  <h2 className="truncate font-editorial text-lg font-bold text-[#18181b]">
+                  <h2 className="truncate font-editorial text-lg font-bold text-[#121b1a]">
                     {selectedTask.title}
                   </h2>
                   <span
                     className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
                       isRunning
-                        ? 'border-[#b7dfc8] bg-[#e8f5ee] text-[#156a49]'
+                        ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
                         : selectedTask.status === 'failed'
-                        ? 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
-                        : 'border-[#dcd7cb] bg-[#f4f2ec] text-[#57534e]'
+                        ? 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]'
+                        : 'border-[#c4d2ce] bg-[#f2f5f4] text-[#495b58]'
                     }`}
                   >
                     {selectedTask.status}
                   </span>
                 </div>
-                <div className="font-mono text-[11px] text-[#78716c]">
+                <div className="font-mono text-[11px] text-[#5f726e]">
                   {selectedTask.task_id} · ws://{ws} · {selectedTask.metrics.covered}/{selectedTask.metrics.nodes}{' '}
-                  nodes · <strong className="text-[#157a54]">{selectedTask.metrics.survived} SURVIVED</strong> ·{' '}
-                  <strong className="text-[#9a5b13]">{fmtUsd(selectedTask.metrics.total_cost_usd)}</strong>
+                  nodes · <strong className="text-[#147a57]">{selectedTask.metrics.survived} SURVIVED</strong> ·{' '}
+                  <strong className="text-[#a36114]">{fmtUsd(selectedTask.metrics.total_cost_usd)}</strong>
                 </div>
               </div>
             </div>
@@ -205,7 +205,7 @@ export function TasksView({
                         ? '全部入口已扫描，将自动排除已知点二次深挖，再找 10 个新 L1 候选'
                         : 'All nodes covered; deep re-explore excluding known findings for +10 L1 candidates'
                     }
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#1e40af] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#1d4f8a] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174072] disabled:opacity-50"
                   >
                     {continuing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                     {isZh ? '继续探索 L1 (+10)' : 'Continue Explore (+10 L1)'}
@@ -215,7 +215,7 @@ export function TasksView({
               {isRunning && (
                 <button
                   onClick={() => onStopTask(selectedTask.task_id)}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#b83b24] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#992d19]"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#c23b2b] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#93271c]"
                 >
                   <Square className="h-3 w-3" /> {t('stopTask')}
                 </button>
@@ -224,13 +224,13 @@ export function TasksView({
           </div>
 
           {continueErr && (
-            <div className="rounded border border-[#ecc3b8] bg-[#fbece8] px-3 py-1.5 font-mono text-[11px] text-[#a6341f]">
+            <div className="rounded border border-[#edb9b3] bg-[#fceae8] px-3 py-1.5 font-mono text-[11px] text-[#a42f22]">
               {continueErr}
             </div>
           )}
 
           {/* 6 Inner Room Tabs (Progress & Report split cleanly) */}
-          <div className="flex flex-wrap items-center gap-1 border-t border-[#ece8df] pt-3">
+          <div className="flex flex-wrap items-center gap-1 border-t border-[#e9efed] pt-3">
             {(
               [
                 ['main', t('roomTabMain')],
@@ -246,8 +246,8 @@ export function TasksView({
                 onClick={() => setRoomTab(k)}
                 className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                   roomTab === k
-                    ? 'bg-[#18181b] text-[#faf8f4]'
-                    : 'bg-[#f4f2ec] text-[#57534e] hover:bg-[#e8e4da] hover:text-[#18181b]'
+                    ? 'bg-[#121b1a] text-[#f8fafa]'
+                    : 'bg-[#f2f5f4] text-[#495b58] hover:bg-[#d5dfdc] hover:text-[#121b1a]'
                 }`}
               >
                 {lbl}
@@ -334,7 +334,7 @@ export function TasksView({
   return (
     <div className="space-y-4">
       <div className="studio-card flex flex-wrap items-center justify-between gap-3 p-3">
-        <div className="flex flex-wrap items-center gap-1 rounded-md border border-[#dcd7cb] bg-[#f2efe8] p-0.5 text-xs">
+        <div className="flex flex-wrap items-center gap-1 rounded-md border border-[#c4d2ce] bg-[#edf2f0] p-0.5 text-xs">
           {(
             [
               ['ALL', t('filterAll')],
@@ -347,7 +347,7 @@ export function TasksView({
               key={k}
               onClick={() => setFilter(k)}
               className={`rounded px-2.5 py-1 font-medium transition ${
-                filter === k ? 'bg-white text-[#18181b] shadow-2xs' : 'text-[#78716c] hover:text-[#18181b]'
+                filter === k ? 'bg-white text-[#121b1a] shadow-2xs' : 'text-[#5f726e] hover:text-[#121b1a]'
               }`}
             >
               {lbl}
@@ -357,7 +357,7 @@ export function TasksView({
 
         <button
           onClick={onNewTask}
-          className="inline-flex items-center gap-1.5 rounded-md bg-[#18181b] px-3.5 py-1.5 text-xs font-semibold text-[#faf8f4] hover:bg-[#2c2a27]"
+          className="inline-flex items-center gap-1.5 rounded-md bg-[#121b1a] px-3.5 py-1.5 text-xs font-semibold text-[#f8fafa] hover:bg-[#1b2e2c]"
         >
           <Plus className="h-3.5 w-3.5" /> {t('newTaskBtn')}
         </button>
@@ -366,7 +366,7 @@ export function TasksView({
       <div className="studio-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-[#e2ddd3] bg-[#faf8f4] font-mono text-[10px] text-[#78716c] uppercase">
+            <thead className="border-b border-[#d5dfdc] bg-[#f8fafa] font-mono text-[10px] text-[#5f726e] uppercase">
               <tr>
                 <th className="w-16 px-4 py-2.5">{isZh ? '编号' : '#'}</th>
                 <th className="px-3 py-2.5">{t('colTask')}</th>
@@ -378,56 +378,56 @@ export function TasksView({
                 <th className="px-4 py-2.5 text-right">{t('colActions')}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#ece8df]">
+            <tbody className="divide-y divide-[#e9efed]">
               {filtered.map((tk, idx) => (
-                <tr key={tk.task_id} className="hover:bg-[#faf8f4] transition">
-                  <td className="px-4 py-3 font-mono text-xs font-bold text-[#18181b]">
-                    <span className="inline-flex items-center justify-center rounded border border-[#dcd7cb] bg-[#f4f2ec] px-2 py-0.5">
+                <tr key={tk.task_id} className="hover:bg-[#f8fafa] transition">
+                  <td className="px-4 py-3 font-mono text-xs font-bold text-[#121b1a]">
+                    <span className="inline-flex items-center justify-center rounded border border-[#c4d2ce] bg-[#f2f5f4] px-2 py-0.5">
                       #{tk.seq_no ?? idx + 1}
                     </span>
                   </td>
                   <td className="px-3 py-3">
-                    <div className="font-semibold text-[#18181b]">{tk.title}</div>
-                    <div className="font-mono text-[10px] text-[#8c857b]">
+                    <div className="font-semibold text-[#121b1a]">{tk.title}</div>
+                    <div className="font-mono text-[10px] text-[#7b8e8a]">
                       {tk.task_id} · {fmtAgo(tk.created_at)}
                     </div>
                   </td>
-                  <td className="px-3 py-3 font-mono text-[11px] uppercase text-[#57534e]">{tk.kind}</td>
-                  <td className="max-w-[200px] truncate px-3 py-3 font-mono text-[11px] text-[#1e40af]">
+                  <td className="px-3 py-3 font-mono text-[11px] uppercase text-[#495b58]">{tk.kind}</td>
+                  <td className="max-w-[200px] truncate px-3 py-3 font-mono text-[11px] text-[#1d4f8a]">
                     {tk.repo}
                   </td>
                   <td className="px-3 py-3">
                     <span
                       className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
                         tk.status === 'running'
-                          ? 'border-[#b7dfc8] bg-[#e8f5ee] text-[#156a49]'
+                          ? 'border-[#a7dfc8] bg-[#e2f4ec] text-[#0f664b]'
                           : tk.status === 'failed'
-                          ? 'border-[#ecc3b8] bg-[#fbece8] text-[#a6341f]'
-                          : 'border-[#dcd7cb] bg-[#f4f2ec] text-[#57534e]'
+                          ? 'border-[#edb9b3] bg-[#fceae8] text-[#a42f22]'
+                          : 'border-[#c4d2ce] bg-[#f2f5f4] text-[#495b58]'
                       }`}
                     >
                       {tk.status}
                     </span>
                   </td>
-                  <td className="px-3 py-3 font-mono text-[11px] text-[#57534e]">
+                  <td className="px-3 py-3 font-mono text-[11px] text-[#495b58]">
                     {tk.metrics.covered}/{tk.metrics.nodes} ·{' '}
-                    <span className="font-semibold text-[#157a54]">{tk.metrics.survived}✓</span>
+                    <span className="font-semibold text-[#147a57]">{tk.metrics.survived}✓</span>
                   </td>
-                  <td className="px-3 py-3 text-right font-mono text-[11px] font-semibold text-[#9a5b13]">
+                  <td className="px-3 py-3 text-right font-mono text-[11px] font-semibold text-[#a36114]">
                     {fmtUsd(tk.metrics.total_cost_usd)}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         onClick={() => onSelectTask(tk)}
-                        className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2.5 py-1 font-mono text-[10.5px] font-medium text-[#18181b] hover:border-[#18181b]"
+                        className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-white px-2.5 py-1 font-mono text-[10.5px] font-medium text-[#121b1a] hover:border-[#121b1a]"
                       >
                         {t('openRoom')} <ArrowUpRight className="h-3 w-3" />
                       </button>
                       {tk.status === 'running' ? (
                         <button
                           onClick={() => onStopTask(tk.task_id)}
-                          className="rounded border border-[#ecc3b8] bg-[#fbece8] px-2 py-1 font-mono text-[10.5px] font-semibold text-[#a6341f]"
+                          className="rounded border border-[#edb9b3] bg-[#fceae8] px-2 py-1 font-mono text-[10.5px] font-semibold text-[#a42f22]"
                         >
                           {t('stopTask')}
                         </button>
@@ -438,7 +438,7 @@ export function TasksView({
                               type="button"
                               disabled={busyTaskId === tk.task_id}
                               onClick={() => handleArchiveToggle(tk)}
-                              className="inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-white px-2 py-1 text-[10.5px] font-medium text-[#57534e] hover:border-[#18181b] hover:text-[#18181b] disabled:opacity-45"
+                              className="inline-flex items-center gap-1 rounded border border-[#c4d2ce] bg-white px-2 py-1 text-[10.5px] font-medium text-[#495b58] hover:border-[#121b1a] hover:text-[#121b1a] disabled:opacity-45"
                             >
                               {tk.archived ? (
                                 <ArchiveRestore className="h-3 w-3" />
@@ -452,7 +452,7 @@ export function TasksView({
                             type="button"
                             disabled={busyTaskId === tk.task_id}
                             onClick={() => handleDeleteTask(tk)}
-                            className="inline-flex items-center gap-1 rounded border border-[#ecc3b8] bg-[#fdf5f3] px-2 py-1 text-[10.5px] font-medium text-[#a6341f] hover:bg-[#fbe6e0] disabled:opacity-45"
+                            className="inline-flex items-center gap-1 rounded border border-[#edb9b3] bg-[#fdf0ee] px-2 py-1 text-[10.5px] font-medium text-[#a42f22] hover:bg-[#f9dedb] disabled:opacity-45"
                           >
                             <Trash2 className="h-3 w-3" />
                             {isZh ? '删除' : 'Delete'}

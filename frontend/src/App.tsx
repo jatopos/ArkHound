@@ -188,7 +188,7 @@ export function App() {
   const configuredRepos = health?.configured_repos || [];
 
   return (
-    <div className="flex min-h-screen bg-[#f4f2ec] text-[#18181b]">
+    <div className="flex min-h-screen bg-[#f2f5f4] text-[#121b1a]">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
@@ -199,23 +199,23 @@ export function App() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Clean Archival Top Header */}
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-[#e2ddd3] bg-[#f4f2ec]/95 px-6 py-3.5 backdrop-blur-xs">
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-[#d5dfdc] bg-[#f2f5f4]/95 px-6 py-3.5 backdrop-blur-xs">
           <div className="min-w-0">
-            <h1 className="font-editorial text-xl font-bold tracking-tight text-[#18181b]">
+            <h1 className="font-editorial text-xl font-bold tracking-tight text-[#121b1a]">
               {meta.title}
             </h1>
-            <p className="truncate text-xs text-[#78716c]">{meta.subtitle}</p>
+            <p className="truncate text-xs text-[#5f726e]">{meta.subtitle}</p>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
             {/* Bilingual ZH / EN Toggle */}
-            <div className="inline-flex rounded-md border border-[#d6d0c4] bg-[#ece8df] p-0.5 font-mono text-[11px]">
+            <div className="inline-flex rounded-md border border-[#c4d2ce] bg-[#e9efed] p-0.5 font-mono text-[11px]">
               <button
                 onClick={() => setLang('zh')}
                 className={`rounded px-2 py-0.5 transition ${
                   lang === 'zh'
-                    ? 'bg-white font-semibold text-[#18181b] shadow-2xs'
-                    : 'text-[#78716c] hover:text-[#18181b]'
+                    ? 'bg-white font-semibold text-[#121b1a] shadow-2xs'
+                    : 'text-[#5f726e] hover:text-[#121b1a]'
                 }`}
               >
                 中文
@@ -224,8 +224,8 @@ export function App() {
                 onClick={() => setLang('en')}
                 className={`rounded px-2 py-0.5 transition ${
                   lang === 'en'
-                    ? 'bg-white font-semibold text-[#18181b] shadow-2xs'
-                    : 'text-[#78716c] hover:text-[#18181b]'
+                    ? 'bg-white font-semibold text-[#121b1a] shadow-2xs'
+                    : 'text-[#5f726e] hover:text-[#121b1a]'
                 }`}
               >
                 EN
@@ -234,9 +234,9 @@ export function App() {
 
             <button
               onClick={reloadAll}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#d6d0c4] bg-white px-2.5 py-1.5 text-xs font-medium text-[#18181b] hover:border-[#18181b] transition"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#c4d2ce] bg-white px-2.5 py-1.5 text-xs font-medium text-[#121b1a] hover:border-[#121b1a] transition"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-[#b83b24]' : 'text-[#57534e]'}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-[#0f665d]' : 'text-[#495b58]'}`} />
               <span>{t('syncBtn')}</span>
             </button>
           </div>
