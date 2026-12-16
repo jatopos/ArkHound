@@ -1,0 +1,226 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="ArkHound v1.0.0 Celadon Slate Architectural Concept Banner">
+  <defs>
+    <!-- Porcelain Celadon Slate Drafting Canvas -->
+    <linearGradient id="sheetBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F7FAFA"/>
+      <stop offset="52%" stop-color="#F2F5F4"/>
+      <stop offset="100%" stop-color="#EAEFED"/>
+    </linearGradient>
+
+    <!-- Soft Architectural Celadon Tint behind right schematic -->
+    <radialGradient id="celadonWash" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0F665D" stop-opacity="0.09"/>
+      <stop offset="60%" stop-color="#2EB8A6" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#F2F5F4" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Kiln Obsidian Gate & Timeline Surfaces -->
+    <linearGradient id="kilnDark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#172A27"/>
+      <stop offset="100%" stop-color="#0F1B1A"/>
+    </linearGradient>
+
+    <!-- Converging Flow Gradients -->
+    <linearGradient id="flowTop" gradientUnits="userSpaceOnUse" x1="752" y1="196" x2="900" y2="254">
+      <stop offset="0%" stop-color="#0F665D"/>
+      <stop offset="100%" stop-color="#1D4F8A"/>
+    </linearGradient>
+    <linearGradient id="flowMid" gradientUnits="userSpaceOnUse" x1="752" y1="274" x2="896" y2="274">
+      <stop offset="0%" stop-color="#147A57"/>
+      <stop offset="100%" stop-color="#0F665D"/>
+    </linearGradient>
+    <linearGradient id="flowBot" gradientUnits="userSpaceOnUse" x1="752" y1="352" x2="900" y2="294">
+      <stop offset="0%" stop-color="#1D4F8A"/>
+      <stop offset="100%" stop-color="#0F665D"/>
+    </linearGradient>
+    <linearGradient id="verifiedBeam" gradientUnits="userSpaceOnUse" x1="994" y1="274" x2="1128" y2="274">
+      <stop offset="0%" stop-color="#122220"/>
+      <stop offset="45%" stop-color="#0F665D"/>
+      <stop offset="100%" stop-color="#147A57"/>
+    </linearGradient>
+
+    <filter id="cardShadow" x="-8%" y="-10%" width="116%" height="128%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#121B1A" flood-opacity="0.07"/>
+    </filter>
+    <filter id="gateShadow" x="-16%" y="-16%" width="132%" height="132%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0F665D" flood-opacity="0.16"/>
+    </filter>
+
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", "PingFang SC", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Main Mineral Porcelain Frame -->
+  <rect x="0" y="0" width="1280" height="640" rx="18" fill="url(#sheetBg)"/>
+  <rect x="1" y="1" width="1278" height="638" rx="17" fill="none" stroke="#C4D2CE" stroke-width="1.5"/>
+
+  <!-- Subtle Architectural Drafting Grid on Right Stage -->
+  <g stroke="#C8D6D2" stroke-width="0.7" opacity="0.55">
+    <line x1="576" y1="56" x2="1232" y2="56"/>
+    <line x1="576" y1="156" x2="1232" y2="156"/>
+    <line x1="576" y1="256" x2="1232" y2="256"/>
+    <line x1="576" y1="356" x2="1232" y2="356"/>
+    <line x1="576" y1="456" x2="1232" y2="456"/>
+    <line x1="576" y1="556" x2="1232" y2="556"/>
+    <line x1="628" y1="44" x2="628" y2="596"/>
+    <line x1="778" y1="44" x2="778" y2="596"/>
+    <line x1="928" y1="44" x2="928" y2="596"/>
+    <line x1="1078" y1="44" x2="1078" y2="596"/>
+    <line x1="1228" y1="44" x2="1228" y2="596"/>
+  </g>
+  <line x1="556" y1="48" x2="556" y2="592" stroke="#D5DFDC" stroke-width="1.2"/>
+
+  <!-- Subtle Soft Celadon Radial Wash -->
+  <circle cx="948" cy="274" r="215" fill="url(#celadonWash)"/>
+
+  <!-- ================= LEFT EDITORIAL TYPOGRAPHY ================= -->
+  <!-- Version Eyebrow Pill -->
+  <rect x="56" y="96" width="276" height="26" rx="13" fill="#E2F2F0" stroke="#9ED2CB" stroke-width="1"/>
+  <circle cx="72" cy="109" r="3.5" fill="#0F665D"/>
+  <text x="84" y="113" class="mono" font-size="11" font-weight="700" letter-spacing="1.4" fill="#0F665D">OPENHARMONY ENGINE · v1.0.0</text>
+
+  <text x="54" y="200" class="sans" font-size="60" font-weight="800" letter-spacing="7.5" fill="#121B1A">ARKHOUND</text>
+
+  <text x="58" y="252" class="sans" font-size="21" font-weight="600" fill="#121B1A">OpenHarmony OS White-Box Source Auditing</text>
+  <text x="58" y="284" class="sans" font-size="19.5" font-weight="600" fill="#0F665D">IPC Dissection · Baseline Grounding · Git Bisect</text>
+
+  <!-- Crisp Accent Rule -->
+  <rect x="58" y="316" width="54" height="3" rx="1.5" fill="#0F665D"/>
+  <rect x="118" y="316" width="14" height="3" rx="1.5" fill="#A36114"/>
+
+  <!-- 3 Architectural Pillar Cards -->
+  <g transform="translate(58, 356)">
+    <rect x="0" y="0" width="144" height="92" rx="10" fill="#FFFFFF" stroke="#D5DFDC" stroke-width="1.1" filter="url(#cardShadow)"/>
+    <circle cx="18" cy="22" r="5" fill="#0F665D"/>
+    <text x="30" y="26" class="mono" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#0F665D">DISSECT</text>
+    <text x="14" y="52" class="sans" font-size="11.8" font-weight="600" fill="#121B1A">SELinux &amp; IPC Stub</text>
+    <text x="14" y="71" class="sans" font-size="11" fill="#5F726E">Lock-Delta · ArkVM</text>
+  </g>
+
+  <g transform="translate(214, 356)">
+    <rect x="0" y="0" width="144" height="92" rx="10" fill="#FFFFFF" stroke="#D5DFDC" stroke-width="1.1" filter="url(#cardShadow)"/>
+    <polygon points="18,16 23,22 18,28 13,22" fill="#1D4F8A"/>
+    <text x="30" y="26" class="mono" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#1D4F8A">GROUND</text>
+    <text x="14" y="52" class="sans" font-size="11.8" font-weight="600" fill="#121B1A">Release-Tag Anchor</text>
+    <text x="14" y="71" class="sans" font-size="11" fill="#5F726E">C++ Symbol Inline</text>
+  </g>
+
+  <g transform="translate(370, 356)">
+    <rect x="0" y="0" width="152" height="92" rx="10" fill="#FFFFFF" stroke="#D5DFDC" stroke-width="1.1" filter="url(#cardShadow)"/>
+    <rect x="13" y="17" width="10" height="10" rx="2" fill="#A36114"/>
+    <text x="30" y="26" class="mono" font-size="11.5" font-weight="700" letter-spacing="0.8" fill="#A36114">PROVENANCE</text>
+    <text x="14" y="52" class="sans" font-size="11.8" font-weight="600" fill="#121B1A">O(log k) Git Bisect</text>
+    <text x="14" y="71" class="sans" font-size="11" fill="#5F726E">Tarball .git Cache</text>
+  </g>
+
+  <!-- Bottom Motto Strip -->
+  <text x="58" y="520" class="mono" font-size="12" font-weight="700" letter-spacing="3.2" fill="#5F726E">
+    DISSECT.  TRACE.  GROUND.  <tspan fill="#0F665D">BISECT.</tspan>
+  </text>
+  <text x="58" y="544" class="sans" font-size="12" fill="#7B8E8A">Celadon Slate Edition · OpenHarmony v6.0 / v7.0 · CLI &amp; Combat Console</text>
+
+  <!-- ================= RIGHT ARCHITECTURAL SCHEMATIC ================= -->
+  <!-- Stage 1: OpenHarmony Subsystem Stack -->
+  <text x="676" y="132" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#0F665D">OHOS SURFACE</text>
+  <text x="676" y="148" text-anchor="middle" class="sans" font-size="10.8" fill="#5F726E">0-Token C++ Anatomy</text>
+
+  <g transform="translate(600, 170)" filter="url(#cardShadow)">
+    <!-- Layer 1: SELinux + SA -->
+    <rect x="0" y="0" width="152" height="50" rx="10" fill="#FFFFFF" stroke="#9ED2CB" stroke-width="1.3"/>
+    <rect x="0" y="0" width="5" height="50" rx="2.5" fill="#0F665D"/>
+    <text x="18" y="22" class="mono" font-size="10.5" font-weight="700" fill="#0F665D">SELINUX · SA</text>
+    <text x="18" y="38" class="sans" font-size="10.2" fill="#495B58">normal_hap reach</text>
+
+    <!-- Layer 2: IPC Stub / IDL -->
+    <rect x="0" y="78" width="152" height="50" rx="10" fill="#FFFFFF" stroke="#A7DFC8" stroke-width="1.3"/>
+    <rect x="0" y="78" width="5" height="50" rx="2.5" fill="#147A57"/>
+    <text x="18" y="100" class="mono" font-size="10.5" font-weight="700" fill="#147A57">IPC · IDL 1-HOP</text>
+    <text x="18" y="116" class="sans" font-size="10.2" fill="#495B58">Pre-auth Parcel</text>
+
+    <!-- Layer 3: C++ Sink / ArkVM -->
+    <rect x="0" y="156" width="152" height="50" rx="10" fill="#FFFFFF" stroke="#B3CDEE" stroke-width="1.3"/>
+    <rect x="0" y="156" width="5" height="50" rx="2.5" fill="#1D4F8A"/>
+    <text x="18" y="178" class="mono" font-size="10.5" font-weight="700" fill="#1D4F8A">LOCK · ARKVM</text>
+    <text x="18" y="194" class="sans" font-size="10.2" fill="#495B58">Mutex &amp; sptr sink</text>
+  </g>
+
+  <!-- Stage 2: Converging Compute Funnel Curves (752 -> 898) -->
+  <path d="M 752 195 C 822 195, 840 250, 898 260" fill="none" stroke="url(#flowTop)" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M 752 273 L 896 274" fill="none" stroke="url(#flowMid)" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M 752 351 C 822 351, 840 298, 898 288" fill="none" stroke="url(#flowBot)" stroke-width="2.4" stroke-linecap="round"/>
+
+  <!-- Unobstructed Funnel Pills -->
+  <rect x="772" y="182" width="114" height="22" rx="6" fill="#FFFFFF" stroke="#9ED2CB" stroke-width="1"/>
+  <text x="829" y="197" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#0F665D">5-IN-1 SCREEN</text>
+
+  <rect x="768" y="346" width="122" height="22" rx="6" fill="#FFFFFF" stroke="#B3CDEE" stroke-width="1"/>
+  <text x="829" y="361" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#1D4F8A">C++ INLINE PEEK</text>
+
+  <!-- Stage 3: Baseline Anchor Gate (Deep Kiln Obsidian Hexagon @ 948, 274) -->
+  <g transform="translate(948, 274)" filter="url(#gateShadow)">
+    <polygon points="0,-52 46,-26 46,26 0,52 -46,26 -46,-26" fill="url(#kilnDark)" stroke="#0F665D" stroke-width="2.4"/>
+    <polygon points="0,-34 30,-17 30,17 0,34 -30,17 -30,-17" fill="none" stroke="#4CC9B8" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.85"/>
+    <circle cx="0" cy="0" r="7" fill="#E6B667"/>
+  </g>
+  <text x="948" y="190" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" letter-spacing="1.1" fill="#121B1A">BASELINE GATE</text>
+  <text x="948" y="206" text-anchor="middle" class="sans" font-size="10.5" fill="#5F726E">Tag Anchor &amp; Disproof</text>
+
+  <!-- Filtered Noise Rays Downward -->
+  <g stroke="#899D97" stroke-width="1.3" stroke-dasharray="4 4" fill="none">
+    <path d="M 964 320 L 1018 390"/>
+    <path d="M 948 326 L 966 406"/>
+    <path d="M 932 320 L 892 392"/>
+  </g>
+  <g stroke="#C23B2B" stroke-width="1.8" stroke-linecap="round">
+    <path d="M 1014 386 L 1022 394 M 1022 386 L 1014 394"/>
+    <path d="M 962 402 L 970 410 M 970 402 L 962 410"/>
+    <path d="M 888 388 L 896 396 M 896 388 L 888 396"/>
+  </g>
+  <text x="955" y="430" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#5F726E">GUARDED / CLIENT NOISE FILTERED</text>
+
+  <!-- Stage 4: Grounded L1 Output Beam (994 -> 1126) -->
+  <path d="M 994 274 L 1126 274" fill="none" stroke="url(#verifiedBeam)" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- Grounded L1 Beacon (1152, 274) -->
+  <g transform="translate(1152, 274)">
+    <circle cx="0" cy="0" r="36" fill="#E2F4EC" opacity="0.65"/>
+    <circle cx="0" cy="0" r="24" fill="none" stroke="#147A57" stroke-width="1.5" opacity="0.7"/>
+    <circle cx="0" cy="0" r="13" fill="#0F665D" stroke="#FFFFFF" stroke-width="2.2"/>
+    <circle cx="0" cy="0" r="4.5" fill="#FFFFFF"/>
+  </g>
+  <text x="1152" y="212" text-anchor="middle" class="mono" font-size="12" font-weight="800" letter-spacing="1.1" fill="#0F665D">GROUNDED L1</text>
+  <text x="1152" y="228" text-anchor="middle" class="sans" font-size="10.5" fill="#5F726E">file:line · CWE L3</text>
+
+  <!-- Trigger Drop from GROUNDED L1 down to Commit Timeline -->
+  <path d="M 1152 312 C 1152 386, 1180 422, 1180 532" fill="none" stroke="#0F665D" stroke-width="1.6" stroke-dasharray="4 4" opacity="0.8"/>
+
+  <!-- Bottom Dark Kiln-Obsidian Git Provenance Ribbon -->
+  <rect x="600" y="472" width="624" height="108" rx="12" fill="url(#kilnDark)" stroke="#243B38" stroke-width="1.3" filter="url(#cardShadow)"/>
+  <text x="622" y="498" class="mono" font-size="10.8" font-weight="700" letter-spacing="0.9" fill="#E6B667">GIT PROVENANCE · O(log k) BISECT &amp; TARBALL .GIT CACHE</text>
+  <text x="1204" y="498" text-anchor="end" class="mono" font-size="10" font-weight="600" fill="#7FA49E">L1 → L2 → L3</text>
+
+  <!-- Git Commit Timeline Line -->
+  <line x1="632" y1="544" x2="1190" y2="544" stroke="#2D4642" stroke-width="2.2"/>
+  <line x1="870" y1="544" x2="1190" y2="544" stroke="#E6B667" stroke-width="2.6"/>
+
+  <!-- O(log k) Binary Search Hop Arcs -->
+  <path d="M 1180 538 Q 1100 510, 1024 538" fill="none" stroke="#E6B667" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.85"/>
+  <path d="M 1024 538 Q 947 512, 870 535" fill="none" stroke="#E6B667" stroke-width="1.8" stroke-dasharray="3 3"/>
+
+  <!-- Commit Dots -->
+  <circle cx="654" cy="544" r="4.5" fill="#46635E"/>
+  <circle cx="726" cy="544" r="4.5" fill="#46635E"/>
+  <circle cx="798" cy="544" r="4.5" fill="#46635E"/>
+  <!-- Introducing Commit Highlight -->
+  <circle cx="870" cy="544" r="9.5" fill="#2A2011" stroke="#E6B667" stroke-width="2.2"/>
+  <circle cx="870" cy="544" r="3.8" fill="#FEF3C7"/>
+  <text x="870" y="568" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#E6B667">INTRO COMMIT (L2)</text>
+
+  <circle cx="948" cy="544" r="4.5" fill="#C4862D"/>
+  <circle cx="1024" cy="544" r="5" fill="#E6B667"/>
+  <circle cx="1102" cy="544" r="4.5" fill="#C4862D"/>
+  <circle cx="1180" cy="544" r="6.5" fill="#0F665D" stroke="#5EEAD4" stroke-width="2"/>
+  <text x="1180" y="568" text-anchor="end" class="mono" font-size="9.5" font-weight="600" fill="#9ED2CB">v6.0 / v7.0 TAG</text>
+</svg>

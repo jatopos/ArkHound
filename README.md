@@ -11,6 +11,10 @@
 *OHOS Surface Dissection · Baseline-Anchored Compute Funnel · Semantic Git Bisect · Tarball `.git` Hydration*
 
 <p>
+  <strong>简体中文</strong> ｜ <a href="README.en.md">English</a>
+</p>
+
+<p>
   <a href="https://github.com/jatopos/ArkHound"><img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-v1.0.0-0f665d?style=flat-square" alt="版本"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-1d4f8a?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
   <a href="https://gitcode.com/openharmony"><img src="https://img.shields.io/badge/OpenHarmony-v6.0%20%7C%20v7.0-122220?style=flat-square" alt="OpenHarmony"></a>
@@ -232,8 +236,8 @@ arkhound -c config.yaml ui --host 127.0.0.1 --port 8765
 ArkHound/
 ├── docs/assets/
 │   ├── arkhound_icon.svg               # 品牌几何图标
-│   ├── arkhound_hero.svg               # 主视觉概念图
-│   ├── arkhound_concept.svg            # 系统工程架构蓝图
+│   ├── arkhound_hero.svg               # 主视觉概念图（中文 / _en.svg 英文）
+│   ├── arkhound_concept.svg            # 系统工程架构蓝图（中文 / _en.svg 英文）
 │   └── screenshots/                    # 实战控制台界面预览截图
 ├── arkhound/
 │   ├── cli.py                          # 统一命令行入口
