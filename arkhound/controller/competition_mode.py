@@ -269,6 +269,11 @@ def _count_unsolved_tracks(challenge_state: dict[str, Any]) -> int:
 _REPO_INDEX_CACHE: dict[Path, list[tuple[str, bool]]] = {}
 
 
+def clear_repo_index_cache() -> None:
+    """Clear cached source directory discovery index (e.g. after onsite archive decryption)."""
+    _REPO_INDEX_CACHE.clear()
+
+
 def _manifest_repo_map(oh_root: Path) -> dict[str, str]:
     """Parse `.repo/manifests/*.xml` or `manifest.xml` to map repo name/alias -> relative path."""
     mapping: dict[str, str] = {}
@@ -449,6 +454,7 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
                     ["git", "-C", str(base_dir), "rev-parse", "--verify", "HEAD^{commit}"],
                     capture_output=True,
                     text=True,
+                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
                     timeout=5,
                     check=False,
                 )
@@ -617,6 +623,7 @@ class CompetitionOrchestrator:
         max_l1_submissions: int = 12,
         allow_cooldown: bool = False,
         defer_on_cooldown: bool = False,
+        reuse_unsubmitted_first: bool = False,
         target_new_findings: int | None = None,
         reexplore_covered: bool = False,
     ) -> dict[str, Any]:
@@ -639,6 +646,7 @@ class CompetitionOrchestrator:
                 max_l1_submissions=max_l1_submissions,
                 allow_cooldown=allow_cooldown,
                 defer_on_cooldown=defer_on_cooldown,
+                reuse_unsubmitted_first=reuse_unsubmitted_first,
                 target_new_findings=target_new_findings,
                 reexplore_covered=reexplore_covered,
             )
@@ -659,6 +667,7 @@ class CompetitionOrchestrator:
         max_l1_submissions: int,
         allow_cooldown: bool,
         defer_on_cooldown: bool,
+        reuse_unsubmitted_first: bool,
         target_new_findings: int | None,
         reexplore_covered: bool,
     ) -> dict[str, Any]:
@@ -683,13 +692,36 @@ class CompetitionOrchestrator:
             tracks_list = challenge_state.get("tracks") or []
             had_unsolved_initially = _count_unsolved_tracks(challenge_state) > 0
             if tracks_list:
-                # Cap L1 candidates conservatively relative to track count and per-vuln 10-attempt limit
-                eff_max_l1 = min(max_l1_submissions, max(4, 3 * len(tracks_list)))
+                # Preserve at least `max_l1_submissions` for single-track challenges (e.g. rank #6 hits),
+                # while scaling up smoothly for multi-track challenges.
+                eff_max_l1 = max(max_l1_submissions, min(36, 4 * len(tracks_list)))
 
-        mapped_nodes = self.cartographer.map_repository(target)
+        def _load_unsubmitted_survived() -> list[dict[str, Any]]:
+            rows = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
+            if target.subdir:
+                prefix = target.subdir.replace("\\", "/").strip("/") + "/"
+                rows = [f for f in rows if str(f["file_path"]).startswith(prefix)]
+            if not dry_run:
+                rows = filter_unsubmitted_locations(rows, line_tolerance=3)
+                rows = [
+                    f
+                    for f in rows
+                    if not self.db.has_submitted_answer(
+                        game_id=game_id,
+                        challenge_id=challenge_id,
+                        level=1,
+                        answer=_format_l1_path(target, str(f["file_path"]), int(f["trigger_line"])),
+                    )
+                ]
+            return rows
+
+        # On cooldown-requeued retries, drain already-audited unsubmitted candidates before burning LLM budget again
+        preexisting_unsubmitted = _load_unsubmitted_survived() if (reuse_unsubmitted_first and not dry_run) else []
+        skip_reaudit = bool(preexisting_unsubmitted)
+        mapped_nodes = [] if skip_reaudit else self.cartographer.map_repository(target)
 
         # Fast onsite mode with LAZY L2 bisect: skip expensive git bisect until a finding's L1 hits a real Track!
-        if max_nodes == 0:
+        if max_nodes == 0 or skip_reaudit:
             audit_summary = {
                 "mode": "onsite",
                 "processed_nodes": 0,
@@ -697,6 +729,7 @@ class CompetitionOrchestrator:
                 "confirmed_findings": 0,
                 "variant_nodes_audited": 0,
                 "variant_confirmed": 0,
+                "reused_unsubmitted": len(preexisting_unsubmitted),
                 "total_spend_usd": round(self.db.get_total_spend_usd(), 4),
                 "coverage": self.db.get_coverage_summary(),
             }
@@ -714,13 +747,7 @@ class CompetitionOrchestrator:
                 reexplore_covered=reexplore_covered,
             )
 
-        raw_survived = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
-        if target.subdir:
-            prefix = target.subdir.replace("\\", "/").strip("/") + "/"
-            raw_survived = [f for f in raw_survived if str(f["file_path"]).startswith(prefix)]
-        # In live multi-wave runs, skip findings already submitted in earlier waves (including new finding_ids at the same file:line)
-        if not dry_run:
-            raw_survived = filter_unsubmitted_locations(raw_survived, line_tolerance=3)
+        raw_survived = preexisting_unsubmitted if skip_reaudit else _load_unsubmitted_survived()
 
         survived = rank_onsite_candidates(raw_survived, max_per_cluster=2, max_total=eff_max_l1)
         submissions: list[dict[str, Any]] = []
@@ -771,7 +798,7 @@ class CompetitionOrchestrator:
                     level=1,
                     answer=l1_answer,
                     dry_run=dry_run,
-                    allow_cooldown=allow_cooldown,
+                    allow_cooldown=(allow_cooldown and not defer_on_cooldown),
                 )
                 track_report["results"].append({"level": 1, "response": r1})
 
@@ -845,17 +872,18 @@ class CompetitionOrchestrator:
                     if l2_candidates:
                         track_report["l2"] = l2_candidates[0]
 
+                    l2_attempts_made = 0
                     if not l2_solved and l2_candidates:
-                        hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+                        l2_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
                         used_live = _track_attempts_used(ch_after_l1, track_str)
                         used_local = self.db.count_challenge_submissions(
                             game_id=game_id,
                             challenge_id=challenge_id,
                             track_id=track_str,
                         )
-                        remaining_for_track = max(0, hard_cap - max(used_live, used_local))
-                        # Reserve at least 1 attempt for L3 when budget > 2 so L2 retries never exhaust the 10-attempt cap
-                        l2_budget = min(3, max(1, remaining_for_track - 1)) if remaining_for_track > 1 else remaining_for_track
+                        remaining_for_track = max(0, l2_cap - max(used_live, used_local))
+                        # Reserve at least 1 attempt for L3 when budget > 1 so L2 retries never exhaust the track cap
+                        l2_budget = min(5, max(1, remaining_for_track - 1)) if remaining_for_track > 1 else remaining_for_track
                         for sha_cand in l2_candidates[:l2_budget]:
                             r2 = await self._submit_with_cooldown_retry(
                                 game_id=game_id,
@@ -867,6 +895,7 @@ class CompetitionOrchestrator:
                                 dry_run=False,
                                 allow_cooldown=(allow_cooldown and not defer_on_cooldown),
                             )
+                            l2_attempts_made += 1
                             track_report["results"].append({"level": 2, "answer": sha_cand, "response": r2})
                             if r2.get("banDetected"):
                                 track_report["blocked_reason"] = "Ban indicator detected on Level 2; halting track."
@@ -878,13 +907,14 @@ class CompetitionOrchestrator:
                                 break
 
                     if l2_solved and not l3_solved and finding.get("cwe_id"):
-                        hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+                        hard_cap_l3 = self.cfg.platform.max_attempts_per_vuln
+                        used_live_l3 = _track_attempts_used(ch_after_l1, track_str) + l2_attempts_made
                         used_local = self.db.count_challenge_submissions(
                             game_id=game_id,
                             challenge_id=challenge_id,
                             track_id=track_str,
                         )
-                        l3_budget = min(2, max(0, hard_cap - used_local))
+                        l3_budget = min(4, max(0, hard_cap_l3 - max(used_live_l3, used_local)))
                         primary_cwe = str(finding["cwe_id"]).strip().upper()
                         l3_candidates = [primary_cwe, *CWE_ADJACENT_FALLBACK.get(primary_cwe, ())]
                         dedup_l3: list[str] = []
@@ -1124,6 +1154,7 @@ class CompetitionOrchestrator:
                         variant_hunt=variant_hunt or (wave >= 2),
                         allow_cooldown=allow_cooldown,
                         defer_on_cooldown=allow_cooldown,
+                        reuse_unsubmitted_first=(deferred_retries.get(cid, 0) > 0),
                         reexplore_covered=(wave >= 2),
                     )
                     res["wave"] = wave

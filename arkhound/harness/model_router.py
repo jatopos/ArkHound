@@ -51,6 +51,9 @@ class VOIModelRouter:
         self._key_cycles: dict[int, itertools.cycle[str]] = {}
         self._client: Any = None
         self._pace_lock: asyncio.Lock | None = None
+        self._pace_loop: asyncio.AbstractEventLoop | None = None
+        self._llm_sem: asyncio.Semaphore | None = None
+        self._llm_sem_loop: asyncio.AbstractEventLoop | None = None
         self._last_dispatch_ts: float = 0.0
         self._rate_limit_until: float = 0.0
         self._audit_log_lock = threading.Lock()
@@ -68,9 +71,23 @@ class VOIModelRouter:
             pass
 
     def _get_pace_lock(self) -> asyncio.Lock:
-        if self._pace_lock is None:
+        loop = asyncio.get_running_loop()
+        if self._pace_lock is None or self._pace_loop is not loop:
             self._pace_lock = asyncio.Lock()
+            self._pace_loop = loop
         return self._pace_lock
+
+    def _get_llm_semaphore(self) -> asyncio.Semaphore:
+        """Global in-flight LLM request semaphore bound to the active event loop.
+
+        Prevents nested parallelism (workers x parallel falsifiers + batch triage) from
+        exceeding `cfg.budget.max_concurrency` against onsite gateways and 16 GB RAM caps.
+        """
+        loop = asyncio.get_running_loop()
+        if self._llm_sem is None or self._llm_sem_loop is not loop:
+            self._llm_sem = asyncio.Semaphore(max(1, int(self.cfg.budget.max_concurrency)))
+            self._llm_sem_loop = loop
+        return self._llm_sem
 
     async def _wait_pacing_slot(self, min_interval_s: float | None = None) -> None:
         """Stagger concurrent dispatches and honor shared 429 cooldowns to avoid thundering-herd rate limits."""
@@ -165,36 +182,37 @@ class VOIModelRouter:
         error_attempts = 0
 
         while error_attempts < max_retries:
-            await self._wait_pacing_slot()
-            api_key = self._next_api_key(tier, tier_cfg)
-            t0 = time.perf_counter()
             try:
-                parsed_tools: list[dict[str, Any]] = []
-                if tier_cfg.provider == "anthropic":
-                    text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_anthropic(
-                        tier_cfg,
-                        api_key,
-                        system_prompt,
-                        cached_prefix,
-                        messages,
-                        tools=tools,
-                        tool_choice=tool_choice,
-                    )
-                elif tier_cfg.provider == "gemini":
-                    text, in_tok, cache_tok, out_tok = await self._call_gemini(
-                        tier_cfg, api_key, system_prompt, cached_prefix, messages
-                    )
-                else:
-                    text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_openai_compat(
-                        tier_cfg,
-                        api_key,
-                        system_prompt,
-                        cached_prefix,
-                        messages,
-                        tools=tools,
-                        tool_choice=tool_choice,
-                    )
-                latency_ms = int((time.perf_counter() - t0) * 1000)
+                async with self._get_llm_semaphore():
+                    await self._wait_pacing_slot()
+                    api_key = self._next_api_key(tier, tier_cfg)
+                    t0 = time.perf_counter()
+                    parsed_tools: list[dict[str, Any]] = []
+                    if tier_cfg.provider == "anthropic":
+                        text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_anthropic(
+                            tier_cfg,
+                            api_key,
+                            system_prompt,
+                            cached_prefix,
+                            messages,
+                            tools=tools,
+                            tool_choice=tool_choice,
+                        )
+                    elif tier_cfg.provider == "gemini":
+                        text, in_tok, cache_tok, out_tok = await self._call_gemini(
+                            tier_cfg, api_key, system_prompt, cached_prefix, messages
+                        )
+                    else:
+                        text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_openai_compat(
+                            tier_cfg,
+                            api_key,
+                            system_prompt,
+                            cached_prefix,
+                            messages,
+                            tools=tools,
+                            tool_choice=tool_choice,
+                        )
+                    latency_ms = int((time.perf_counter() - t0) * 1000)
                 cost = self.compute_cost(tier_cfg, in_tok, cache_tok, out_tok)
                 self.db.record_llm_call(
                     worker_session=worker_session,
@@ -284,7 +302,9 @@ class VOIModelRouter:
     ) -> tuple[str, int, int, int, list[dict[str, Any]]]:
         base = tier_cfg.base_url.rstrip("/")
         parsed_url = urlparse(base)
-        if not parsed_url.path or parsed_url.path == "/":
+        if base.endswith("/chat/completions"):
+            url = base
+        elif not parsed_url.path or parsed_url.path == "/":
             url = f"{base}/v1/chat/completions"
         else:
             url = f"{base}/chat/completions"
@@ -307,10 +327,10 @@ class VOIModelRouter:
         resp.raise_for_status()
         data = resp.json()
         msg = data["choices"][0]["message"]
-        text = str(msg.get("content") or "")
-        if not text and msg.get("reasoning_content"):
-            text = str(msg.get("reasoning_content") or "")
         raw_tcs = msg.get("tool_calls") or []
+        text = str(msg.get("content") or "")
+        if not text and not raw_tcs and msg.get("reasoning_content"):
+            text = str(msg.get("reasoning_content") or "")
         parsed_tools: list[dict[str, Any]] = []
         for tc in raw_tcs:
             fn = tc.get("function") or {}
@@ -450,7 +470,12 @@ class VOIModelRouter:
         tool_choice: str | None = None,
     ) -> tuple[str, int, int, int, list[dict[str, Any]]]:
         base = tier_cfg.base_url.rstrip("/")
-        url = f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages"
+        if base.endswith("/messages"):
+            url = base
+        elif base.endswith("/v1"):
+            url = f"{base}/messages"
+        else:
+            url = f"{base}/v1/messages"
         use_cache = bool(tier_cfg.supports_prompt_cache)
         system_blocks: list[dict[str, Any]] = [{"type": "text", "text": system_prompt}]
         if cached_prefix:

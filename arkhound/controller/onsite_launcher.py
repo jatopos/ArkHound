@@ -20,16 +20,18 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
-from arkhound.adapters.platform_client import CompetitionPlatformClient
+from arkhound.adapters.platform_client import CompetitionPlatformClient, _parse_timestamp_epoch
 from arkhound.config import AppConfig
-from arkhound.controller.competition_mode import CompetitionOrchestrator
+from arkhound.controller.competition_mode import CompetitionOrchestrator, clear_repo_index_cache
 from arkhound.controller.state_db import StateDB
 from arkhound.controller.watchdog import ZeroStrategyWatchdog
 from arkhound.harness.model_router import VOIModelRouter
+from arkhound.harness.tools import clear_code_files_cache
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +91,22 @@ def _notice_text_blobs(notice: dict[str, Any]) -> list[str]:
     return blobs
 
 
+def _notice_sort_key(notice: dict[str, Any]) -> tuple[float, float]:
+    """Return a crash-proof `(epoch_ts, numeric_id)` sort key supporting ISO-8601 strings and epochs."""
+    ts = (
+        _parse_timestamp_epoch(notice.get("time"))
+        or _parse_timestamp_epoch(notice.get("createdAt"))
+        or _parse_timestamp_epoch(notice.get("timestamp"))
+        or 0.0
+    )
+    raw_id = notice.get("id")
+    try:
+        nid = float(raw_id) if raw_id is not None else 0.0
+    except (TypeError, ValueError):
+        nid = 0.0
+    return (ts, nid)
+
+
 def extract_passphrase_from_notices(
     notices: list[dict[str, Any]],
     *,
@@ -102,7 +120,7 @@ def extract_passphrase_from_notices(
 
     ordered = sorted(
         [n for n in notices if isinstance(n, dict)],
-        key=lambda n: float(n.get("time") or n.get("id") or 0),
+        key=_notice_sort_key,
         reverse=True,
     )
     for notice in ordered:
@@ -154,6 +172,8 @@ def decrypt_and_extract_archive(
             if not ok:
                 raise RuntimeError(f"Archive checksum verification failed: {msg}")
             logger.info("[ONSITE] SHA-256 verified OK (%s).", msg[:16])
+        else:
+            logger.warning("[ONSITE] SHA-256 file %s not found; skipping checksum verification.", sha_p)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
@@ -162,52 +182,87 @@ def decrypt_and_extract_archive(
     t0 = time.perf_counter()
     logger.info("[ONSITE] Streaming decrypt & extract %s -> %s ...", archive, out_dir)
 
-    p_openssl = subprocess.Popen(
-        [
-            "openssl",
-            "enc",
-            "-d",
-            "-aes-256-cbc",
-            "-pbkdf2",
-            "-iter",
-            "600000",
-            "-pass",
-            "env:ARKHOUND_DEC_KEY",
-            "-in",
-            str(archive),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-    )
-    assert p_openssl.stdout is not None
-    p_zstd = subprocess.Popen(
-        ["zstd", "-d", f"-T{max(1, int(zstd_threads))}"],
-        stdin=p_openssl.stdout,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    p_openssl.stdout.close()
-    assert p_zstd.stdout is not None
-    p_tar = subprocess.Popen(
-        ["tar", "-xf", "-", "-C", str(out_dir)],
-        stdin=p_zstd.stdout,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    p_zstd.stdout.close()
+    # Route each stage's stderr to a dedicated temporary file instead of PIPE so >64 KiB warnings/progress
+    # from openssl/zstd can NEVER deadlock the 3-stage pipeline while extracting 58 GB archives.
+    def _read_tail(fh: Any, max_bytes: int = 2048) -> str:
+        try:
+            fh.flush()
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - max_bytes))
+            return fh.read().decode("utf-8", "replace").strip()
+        except OSError:
+            return ""
 
-    _, tar_err = p_tar.communicate()
-    _, zstd_err = p_zstd.communicate()
-    _, ssl_err = p_openssl.communicate()
+    with (
+        tempfile.TemporaryFile() as ssl_err_f,
+        tempfile.TemporaryFile() as zstd_err_f,
+        tempfile.TemporaryFile() as tar_err_f,
+    ):
+        procs: list[subprocess.Popen[bytes]] = []
+        try:
+            p_openssl = subprocess.Popen(
+                [
+                    "openssl",
+                    "enc",
+                    "-d",
+                    "-aes-256-cbc",
+                    "-pbkdf2",
+                    "-iter",
+                    "600000",
+                    "-pass",
+                    "env:ARKHOUND_DEC_KEY",
+                    "-in",
+                    str(archive),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=ssl_err_f,
+                env=env,
+            )
+            procs.append(p_openssl)
+            assert p_openssl.stdout is not None
+            p_zstd = subprocess.Popen(
+                ["zstd", "-d", f"-T{max(1, int(zstd_threads))}"],
+                stdin=p_openssl.stdout,
+                stdout=subprocess.PIPE,
+                stderr=zstd_err_f,
+            )
+            procs.append(p_zstd)
+            p_openssl.stdout.close()
+            assert p_zstd.stdout is not None
+            p_tar = subprocess.Popen(
+                ["tar", "-xf", "-", "-C", str(out_dir)],
+                stdin=p_zstd.stdout,
+                stdout=subprocess.DEVNULL,
+                stderr=tar_err_f,
+            )
+            procs.append(p_tar)
+            p_zstd.stdout.close()
 
-    if p_openssl.returncode != 0 or p_zstd.returncode != 0 or p_tar.returncode != 0:
-        raise RuntimeError(
-            "Streaming decrypt/extract failed "
-            f"(openssl={p_openssl.returncode}: {ssl_err.decode('utf-8', 'replace')[:200]!r}; "
-            f"zstd={p_zstd.returncode}: {zstd_err.decode('utf-8', 'replace')[:200]!r}; "
-            f"tar={p_tar.returncode}: {tar_err.decode('utf-8', 'replace')[:200]!r})"
-        )
+            tar_rc = p_tar.wait()
+            zstd_rc = p_zstd.wait()
+            ssl_rc = p_openssl.wait()
+        except Exception:
+            for p in procs:
+                if p.poll() is None:
+                    try:
+                        p.kill()
+                    except OSError:
+                        pass
+            for p in procs:
+                try:
+                    p.wait(timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+
+        if ssl_rc != 0 or zstd_rc != 0 or tar_rc != 0:
+            raise RuntimeError(
+                "Streaming decrypt/extract failed "
+                f"(openssl={ssl_rc}: {_read_tail(ssl_err_f)[:200]!r}; "
+                f"zstd={zstd_rc}: {_read_tail(zstd_err_f)[:200]!r}; "
+                f"tar={tar_rc}: {_read_tail(tar_err_f)[:200]!r})"
+            )
 
     elapsed = round(time.perf_counter() - t0, 2)
     marker = out_dir / DECRYPT_MARKER_NAME
@@ -307,6 +362,8 @@ class OnsiteAutoLauncher:
                 logger.info("[ONSITE] Using already-decrypted source directory %s.", target_dir)
 
         self.cfg.ohos_source_root = target_dir
+        clear_repo_index_cache()
+        clear_code_files_cache()
         sepol = target_dir / "base" / "security" / "selinux_adapter"
         if sepol.is_dir():
             self.cfg.sepolicy_root = sepol

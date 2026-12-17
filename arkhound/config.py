@@ -12,6 +12,11 @@ from typing import Any
 _BASELINE_REF_CACHE: dict[tuple[str, str], str] = {}
 
 
+def clear_baseline_ref_cache() -> None:
+    """Clear cached git baseline ref resolutions (e.g. after switching source roots or branches)."""
+    _BASELINE_REF_CACHE.clear()
+
+
 @dataclass(slots=True)
 class RepoTarget:
     name: str

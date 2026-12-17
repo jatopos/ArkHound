@@ -512,10 +512,10 @@ def analyze_multilang_sinks(
         for m in RUST_FN_RE.finditer(text):
             sym = m.group(1)
             open_b = m.end() - 1
-            close_b = _find_matching_brace(text, open_b)
+            close_b = _find_matching_brace(text, open_b, language="rust")
             sl = _offset_to_line(text, m.start())
             el = _offset_to_line(text, close_b)
-            if el - sl < 3:
+            if el - sl < 2:
                 continue
             body = text[open_b : close_b + 1]
             hits = sorted(set(RUST_UNSAFE_SINK_RE.findall(body)))
@@ -543,10 +543,10 @@ def analyze_multilang_sinks(
             if not sym or sym in js_skip:
                 continue
             open_b = m.end() - 1
-            close_b = _find_matching_brace(text, open_b)
+            close_b = _find_matching_brace(text, open_b, language="js")
             sl = _offset_to_line(text, m.start())
             el = _offset_to_line(text, close_b)
-            if el - sl < 3:
+            if el - sl < 2:
                 continue
             body = text[open_b : close_b + 1]
             hits = sorted(set(JS_SINK_RE.findall(body)))

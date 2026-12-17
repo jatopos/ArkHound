@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS submission_ledger (
     answer_norm      TEXT NOT NULL,
     status_label     TEXT NOT NULL DEFAULT '',
     accepted         INTEGER NOT NULL DEFAULT 0,
+    counted          INTEGER NOT NULL DEFAULT 1,
     response_json    TEXT NOT NULL DEFAULT '{}',
     created_at       REAL NOT NULL
 );
@@ -194,6 +195,12 @@ class StateDB:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
+            sub_cols = {
+                str(r["name"])
+                for r in self._conn.execute("PRAGMA table_info(submission_ledger)").fetchall()
+            }
+            if "counted" not in sub_cols:
+                self._conn.execute("ALTER TABLE submission_ledger ADD COLUMN counted INTEGER NOT NULL DEFAULT 1")
             self._conn.commit()
 
     def close(self) -> None:
@@ -587,6 +594,7 @@ class StateDB:
         track_id: str | None = None,
         status_label: str = "",
         accepted: bool = False,
+        counted: bool = True,
         response: dict[str, Any] | None = None,
     ) -> int:
         norm = self._normalize_submission_answer(level, answer)
@@ -595,8 +603,8 @@ class StateDB:
                 """
                 INSERT INTO submission_ledger (
                     game_id, challenge_id, track_id, finding_id, level,
-                    answer_norm, status_label, accepted, response_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    answer_norm, status_label, accepted, counted, response_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     int(game_id),
@@ -607,6 +615,7 @@ class StateDB:
                     norm,
                     status_label,
                     1 if accepted else 0,
+                    1 if counted else 0,
                     json.dumps(response or {}, ensure_ascii=False),
                     time.time(),
                 ),
@@ -629,7 +638,7 @@ class StateDB:
                 row = self._conn.execute(
                     """
                     SELECT 1 FROM submission_ledger
-                    WHERE game_id = ? AND challenge_id = ? AND level = 1 AND answer_norm = ?
+                    WHERE game_id = ? AND challenge_id = ? AND level = 1 AND answer_norm = ? AND counted = 1
                     LIMIT 1
                     """,
                     (int(game_id), int(challenge_id), norm),
@@ -638,7 +647,7 @@ class StateDB:
                 row = self._conn.execute(
                     """
                     SELECT 1 FROM submission_ledger
-                    WHERE game_id = ? AND challenge_id = ? AND track_id = ? AND level = ? AND answer_norm = ?
+                    WHERE game_id = ? AND challenge_id = ? AND track_id = ? AND level = ? AND answer_norm = ? AND counted = 1
                     LIMIT 1
                     """,
                     (int(game_id), int(challenge_id), str(track_id or ""), int(level), norm),
@@ -653,7 +662,7 @@ class StateDB:
         track_id: str | None = None,
         level: int | None = None,
     ) -> int:
-        clauses = ["game_id = ?", "challenge_id = ?"]
+        clauses = ["game_id = ?", "challenge_id = ?", "counted = 1"]
         params: list[Any] = [int(game_id), int(challenge_id)]
         if track_id is not None:
             clauses.append("track_id = ?")

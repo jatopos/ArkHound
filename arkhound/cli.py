@@ -652,8 +652,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_ons.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes per challenge per wave")
     p_ons.add_argument("--min-priority", type=float, default=25.0, help="Minimum static priority threshold")
     p_ons.add_argument("--max-waves", type=int, default=3, help="Number of progressive contest waves (default: 3)")
-    p_ons.add_argument("--variant-hunt", action="store_true", default=True, help="Enable bounded sibling/twin variant expansion")
-    p_ons.add_argument("--allow-cooldown", action="store_true", default=True, help="Requeue cooling-down challenges instead of skipping")
+    p_ons.add_argument(
+        "--variant-hunt",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable bounded sibling/twin variant expansion (default: enabled; pass --no-variant-hunt to disable)",
+    )
+    p_ons.add_argument(
+        "--allow-cooldown",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Requeue cooling-down challenges instead of skipping (default: enabled; pass --no-allow-cooldown to disable)",
+    )
     p_ons.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
     p_ons.add_argument("--max-restarts", type=int, default=20, help="Zero-strategy watchdog max restarts")
     p_ons.set_defaults(func=_cmd_onsite_run)

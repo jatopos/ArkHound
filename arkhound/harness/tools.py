@@ -3,19 +3,46 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
-from arkhound.infra.fs_walk import ALL_CODE_EXTS, walk_repo_files
+from arkhound.infra.fs_walk import ALL_CODE_EXTS, TEST_SKIP_DIRS, walk_repo_files
 
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "infra" / "skills"
 CPP_EXTS = ALL_CODE_EXTS
 _HAS_RG_GLOBAL: bool | None = None
 _VALID_GIT_REF_CACHE: dict[tuple[Path, str], str] = {}
 SHA40_OR_SHORT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+# Exact directory exclusions for ripgrep (NEVER use `!*test*` which silently hides `attest`, `latest`, `contest`!)
+_RG_TEST_EXCLUDE_GLOBS: tuple[str, ...] = (
+    "!**/test/**",
+    "!**/tests/**",
+    "!**/unittest/**",
+    "!**/unittests/**",
+    "!**/fuzztest/**",
+    "!**/fuzztests/**",
+    "!**/moduletest/**",
+    "!**/systemtest/**",
+    "!**/mock/**",
+    "!**/mocks/**",
+    "!**/benchmark/**",
+    "!**/benchmarks/**",
+    "!**/testdata/**",
+    "!**/*_test.*",
+    "!**/*_unittest.*",
+    "!**/*_fuzztest.*",
+)
+
+
+def _git_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
 
 OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -195,6 +222,9 @@ def clear_code_files_cache() -> None:
     """Release cached file lists and git ref caches to keep RSS bounded on 16 GB onsite machines."""
     _CODE_FILES_CACHE.clear()
     _VALID_GIT_REF_CACHE.clear()
+    from arkhound.config import clear_baseline_ref_cache
+
+    clear_baseline_ref_cache()
 
 
 class RepoReadOnlyTools:
@@ -299,39 +329,42 @@ class RepoReadOnlyTools:
 
         max_hits = max(1, min(max_hits, 60))
         if self._has_rg:
-            proc = subprocess.run(
-                [
-                    "rg",
-                    "--threads",
-                    "2",
-                    "--line-number",
-                    "--no-heading",
-                    "--color",
-                    "never",
-                    "--max-count",
-                    "5",
-                    "-g",
-                    "!*test*",
-                    "--",
-                    query,
-                    str(search_root),
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=15,
-                check=False,
-            )
-            lines = proc.stdout.splitlines()[:max_hits]
-            normalized: list[str] = []
-            root_str = str(self.repo_root).replace("\\", "/")
-            for ln in lines:
-                cleaned = ln.replace("\\", "/")
-                if cleaned.startswith(root_str + "/"):
-                    cleaned = cleaned[len(root_str) + 1 :]
-                normalized.append(cleaned[:240])
-            return "\n".join(normalized) if normalized else f"[NO MATCHES] query={query}"
+            rg_cmd = [
+                "rg",
+                "--threads",
+                "2",
+                "--line-number",
+                "--no-heading",
+                "--color",
+                "never",
+                "--max-count",
+                "5",
+            ]
+            for g in _RG_TEST_EXCLUDE_GLOBS:
+                rg_cmd.extend(["-g", g])
+            rg_cmd.extend(["--", query, str(search_root)])
+            try:
+                proc = subprocess.run(
+                    rg_cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=15,
+                    check=False,
+                )
+                if proc.returncode in (0, 1):
+                    lines = proc.stdout.splitlines()[:max_hits]
+                    normalized: list[str] = []
+                    root_str = str(self.repo_root).replace("\\", "/")
+                    for ln in lines:
+                        cleaned = ln.replace("\\", "/")
+                        if cleaned.startswith(root_str + "/"):
+                            cleaned = cleaned[len(root_str) + 1 :]
+                        normalized.append(cleaned[:240])
+                    return "\n".join(normalized) if normalized else f"[NO MATCHES] query={query}"
+            except (OSError, subprocess.SubprocessError):
+                pass
 
         try:
             pattern = re.compile(query)
@@ -378,7 +411,7 @@ class RepoReadOnlyTools:
         return semi_pos == -1 or brace_pos < semi_pos
 
     def _rg_candidate_files(self, literal_or_regex: str, search_root: Path, *, fixed: bool = True) -> list[Path] | None:
-        """Use ripgrep (`--threads 2`) to pre-filter candidate C/C++ files instead of scanning all files in Python."""
+        """Use ripgrep (`--threads 2`) to pre-filter candidate code files without falsely excluding `attest`/`latest`."""
         if not self._has_rg:
             return None
         cmd = [
@@ -388,37 +421,11 @@ class RepoReadOnlyTools:
             "--files-with-matches",
             "--color",
             "never",
-            "-g",
-            "!*test*",
-            "-g",
-            "!*mock*",
-            "-g",
-            "*.c",
-            "-g",
-            "*.cc",
-            "-g",
-            "*.cpp",
-            "-g",
-            "*.cxx",
-            "-g",
-            "*.h",
-            "-g",
-            "*.hpp",
-            "-g",
-            "*.hh",
-            "-g",
-            "*.idl",
-            "-g",
-            "*.rs",
-            "-g",
-            "*.ets",
-            "-g",
-            "*.ts",
-            "-g",
-            "*.js",
-            "-g",
-            "*.py",
         ]
+        for g in _RG_TEST_EXCLUDE_GLOBS:
+            cmd.extend(["-g", g])
+        for ext_glob in ("*.c", "*.cc", "*.cpp", "*.cxx", "*.h", "*.hpp", "*.hh", "*.idl", "*.rs", "*.ets", "*.ts", "*.js", "*.py"):
+            cmd.extend(["-g", ext_glob])
         if fixed:
             cmd.append("--fixed-strings")
         cmd.extend(["--", literal_or_regex, str(search_root)])
@@ -439,8 +446,15 @@ class RepoReadOnlyTools:
         out: list[Path] = []
         for ln in proc.stdout.splitlines():
             p = Path(ln.strip())
-            if p.is_file():
-                out.append(p)
+            if not p.is_file():
+                continue
+            try:
+                rel_parts = {part.lower() for part in p.relative_to(self.repo_root).parts[:-1]}
+            except ValueError:
+                rel_parts = set()
+            if rel_parts & TEST_SKIP_DIRS:
+                continue
+            out.append(p)
         return out
 
     def find_definition(self, symbol: str, *, subdir: str = "", max_hits: int = 15) -> str:
@@ -589,8 +603,7 @@ class RepoReadOnlyTools:
                         matches.append(cleaned)
                         if len(matches) >= cap:
                             break
-                    if matches:
-                        return "\n".join(matches)
+                    return "\n".join(matches) if matches else f"[NO FILES] pattern={pattern}"
             except (OSError, subprocess.SubprocessError):
                 pass
 
@@ -679,6 +692,7 @@ class RepoReadOnlyTools:
             ["git", "-C", str(self.repo_root), "rev-parse", "--verify", f"{self.release_tag}^{{commit}}"],
             capture_output=True,
             text=True,
+            env=_git_env(),
             timeout=5,
             check=False,
         )
@@ -703,6 +717,7 @@ class RepoReadOnlyTools:
             ["git", "-C", str(self.repo_root), "merge-base", "--is-ancestor", sha, ref],
             capture_output=True,
             text=True,
+            env=_git_env(),
             timeout=5,
             check=False,
         )
@@ -717,6 +732,7 @@ class RepoReadOnlyTools:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=_git_env(),
             timeout=10,
             check=False,
         )
@@ -747,6 +763,7 @@ class RepoReadOnlyTools:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=_git_env(),
             timeout=10,
             check=False,
         )
@@ -777,6 +794,7 @@ class RepoReadOnlyTools:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=_git_env(),
             timeout=10,
             check=False,
         )

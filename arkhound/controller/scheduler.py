@@ -272,11 +272,9 @@ class CyberneticScheduler:
             logger.info("[DEEP] %s:%s (P=%.1f)", Path(node.file_path).name, node.symbol, node.priority_score)
             prior_evidence = self.db.get_evidence_for_node(node.node_id)
             span_lines = max(1, node.end_line - node.start_line + 1)
-            has_delegates = bool((node.auth_summary or {}).get("delegated_targets"))
             if onsite:
-                if is_engine_window or span_lines > 160 or has_delegates:
-                    deep_turns = min(8, self.cfg.budget.max_worker_turns)
-                elif span_lines <= 40:
+                # Keep A/B-proven 6-turn ceiling (raising to 8-10 previously added +68% time/+87% cost with 0 hit gain)
+                if span_lines <= 40:
                     deep_turns = min(5, self.cfg.budget.max_worker_turns)
                 else:
                     deep_turns = min(6, self.cfg.budget.max_worker_turns)
@@ -350,7 +348,9 @@ class CyberneticScheduler:
         git_engine = SemBisectEngine(git_root)
         falsify_turns = min(5, self.cfg.budget.max_worker_turns) if onsite else min(8, self.cfg.budget.max_worker_turns)
         kept_ids: set[str] = {f.finding_id for f in candidates}
-        falsify_sem = asyncio.Semaphore(max(1, min(len(candidates), self.cfg.budget.max_concurrency)))
+        # Cap per-node falsification fanout; global HTTP concurrency is additionally enforced by VOIModelRouter
+        falsify_sem = asyncio.Semaphore(max(1, min(len(candidates), 2, self.cfg.budget.max_concurrency)))
+        hydrate_lock = asyncio.Lock()
 
         async def _falsify_one(finding: FindingRecord) -> FindingRecord | None:
             nonlocal git_root, git_engine
@@ -396,7 +396,10 @@ class CyberneticScheduler:
                 if parsed.get("remediation"):
                     finding.remediation = str(parsed["remediation"])
                 if parsed.get("confidence") is not None:
-                    finding.confidence = float(parsed["confidence"])
+                    try:
+                        finding.confidence = max(0.0, min(1.0, float(parsed["confidence"])))
+                    except (TypeError, ValueError):
+                        pass
                 logger.info(
                     "[FALSIFY] %s %s %s:%d -> %s (conf=%.2f)",
                     finding.finding_id,
@@ -427,12 +430,13 @@ class CyberneticScheduler:
                         )
                         finding.upstream_status = up_res.status
 
-                    if run_bisect:
-                        if not (git_root / ".git").exists():
-                            hydrated = await async_ensure_git_repo_ready(self.cfg, node.repo)
-                            if hydrated is not None:
-                                git_root = hydrated
-                                git_engine = SemBisectEngine(git_root)
+                    if run_bisect and not (git_root / ".git").exists():
+                        async with hydrate_lock:
+                            if not (git_root / ".git").exists():
+                                hydrated = await async_ensure_git_repo_ready(self.cfg, node.repo)
+                                if hydrated is not None:
+                                    git_root = hydrated
+                                    git_engine = SemBisectEngine(git_root)
                     if run_bisect and (git_root / ".git").exists():
                         bisect_res = await git_engine.semantic_bisect(
                             ref=baseline_ref,
@@ -492,8 +496,15 @@ class CyberneticScheduler:
                 self.db.upsert_finding(finding)
                 return None
 
-        falsify_outcomes = await asyncio.gather(*(_falsify_one(f) for f in candidates))
-        survived = [f for f in falsify_outcomes if f is not None]
+        falsify_outcomes = await asyncio.gather(*(_falsify_one(f) for f in candidates), return_exceptions=True)
+        budget_exc: BudgetExceededError | None = None
+        for cand, outcome in zip(candidates, falsify_outcomes, strict=True):
+            if isinstance(outcome, BudgetExceededError):
+                budget_exc = outcome
+            elif isinstance(outcome, BaseException):
+                logger.warning("[FALSIFY] Candidate %s failed and was skipped: %s", cand.finding_id, outcome)
+            elif outcome is not None:
+                survived.append(outcome)
 
         # Clean up superseded Tier-1 PENDING drafts so findings table stays crisp
         self.db.delete_pending_findings_for_node(node.node_id, keep_ids=kept_ids)
@@ -507,6 +518,8 @@ class CyberneticScheduler:
             final_node_status,
             assigned_tier=3,
         )
+        if budget_exc is not None:
+            raise budget_exc
         return survived
 
     async def run_audit_loop(

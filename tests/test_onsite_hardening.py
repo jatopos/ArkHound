@@ -6,15 +6,17 @@ import asyncio
 import hashlib
 import json
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from arkhound.adapters.platform_client import CompetitionPlatformClient, SubmissionGuardError
-from arkhound.config import AppConfig, BudgetConfig, ModelTierConfig, RepoTarget
+from arkhound.cli import build_parser
+from arkhound.config import AppConfig, BudgetConfig, ModelTierConfig, PlatformConfig, RepoTarget, load_config
 from arkhound.controller.competition_mode import (
     CompetitionOrchestrator,
     CooldownDeferredError,
@@ -22,18 +24,21 @@ from arkhound.controller.competition_mode import (
 )
 from arkhound.controller.onsite_launcher import (
     DECRYPT_MARKER_NAME,
+    decrypt_and_extract_archive,
     extract_passphrase_from_notices,
     is_already_decrypted,
     verify_sha256_file,
 )
-from arkhound.controller.state_db import FindingRecord, StateDB
+from arkhound.controller.scheduler import CyberneticScheduler
+from arkhound.controller.state_db import FindingRecord, StateDB, SurfaceNode
 from arkhound.harness.model_router import VOIModelRouter
+from arkhound.harness.runner import WorkerResult
 from arkhound.harness.tools import OPENAI_TOOL_SCHEMAS, RepoReadOnlyTools, clear_code_files_cache
 from arkhound.infra.fs_walk import RepoFileIndex, walk_repo_files
 from arkhound.infra.git_archaeology.git_hydrator import ensure_git_repo_ready
 from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
 from arkhound.infra.trust_slam import TrustSlamCartographer
-from arkhound.infra.trust_slam.ipc_stub_parser import analyze_stub_file
+from arkhound.infra.trust_slam.ipc_stub_parser import _find_matching_brace, analyze_stub_file
 from arkhound.infra.trust_slam.native_sink_parser import analyze_multilang_sinks, analyze_native_sinks
 
 
@@ -573,6 +578,609 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                 self.assertTrue({"src/drv.c", "src/net.rs", "src/bridge.ets"}.issubset(mapped_files))
             finally:
                 db.close()
+
+    def test_notice_parser_iso8601_timestamps_and_mixed_ids(self) -> None:
+        notices = [
+            {
+                "id": "uuid-older",
+                "time": "2026-12-17T08:00:00Z",
+                "content": "预发布测试口令：OldPass123",
+            },
+            {
+                "id": "uuid-newer",
+                "time": "2026-12-17T08:05:00+00:00",
+                "content": "正式开赛解密密钥：RealIsoKey#2026",
+            },
+            {
+                "id": 99,
+                "createdAt": 1700000000000,
+                "content": "历史公告密码：AncientKey999",
+            },
+        ]
+        self.assertEqual(extract_passphrase_from_notices(notices), "RealIsoKey#2026")
+
+    def test_streaming_decrypt_large_stderr_no_deadlock_and_failure_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "target.tar.zst.enc"
+            archive.write_bytes(b"fake-encrypted-bytes")
+            out_dir = root / "extracted"
+            real_popen = subprocess.Popen
+
+            def _fake_popen_ok(cmd: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+                prog = cmd[0]
+                if prog == "openssl":
+                    # Emit 200 KiB to stderr (>3x OS pipe buffer) while streaming payload on stdout
+                    code = (
+                        "import sys; "
+                        "sys.stderr.write('W' * 200_000 + '\\n'); sys.stderr.flush(); "
+                        "sys.stdout.buffer.write(b'DECRYPTED_STREAM')"
+                    )
+                    return real_popen([sys.executable, "-c", code], **kwargs)
+                if prog == "zstd":
+                    code = (
+                        "import sys; data = sys.stdin.buffer.read(); "
+                        "sys.stderr.write('Z' * 200_000 + '\\n'); sys.stderr.flush(); "
+                        "sys.stdout.buffer.write(data + b'_UNZSTD')"
+                    )
+                    return real_popen([sys.executable, "-c", code], **kwargs)
+                if prog == "tar":
+                    dest = cmd[-1]
+                    code = (
+                        "import pathlib, sys; data = sys.stdin.buffer.read(); "
+                        f"pathlib.Path({dest!r}, 'demo.txt').write_bytes(data)"
+                    )
+                    return real_popen([sys.executable, "-c", code], **kwargs)
+                return real_popen(cmd, **kwargs)
+
+            with patch("arkhound.controller.onsite_launcher.subprocess.Popen", side_effect=_fake_popen_ok):
+                res_dir = decrypt_and_extract_archive(archive, out_dir, "secret-pass")
+
+            self.assertEqual(res_dir, out_dir.resolve())
+            self.assertTrue(is_already_decrypted(out_dir))
+            self.assertEqual((out_dir / "demo.txt").read_bytes(), b"DECRYPTED_STREAM_UNZSTD")
+
+            # Failure path must surface tail stderr without hanging and must NOT write marker
+            fail_dir = root / "failed_out"
+
+            def _fake_popen_fail(cmd: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+                prog = cmd[0]
+                if prog == "openssl":
+                    code = "import sys; sys.stderr.write('bad decrypt passphrase\\n'); sys.exit(1)"
+                    return real_popen([sys.executable, "-c", code], **kwargs)
+                if prog == "zstd":
+                    code = "import sys; sys.stdin.buffer.read(); sys.exit(1)"
+                    return real_popen([sys.executable, "-c", code], **kwargs)
+                if prog == "tar":
+                    code = "import sys; sys.stdin.buffer.read(); sys.exit(1)"
+                    return real_popen([sys.executable, "-c", code], **kwargs)
+                return real_popen(cmd, **kwargs)
+
+            with patch("arkhound.controller.onsite_launcher.subprocess.Popen", side_effect=_fake_popen_fail):
+                with self.assertRaises(RuntimeError) as ctx:
+                    decrypt_and_extract_archive(archive, fail_dir, "wrong-pass")
+            self.assertIn("bad decrypt passphrase", str(ctx.exception))
+            self.assertFalse((fail_dir / DECRYPT_MARKER_NAME).exists())
+
+    def test_brace_matcher_rust_lifetimes_cpp_digit_sep_and_js_templates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / "src").mkdir(parents=True)
+
+            # 1. Rust lifetimes ('a, 'static, '_), raw string with '}', nested block comments, and 3-line unsafe FFI
+            rs_file = repo / "src" / "lifetimes.rs"
+            rs_file.write_text(
+                "pub unsafe fn parse_a<'a>(buf: &'a [u8]) -> &'static str {\n"
+                "    /* outer /* nested } comment */ */\n"
+                "    let raw = r#\"not a brace }\"#;\n"
+                "    let _c = '}';\n"
+                "    let _s = std::slice::from_raw_parts(buf.as_ptr(), buf.len());\n"
+                "    raw\n"
+                "}\n"
+                "pub unsafe fn parse_b(ptr: *const u8, len: usize) -> &'static [u8] {\n"
+                "    std::slice::from_raw_parts(ptr, len)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # 2. JS/TS template literal containing unmatched '}' and ${...} interpolation
+            ts_file = repo / "src" / "tpl.ts"
+            ts_file.write_text(
+                "export function buildMsg(x: string) {\n"
+                "    const s = `prefix } ${JSON.stringify({ k: x })} suffix`;\n"
+                "    return eval(s);\n"
+                "}\n"
+                "export function secondDanger(code: string) {\n"
+                "    return eval(code);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ml = analyze_multilang_sinks(repo, rust_files=[rs_file], js_ts_files=[ts_file])
+            rs_syms = {e.symbol for e in ml if e.file_path == "src/lifetimes.rs"}
+            ts_syms = {e.symbol for e in ml if e.file_path == "src/tpl.ts"}
+            self.assertEqual(rs_syms, {"parse_a", "parse_b"})
+            self.assertEqual(ts_syms, {"buildMsg", "secondDanger"})
+
+            # 3. C++14 digit separator (`1'000'000`) must not confuse char-literal brace skipping
+            cpp_src = (
+                "void FnOne() {\n"
+                "    uint32_t limit = 1'000'000;\n"
+                "    char ch = '}';\n"
+                "}\n"
+                "void FnTwo() {\n"
+                "    return;\n"
+                "}\n"
+            )
+            open_idx = cpp_src.index("{")
+            close_idx = _find_matching_brace(cpp_src, open_idx, language="cpp")
+            self.assertNotEqual(close_idx, -1)
+            self.assertLess(close_idx, cpp_src.index("void FnTwo"))
+
+    def test_rg_exclusions_preserve_attest_and_fallback_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / "services").mkdir(parents=True)
+            (repo / "tests").mkdir(parents=True)
+            (repo / "services" / "attest_service.cpp").write_text(
+                "int VerifyAttestToken(int x) { return x; }\n",
+                encoding="utf-8",
+            )
+            (repo / "services" / "latest_handler.cpp").write_text(
+                "int GetLatestRecord() { return VerifyAttestToken(1); }\n",
+                encoding="utf-8",
+            )
+            (repo / "tests" / "attest_unit_test.cpp").write_text(
+                "int VerifyAttestTokenTest() { return VerifyAttestToken(0); }\n",
+                encoding="utf-8",
+            )
+
+            tools = RepoReadOnlyTools(repo, release_tag="HEAD")
+            tools._has_rg = True
+            captured_cmds: list[list[str]] = []
+
+            def _mock_rg_fail(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                captured_cmds.append(list(cmd))
+                raise OSError("rg crashed")
+
+            # 1. search_code must NOT pass substring globs `!*test*`/`!*mock*` and falls back to Python scan on OSError
+            with patch("arkhound.harness.tools.subprocess.run", side_effect=_mock_rg_fail):
+                out = tools.search_code("VerifyAttestToken")
+            self.assertTrue(captured_cmds)
+            self.assertNotIn("!*test*", captured_cmds[0])
+            self.assertNotIn("!*mock*", captured_cmds[0])
+            self.assertIn("!**/tests/**", captured_cmds[0])
+            self.assertIn("services/attest_service.cpp:1", out)
+            self.assertIn("services/latest_handler.cpp:1", out)
+            self.assertNotIn("tests/attest_unit_test.cpp", out)
+
+            # 2. _rg_candidate_files must also avoid `!*test*`
+            captured_cmds.clear()
+            with patch("arkhound.harness.tools.subprocess.run", side_effect=_mock_rg_fail):
+                cands = tools._rg_candidate_files("VerifyAttestToken", repo)
+            self.assertIsNone(cands)
+            self.assertTrue(captured_cmds)
+            self.assertNotIn("!*test*", captured_cmds[0])
+
+            # 3. find_files with rg returning rc=1 (no matches) must return [NO FILES] without rescanning via walker
+            def _mock_rg_no_files(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+            with (
+                patch("arkhound.harness.tools.subprocess.run", side_effect=_mock_rg_no_files),
+                patch("arkhound.harness.tools.walk_repo_files", side_effect=AssertionError("should not fallback walk")),
+            ):
+                self.assertIn("[NO FILES]", tools.find_files("*.nonexistent"))
+            clear_code_files_cache()
+
+    def test_model_router_global_semaphore_url_dedup_and_reasoning_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                tier1=ModelTierConfig(
+                    provider="openai_compat",
+                    model="glm-5.3",
+                    base_url="http://gateway.local/v1/chat/completions",
+                    api_key_envs=["TEST_KEY_ENV"],
+                ),
+                budget=BudgetConfig(max_total_usd=100.0, max_concurrency=2, dispatch_interval_s=0.0),
+            )
+            db = StateDB(cfg.db_path)
+            router = VOIModelRouter(cfg, db)
+            active = {"cur": 0, "peak": 0}
+            seen_urls: list[str] = []
+
+            class _ConcurrencyClient:
+                async def post(self, url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float):
+                    seen_urls.append(url)
+                    active["cur"] += 1
+                    active["peak"] = max(active["peak"], active["cur"])
+                    try:
+                        await asyncio.sleep(0.03)
+                        mode = json["messages"][-1]["content"]
+                        if mode == "with_tool_call":
+                            msg: dict[str, Any] = {
+                                "content": "",
+                                "reasoning_content": "SECRET_INTERNAL_COT_SHOULD_NOT_LEAK",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {"name": "search_code", "arguments": '{"pattern": "foo"}'},
+                                    }
+                                ],
+                            }
+                        elif mode == "no_tool_call_reasoning":
+                            msg = {"content": "", "reasoning_content": '{"status": "CLEAN"}'}
+                        else:
+                            msg = {"content": "ok"}
+                        return _FakeHTTPResponse(
+                            200,
+                            {
+                                "choices": [{"message": msg}],
+                                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                            },
+                        )
+                    finally:
+                        active["cur"] -= 1
+
+                async def aclose(self) -> None:
+                    pass
+
+            router._client = _ConcurrencyClient()
+            router._key_cycles[1] = iter(["k"] * 20).__iter__()  # type: ignore[assignment]
+            try:
+                async def _run_batch() -> tuple[Any, Any]:
+                    tasks = [
+                        router.complete(
+                            tier=1,
+                            system_prompt="sys",
+                            cached_prefix="",
+                            messages=[{"role": "user", "content": f"req_{i}"}],
+                            worker_session=f"s{i}",
+                            pattern="triage",
+                            repo="demo",
+                        )
+                        for i in range(6)
+                    ]
+                    await asyncio.gather(*tasks)
+                    r_tc = await router.complete(
+                        tier=1,
+                        system_prompt="sys",
+                        cached_prefix="",
+                        messages=[{"role": "user", "content": "with_tool_call"}],
+                        worker_session="s_tc",
+                        pattern="deep",
+                        repo="demo",
+                    )
+                    r_no_tc = await router.complete(
+                        tier=1,
+                        system_prompt="sys",
+                        cached_prefix="",
+                        messages=[{"role": "user", "content": "no_tool_call_reasoning"}],
+                        worker_session="s_notc",
+                        pattern="triage",
+                        repo="demo",
+                    )
+                    return r_tc, r_no_tc
+
+                r_tc, r_no_tc = asyncio.run(_run_batch())
+                self.assertLessEqual(active["peak"], 2)
+                # URL must not duplicate `/chat/completions`
+                self.assertTrue(all(u == "http://gateway.local/v1/chat/completions" for u in seen_urls))
+                # Tool-call turns must not inject reasoning_content into response text; non-tool turns still fall back
+                self.assertEqual(r_tc.text, "")
+                self.assertEqual(len(r_tc.tool_calls), 1)
+                self.assertEqual(r_no_tc.text, '{"status": "CLEAN"}')
+            finally:
+                db.close()
+
+    def test_parallel_falsifier_resilience_and_invalid_confidence_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "src" / "demo"
+            repo.mkdir(parents=True)
+            (repo / "svc.cpp").write_text(
+                "void Handle(int a, int b) {\n"
+                "    char buf[8];\n"
+                "    buf[a] = 1;\n"
+                "    buf[b] = 2;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root / "src",
+                repos=[RepoTarget("demo", "demo", "NATIVE_LIB")],
+                tier1=ModelTierConfig(model="same-model"),
+                tier2=ModelTierConfig(model="same-model"),
+                tier3=ModelTierConfig(model="same-model"),
+                budget=BudgetConfig(max_concurrency=2),
+            )
+            db = StateDB(cfg.db_path)
+            router = VOIModelRouter(cfg, db)
+            sched = CyberneticScheduler(cfg, db, router)
+            node = SurfaceNode(
+                node_id="demo::Handle",
+                repo="demo",
+                module_group="svc.cpp",
+                archetype="NATIVE_SINK",
+                file_path="svc.cpp",
+                start_line=1,
+                end_line=5,
+                symbol="Handle",
+                priority_score=80.0,
+            )
+            db.upsert_surface_nodes([node])
+            falsify_calls = {"n": 0}
+
+            async def _fake_runner_run(**kwargs: Any) -> WorkerResult:
+                pattern = kwargs["pattern"]
+                if pattern == "deep_audit":
+                    payload = {
+                        "status": "CANDIDATE",
+                        "findings": [
+                            {
+                                "file_path": "svc.cpp",
+                                "trigger_line": 3,
+                                "title": "OOB write via a",
+                                "root_cause": "Unchecked index a",
+                                "root_predicate": "index a unchecked",
+                                "cwe_id": "CWE-787",
+                                "severity_est": "HIGH",
+                                "confidence": 0.9,
+                            },
+                            {
+                                "file_path": "svc.cpp",
+                                "trigger_line": 4,
+                                "title": "OOB write via b",
+                                "root_cause": "Unchecked index b",
+                                "root_predicate": "index b unchecked",
+                                "cwe_id": "CWE-787",
+                                "severity_est": "HIGH",
+                                "confidence": 0.85,
+                            },
+                        ],
+                    }
+                    return WorkerResult(
+                        session_id="deep-1",
+                        pattern="deep_audit",
+                        tier=2,
+                        final_text=json.dumps(payload),
+                        turns_used=1,
+                        total_cost_usd=0.0,
+                        jsonl_log_path=root / "ws" / "deep.jsonl",
+                    )
+                falsify_calls["n"] += 1
+                if falsify_calls["n"] == 1:
+                    # First candidate survives with a non-numeric confidence string that must not crash float()
+                    return WorkerResult(
+                        session_id="fal-1",
+                        pattern="falsify",
+                        tier=3,
+                        final_text=json.dumps({"verdict": "SURVIVED", "confidence": "very_high", "reason": "confirmed"}),
+                        turns_used=1,
+                        total_cost_usd=0.0,
+                        jsonl_log_path=root / "ws" / "fal.jsonl",
+                    )
+                # Second candidate raises an unexpected transient exception
+                raise RuntimeError("transient falsifier failure")
+
+            sched.runner.run = _fake_runner_run  # type: ignore[method-assign]
+            try:
+                survived = asyncio.run(sched.audit_single_node(node, module_prefix="", mode="onsite"))
+                self.assertEqual(len(survived), 1)
+                self.assertEqual(survived[0].trigger_line, 3)
+                self.assertEqual(survived[0].confidence, 0.9)
+                row = db._conn.execute("SELECT status FROM surface_nodes WHERE node_id = ?", (node.node_id,)).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row["status"], "CONFIRMED")
+            finally:
+                db.close()
+
+    def test_transient_reject_not_counted_l3_uses_hard_cap_and_wave2_reuse_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "src" / "demo_repo"
+            repo.mkdir(parents=True)
+            (repo / "svc.cpp").write_text("\n".join(f"int line_{i} = {i};" for i in range(1, 200)) + "\n", encoding="utf-8")
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root / "src",
+                repos=[RepoTarget("demo_repo", "demo_repo", "NATIVE_LIB")],
+                platform=PlatformConfig(game_id=7, max_attempts_per_vuln=10, safe_attempt_cap=7, auto_submit=True),
+            )
+            db = StateDB(cfg.db_path)
+            try:
+                # 1. Transient cooldown/rate-limit rejection must set counted=0 and must NOT block retry or increment submit_attempts
+                f1 = FindingRecord(
+                    finding_id="FND-TRANSIENT",
+                    node_id="N1",
+                    repo="demo_repo",
+                    file_path="svc.cpp",
+                    trigger_line=5,
+                    title="Bug 1",
+                    root_cause="Cause",
+                    root_predicate="Pred",
+                    cwe_id="CWE-787",
+                    falsify_verdict="SURVIVED",
+                    confidence=0.95,
+                )
+                db.upsert_finding(f1)
+                client = CompetitionPlatformClient(cfg, db)
+                client.get_config = AsyncMock(return_value={})  # type: ignore[method-assign]
+                client.get_challenge_status = AsyncMock(  # type: ignore[method-assign]
+                    return_value={"tracks": [{"trackId": "trk-1", "levels": [{"level": 1, "status": "Available", "attemptsUsed": 0}]}]}
+                )
+                client._request_json = AsyncMock(  # type: ignore[method-assign]
+                    return_value={"status": "Cooldown", "message": "Submission cooldown active, retry later"}
+                )
+                asyncio.run(
+                    client.submit_level(
+                        game_id=7,
+                        challenge_id=101,
+                        finding_id="FND-TRANSIENT",
+                        level=1,
+                        answer="svc.cpp:5",
+                        dry_run=False,
+                        poll=False,
+                    )
+                )
+                self.assertFalse(db.has_submitted_answer(game_id=7, challenge_id=101, level=1, answer="svc.cpp:5"))
+                self.assertEqual(db.count_challenge_submissions(game_id=7, challenge_id=101), 0)
+                f1_after = [f for f in db.list_findings() if f["finding_id"] == "FND-TRANSIENT"][0]
+                self.assertEqual(int(f1_after["submit_attempts"]), 0)
+
+                # 2. When safe_attempt_cap (7) is reached on a track, L2 is blocked while L3 is still allowed up to max_attempts_per_vuln (10)
+                f_l3 = FindingRecord(
+                    finding_id="FND-L3-CAP",
+                    node_id="N2",
+                    repo="demo_repo",
+                    file_path="svc.cpp",
+                    trigger_line=10,
+                    title="Bug L3",
+                    root_cause="Cause",
+                    root_predicate="Pred",
+                    cwe_id="CWE-787",
+                    falsify_verdict="SURVIVED",
+                    confidence=0.92,
+                    platform_track="trk-cap",
+                    submit_attempts=7,
+                )
+                db.upsert_finding(f_l3)
+                for idx in range(7):
+                    db.record_submission(
+                        game_id=7,
+                        challenge_id=101,
+                        finding_id="FND-L3-CAP",
+                        level=2,
+                        answer=f"{idx:040x}",
+                        track_id="trk-cap",
+                        status_label="WrongAnswer",
+                        accepted=False,
+                    )
+                client.get_challenge_status = AsyncMock(  # type: ignore[method-assign]
+                    return_value={
+                        "tracks": [
+                            {
+                                "trackId": "trk-cap",
+                                "levels": [
+                                    {"level": 1, "status": "Solved", "attemptsUsed": 1},
+                                    {"level": 2, "status": "Solved", "attemptsUsed": 6},
+                                    {"level": 3, "status": "Available", "attemptsUsed": 0},
+                                ],
+                            }
+                        ]
+                    }
+                )
+                client._request_json = AsyncMock(return_value={"status": "Accepted"})  # type: ignore[method-assign]
+                with self.assertRaises(SubmissionGuardError):
+                    asyncio.run(
+                        client.submit_level(
+                            game_id=7,
+                            challenge_id=101,
+                            finding_id="FND-L3-CAP",
+                            level=2,
+                            answer="a" * 40,
+                            track_id_override="trk-cap",
+                            dry_run=False,
+                            poll=False,
+                        )
+                    )
+                res_l3 = asyncio.run(
+                    client.submit_level(
+                        game_id=7,
+                        challenge_id=101,
+                        finding_id="FND-L3-CAP",
+                        level=3,
+                        answer="CWE-787",
+                        track_id_override="trk-cap",
+                        dry_run=False,
+                        poll=False,
+                    )
+                )
+                self.assertEqual(res_l3.get("status"), "Accepted")
+
+                # 3. Single-track eff_max_l1 >= 12 (does not cut at 4), ledger dedup filters prior L1, and reuse_unsubmitted_first skips re-audit
+                router = VOIModelRouter(cfg, db)
+                orch = CompetitionOrchestrator(cfg, db, router)
+                # Insert 7 distinct SURVIVED findings (>8 lines apart); record #1 in submission_ledger as already submitted
+                for idx in range(1, 8):
+                    db.upsert_finding(
+                        FindingRecord(
+                            finding_id=f"FND-SINGLE-{idx}",
+                            node_id=f"NS-{idx}",
+                            repo="demo_repo",
+                            file_path="svc.cpp",
+                            trigger_line=idx * 20,
+                            title=f"Bug #{idx}",
+                            root_cause="Cause",
+                            root_predicate="Pred",
+                            cwe_id=f"CWE-{120 + idx}",
+                            falsify_verdict="SURVIVED",
+                            confidence=0.95 - idx * 0.01,
+                        )
+                    )
+                db.record_submission(
+                    game_id=7,
+                    challenge_id=202,
+                    finding_id="FND-SINGLE-1",
+                    level=1,
+                    answer="svc.cpp:20",
+                    track_id=None,
+                    status_label="WrongAnswer",
+                    accepted=False,
+                )
+                orch.platform.get_challenge_status = AsyncMock(  # type: ignore[method-assign]
+                    return_value={
+                        "tracks": [{"trackId": "single-trk", "levels": [{"level": 1, "status": "Available"}]}],
+                        "cooldown": {"wrongCount": 0, "wrongAnswerLimit": 20},
+                    }
+                )
+                submitted_l1: list[str] = []
+
+                async def _fake_submit_l1(**kwargs: Any) -> dict[str, Any]:
+                    submitted_l1.append(str(kwargs["answer"]))
+                    return {"status": "WrongAnswer"}
+
+                orch._submit_with_cooldown_retry = _fake_submit_l1  # type: ignore[method-assign]
+                orch.cartographer.map_repository = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should reuse without re-mapping"))  # type: ignore[method-assign]
+                orch.scheduler.run_audit_loop = AsyncMock(side_effect=AssertionError("should reuse without re-auditing"))  # type: ignore[method-assign]
+
+                summary = asyncio.run(
+                    orch.solve_challenge(
+                        game_id=7,
+                        challenge_id=202,
+                        target=cfg.repos[0],
+                        max_nodes=10,
+                        dry_run=False,
+                        allow_cooldown=True,
+                        reuse_unsubmitted_first=True,
+                    )
+                )
+                self.assertEqual(summary["mapped_nodes"], 0)
+                self.assertNotIn("svc.cpp:20", submitted_l1)
+                # At least 6 candidates submitted on single-track challenge (not capped at 4)
+                self.assertGreaterEqual(len(submitted_l1), 6)
+            finally:
+                db.close()
+
+    def test_cli_onsite_boolean_optional_flags_and_config_defaults(self) -> None:
+        parser = build_parser()
+        args_default = parser.parse_args(["onsite-run", "--game-id", "2"])
+        self.assertTrue(args_default.variant_hunt)
+        self.assertTrue(args_default.allow_cooldown)
+
+        args_disabled = parser.parse_args(
+            ["onsite-run", "--game-id", "2", "--no-variant-hunt", "--no-allow-cooldown"]
+        )
+        self.assertFalse(args_disabled.variant_hunt)
+        self.assertFalse(args_disabled.allow_cooldown)
+
+        example_cfg_path = Path(__file__).resolve().parent.parent / "config.onsite.example.yaml"
+        cfg = load_config(example_cfg_path)
+        self.assertTrue(cfg.offline_mode)
+        self.assertEqual(cfg.budget.budget_currency, "CNY")
+        self.assertEqual(cfg.tier3.model, "glm-5.3")
 
 
 if __name__ == "__main__":

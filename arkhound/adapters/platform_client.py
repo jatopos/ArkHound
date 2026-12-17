@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import os
 import re
 import secrets
 import stat
@@ -471,10 +472,12 @@ class CompetitionPlatformClient:
             raise SubmissionGuardError(f"Invalid Level 2 commit hash (expected 40-char SHA): {commit_sha!r}")
         sha_lower = cleaned.lower()
         if git_repo_root is not None and (git_repo_root / ".git").exists():
+            git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
             chk_obj = subprocess.run(
                 ["git", "-C", str(git_repo_root), "cat-file", "-t", sha_lower],
                 capture_output=True,
                 text=True,
+                env=git_env,
                 timeout=5,
                 check=False,
             )
@@ -487,6 +490,7 @@ class CompetitionPlatformClient:
                 ["git", "-C", str(git_repo_root), "rev-parse", "--verify", f"{ref}^{{commit}}"],
                 capture_output=True,
                 text=True,
+                env=git_env,
                 timeout=5,
                 check=False,
             )
@@ -495,6 +499,7 @@ class CompetitionPlatformClient:
                 ["git", "-C", str(git_repo_root), "merge-base", "--is-ancestor", sha_lower, effective_ref],
                 capture_output=True,
                 text=True,
+                env=git_env,
                 timeout=5,
                 check=False,
             )
@@ -555,7 +560,13 @@ class CompetitionPlatformClient:
                     return False, f"Track {track_id} reached total attempt cap ({track_used}/{max_attempts_per_vuln})"
         return True, "OK"
 
-    def _check_finding_guards(self, finding_id: str, *, ignore_attempt_cap: bool = False) -> dict[str, Any]:
+    def _check_finding_guards(
+        self,
+        finding_id: str,
+        *,
+        level: int = 1,
+        ignore_attempt_cap: bool = False,
+    ) -> dict[str, Any]:
         matches = [f for f in self.db.list_findings() if f["finding_id"] == finding_id]
         if not matches:
             raise SubmissionGuardError(f"Finding not found in StateDB: {finding_id}")
@@ -565,7 +576,11 @@ class CompetitionPlatformClient:
                 f"Blocked submission for {finding_id}: falsify_verdict={finding['falsify_verdict']} (must be SURVIVED)."
             )
         if not ignore_attempt_cap:
-            hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+            hard_cap = (
+                self.cfg.platform.max_attempts_per_vuln
+                if level == 3
+                else min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+            )
             if int(finding["submit_attempts"]) >= hard_cap:
                 raise SubmissionGuardError(
                     f"Blocked submission for {finding_id}: reached safe attempt cap ({finding['submit_attempts']}/{hard_cap})."
@@ -590,7 +605,7 @@ class CompetitionPlatformClient:
         if gid is None:
             raise SubmissionGuardError("Missing game_id (set platform.game_id in config or pass --game-id).")
 
-        finding = self._check_finding_guards(finding_id, ignore_attempt_cap=ignore_attempt_cap)
+        finding = self._check_finding_guards(finding_id, level=level, ignore_attempt_cap=ignore_attempt_cap)
         repo_root = self.cfg.resolve_repo_path(finding["repo"])
 
         track_id: str | None = None
@@ -640,7 +655,13 @@ class CompetitionPlatformClient:
                 f"Blocked duplicate submission on challenge #{challenge_id} L{level} (already submitted locally)."
             )
         if not ignore_attempt_cap:
-            hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+            # For L3 (final scoring step on an already-solved L2 track), allow up to the platform hard cap
+            # (`max_attempts_per_vuln`) so `safe_attempt_cap` reserves room for L3 rather than locking L3 out!
+            hard_cap = (
+                self.cfg.platform.max_attempts_per_vuln
+                if level == 3
+                else min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+            )
             if track_id:
                 track_cnt = self.db.count_challenge_submissions(
                     game_id=gid,
@@ -660,7 +681,9 @@ class CompetitionPlatformClient:
             track_id=track_id,
             max_attempts_per_vuln=self.cfg.platform.max_attempts_per_vuln,
             safe_attempt_cap=(
-                self.cfg.platform.max_attempts_per_vuln if ignore_attempt_cap else self.cfg.platform.safe_attempt_cap
+                self.cfg.platform.max_attempts_per_vuln
+                if (ignore_attempt_cap or level == 3)
+                else self.cfg.platform.safe_attempt_cap
             ),
         )
         if not allowed:
@@ -690,7 +713,6 @@ class CompetitionPlatformClient:
             if level == 1
             else track_id
         )
-        self.db.increment_submit_attempts(finding_id, track_id=returned_track)
 
         # Detect ban indicators immediately across both immediate and polled payloads
         msg_lower = str(result.get("message") or polled_dict.get("message") or "").lower()
@@ -712,6 +734,26 @@ class CompetitionPlatformClient:
             or ""
         )
         accepted = st_lbl in {"Accepted", "FlagSubmitted"}
+        combined_err = f"{msg_lower} {st_lbl.lower()}"
+        transient_reject = (
+            not accepted
+            and any(
+                tok in combined_err
+                for tok in (
+                    "cooldown",
+                    "冷却",
+                    "too many",
+                    "rate limit",
+                    "service unavailable",
+                    "timeout",
+                    "bad gateway",
+                    "internal server error",
+                )
+            )
+        )
+        counted = not transient_reject
+        if counted:
+            self.db.increment_submit_attempts(finding_id, track_id=returned_track)
         self.db.record_submission(
             game_id=gid,
             challenge_id=challenge_id,
@@ -721,6 +763,7 @@ class CompetitionPlatformClient:
             track_id=str(returned_track) if returned_track else track_id,
             status_label=st_lbl,
             accepted=accepted,
+            counted=counted,
             response=redacted_result if isinstance(redacted_result, dict) else {"raw": redacted_result},
         )
         try:

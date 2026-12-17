@@ -139,8 +139,19 @@ def parse_sa_profiles(repo_root: Path, *, sa_profile_files: list[Path] | None = 
     return profiles
 
 
-def _find_matching_brace(text: str, open_brace_idx: int) -> int:
-    """Find matching closing brace index while skipping C++ comments and string literals."""
+_RUST_CHAR_LITERAL_RE = re.compile(r"'(?:[^'\\\r\n]|\\(?:[nrt0'\"\\]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'")
+_RUST_RAW_STRING_RE = re.compile(r"b?r(#*)\"")
+
+
+def _find_matching_brace(text: str, open_brace_idx: int, *, language: str = "cpp") -> int:
+    """Find matching closing brace index while skipping comments and string/char literals.
+
+    Language-aware handling:
+    - `cpp`: ignores C++14 numeric digit separators like `1'000'000`.
+    - `rust`: distinguishes Rust lifetime annotations (`'a`, `'static`) from char literals (`'x'`, `'\\n'`)
+      and handles raw strings (`r#"..."#`) and nested `/* /* */ */` block comments.
+    - `js`: skips backtick template literals while tracking `${...}` interpolation braces.
+    """
     depth = 0
     i = open_brace_idx
     n = len(text)
@@ -148,6 +159,9 @@ def _find_matching_brace(text: str, open_brace_idx: int) -> int:
     in_double = False
     in_line_comment = False
     in_block_comment = False
+    block_comment_depth = 0
+    template_expr_depths: list[int] = []
+    in_template = False
 
     while i < n:
         ch = text[i]
@@ -159,8 +173,15 @@ def _find_matching_brace(text: str, open_brace_idx: int) -> int:
             i += 1
             continue
         if in_block_comment:
+            if language == "rust" and ch == "/" and nxt == "*":
+                block_comment_depth += 1
+                i += 2
+                continue
             if ch == "*" and nxt == "/":
-                in_block_comment = False
+                block_comment_depth -= 1
+                if block_comment_depth <= 0:
+                    in_block_comment = False
+                    block_comment_depth = 0
                 i += 2
                 continue
             i += 1
@@ -181,6 +202,22 @@ def _find_matching_brace(text: str, open_brace_idx: int) -> int:
                 in_double = False
             i += 1
             continue
+        if in_template:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "`":
+                in_template = False
+                i += 1
+                continue
+            if ch == "$" and nxt == "{":
+                in_template = False
+                template_expr_depths.append(depth)
+                depth += 1
+                i += 2
+                continue
+            i += 1
+            continue
 
         if ch == "/" and nxt == "/":
             in_line_comment = True
@@ -188,14 +225,43 @@ def _find_matching_brace(text: str, open_brace_idx: int) -> int:
             continue
         if ch == "/" and nxt == "*":
             in_block_comment = True
+            block_comment_depth = 1
             i += 2
             continue
+
+        if language == "rust" and ch in ("r", "b"):
+            rm = _RUST_RAW_STRING_RE.match(text, i)
+            if rm and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+                hashes = rm.group(1)
+                end_delim = '"' + hashes
+                end_pos = text.find(end_delim, rm.end())
+                if end_pos == -1:
+                    return n - 1
+                i = end_pos + len(end_delim)
+                continue
+
         if ch == "'":
+            if language == "rust":
+                cm = _RUST_CHAR_LITERAL_RE.match(text, i)
+                if cm:
+                    i = cm.end()
+                    continue
+                i += 1
+                continue
+            prev = text[i - 1] if i > 0 else ""
+            if language == "cpp" and prev.isalnum() and nxt.isalnum():
+                i += 1
+                continue
             in_single = True
             i += 1
             continue
+
         if ch == '"':
             in_double = True
+            i += 1
+            continue
+        if language == "js" and ch == "`":
+            in_template = True
             i += 1
             continue
 
@@ -203,6 +269,11 @@ def _find_matching_brace(text: str, open_brace_idx: int) -> int:
             depth += 1
         elif ch == "}":
             depth -= 1
+            if template_expr_depths and depth == template_expr_depths[-1]:
+                template_expr_depths.pop()
+                in_template = True
+                i += 1
+                continue
             if depth == 0:
                 return i
         i += 1
