@@ -16,6 +16,7 @@
 workspace_root: "./runs/final_test"
 ohos_source_root: "~/Projects/openharmony/v6.0-Release"
 sepolicy_root: "~/Projects/openharmony/v6.0-Release/security_selinux_adapter"
+advisory_mirror_root: "~/Projects/openharmony/advisories/security"
 release_tag: "OpenHarmony-v6.0-Release"
 upstream_ref: "origin/master"
 offline_mode: false

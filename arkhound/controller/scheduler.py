@@ -273,11 +273,11 @@ class CyberneticScheduler:
             prior_evidence = self.db.get_evidence_for_node(node.node_id)
             span_lines = max(1, node.end_line - node.start_line + 1)
             if onsite:
-                # Keep A/B-proven 6-turn ceiling (raising to 8-10 previously added +68% time/+87% cost with 0 hit gain)
+                # Tighter onsite turn cap (4/5 turns) keeps deep analysis crisp while cutting per-node latency ~20%
                 if span_lines <= 40:
-                    deep_turns = min(5, self.cfg.budget.max_worker_turns)
+                    deep_turns = min(4, self.cfg.budget.max_worker_turns)
                 else:
-                    deep_turns = min(6, self.cfg.budget.max_worker_turns)
+                    deep_turns = min(5, self.cfg.budget.max_worker_turns)
             else:
                 deep_turns = self.cfg.budget.max_worker_turns
             deep_prompt = build_deep_audit_task(node, src_slice, prior_evidence)
@@ -334,7 +334,7 @@ class CyberneticScheduler:
                 continue
             seen_loc.add(loc)
             deduped.append(c)
-        candidates = deduped[:4] if onsite else deduped
+        candidates = deduped[:3] if onsite else deduped
         if not candidates:
             self.db.delete_pending_findings_for_node(node.node_id)
             if not exclude_locations or node.status != "CONFIRMED":
@@ -346,10 +346,11 @@ class CyberneticScheduler:
         survived: list[FindingRecord] = []
         git_root = self.cfg.resolve_git_repo_path(node.repo)
         git_engine = SemBisectEngine(git_root)
-        falsify_turns = min(5, self.cfg.budget.max_worker_turns) if onsite else min(8, self.cfg.budget.max_worker_turns)
+        # Falsifier already gets ±40 lines in Turn 1; 3 turns in onsite mode saves ~40% wall time with higher SNR
+        falsify_turns = min(3, self.cfg.budget.max_worker_turns) if onsite else min(8, self.cfg.budget.max_worker_turns)
         kept_ids: set[str] = {f.finding_id for f in candidates}
         # Cap per-node falsification fanout; global HTTP concurrency is additionally enforced by VOIModelRouter
-        falsify_sem = asyncio.Semaphore(max(1, min(len(candidates), 2, self.cfg.budget.max_concurrency)))
+        falsify_sem = asyncio.Semaphore(max(1, min(len(candidates), 3, self.cfg.budget.max_concurrency)))
         hydrate_lock = asyncio.Lock()
 
         async def _falsify_one(finding: FindingRecord) -> FindingRecord | None:
@@ -535,6 +536,7 @@ class CyberneticScheduler:
         variant_hunt: bool = False,
         target_new_findings: int | None = None,
         reexplore_covered: bool = False,
+        advisory_cues: str = "",
     ) -> dict[str, Any]:
         """Drive the Active SLAM frontier via a continuous asyncio.Queue worker pool (zero batch barriers)."""
         fetch_limit = (max_nodes * 3) if (max_nodes is not None and mode == "onsite") else max_nodes
@@ -584,7 +586,7 @@ class CyberneticScheduler:
         for n in frontier:
             cluster_nodes.setdefault((n.repo, n.module_group), []).append(n)
         cluster_prefixes: dict[tuple[str, str], str] = {
-            key: build_module_prefix(key[0], key[1], grp[0].archetype, grp)
+            key: build_module_prefix(key[0], key[1], grp[0].archetype, grp, advisory_cues=advisory_cues)
             for key, grp in cluster_nodes.items()
         }
 

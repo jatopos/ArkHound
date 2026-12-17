@@ -74,6 +74,10 @@ TYPE_CAST_DEREF_RE = re.compile(
 FATAL_OR_ASSERT_RE = re.compile(
     r"\b(?:LOG_ECMA\s*\(\s*FATAL|UNREACHABLE\s*\(|CHECK_NO_GC|FATAL_IF|ASSERT_PRINT|ASSERT\s*\()"
 )
+STACK_GUARD_RE = re.compile(
+    r"\b(?:CheckStackOverflow|STACK_LIMIT_CHECK|recursionDepth|maxDepth|stackDepth|depth\s*[><=])\b",
+    re.I,
+)
 
 
 def _iter_engine_files(scan_root: Path) -> list[Path]:
@@ -112,10 +116,13 @@ def _score_code_block(body: str, func_names: list[str]) -> tuple[float, list[str
     has_loop = bool(re.search(r"\b(?:for|while)\s*\(", body))
     # Require >= 2 occurrences (1 for the function header itself + >= 1 actual recursive call in body)
     is_recursive = any(
-        len(re.findall(rf"\b{re.escape(fn.split('::')[-1])}\s*\(", body)) >= 2
+        len(re.findall(rf"\b{re.escape(fn.split('::')[-1].split(':')[-1])}\s*\(", body)) >= 2
         for fn in func_names
-        if len(fn.split("::")[-1]) >= 4
+        if len(fn.split("::")[-1].split(":")[-1]) >= 4
     )
+    if is_recursive and not STACK_GUARD_RE.search(body):
+        signals.append("vm_unbounded_recursion_cwe674")
+        score += 30.0
     if PARSER_BUFFER_RE.search(body) and (has_loop or is_recursive):
         signals.append("vm_parser_buffer_or_recursion_ops")
         score += 28.0
@@ -181,8 +188,8 @@ def analyze_engine_subdir(
     repo_root: Path,
     *,
     subdir: str | None = None,
-    target_window_lines: int = 300,
-    max_window_lines: int = 400,
+    target_window_lines: int = 180,
+    max_window_lines: int = 240,
     explicit_files: list[Path] | None = None,
     archetype: str = "ENGINE_SUBDIR",
 ) -> list[GenericEntryInfo]:
@@ -238,7 +245,7 @@ def analyze_engine_subdir(
             for sl, el, sym in funcs[1:]:
                 proposed_end = max(w_end, el)
                 if (proposed_end - w_start + 1) <= target_window_lines or (
-                    (w_end - w_start + 1) < 110 and (proposed_end - w_start + 1) <= max_window_lines
+                    (w_end - w_start + 1) < 75 and (proposed_end - w_start + 1) <= max_window_lines
                 ):
                     w_end = proposed_end
                     w_syms.append(sym)

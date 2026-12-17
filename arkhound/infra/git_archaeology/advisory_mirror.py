@@ -1,10 +1,13 @@
-"""Local OpenHarmony security advisory mirror parser for 0day pre-submission deduplication.
+"""Local OpenHarmony security advisory mirror parser for 0day dedup & Nday calibration.
 
-Designed strictly as a **post-audit 0day deduplication gate** (zero LLM intrusion):
-parses a local clone of `https://gitcode.com/openharmony/security.git` (Chinese and English
-Markdown security bulletins, plus optional JSON advisory feeds) to detect whether a candidate
-finding overlaps an already-disclosed OpenHarmony CVE/advisory before consuming a scarce
-non-withdrawable Finals 0day submission slot (3 reports/repo cap).
+Parses a local clone of `https://gitcode.com/openharmony/security.git` (Chinese and English
+Markdown security bulletins, plus optional JSON advisory feeds):
+1. **0day deduplication gate** (post-audit): checks whether a candidate overlaps an already-disclosed
+   OpenHarmony CVE/advisory before consuming a scarce Finals 0day submission slot.
+2. **Nday soft-prior ranking & CWE calibration**: matches public bulletins affecting `(repo, release_tag)`
+   to boost aligned defect classes in `rank_onsite_candidates` and calibrate sibling CWE labels
+   (e.g., `CWE-121` -> canonical `CWE-787` for an out-of-bounds write bulletin) with zero degradation
+   when no public bulletin exists for a repo.
 """
 
 from __future__ import annotations
@@ -18,28 +21,110 @@ from typing import Any
 
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
 CWE_RE = re.compile(r"\bCWE-(\d+)\b", re.IGNORECASE)
-PR_URL_RE = re.compile(r"https?://(?:gitcode|gitee|github)\.com/openharmony/([A-Za-z0-9_.-]+)/(?:pulls?|commit)/([A-Za-z0-9_-]+)", re.IGNORECASE)
-REPO_TOKEN_RE = re.compile(
-    r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+){1,4})\b"
+PR_URL_RE = re.compile(
+    r"https?://(?:gitcode|gitee|github)\.com/openharmony(?:-tpc)?/([A-Za-z0-9_.-]+)/(?:pulls?|merge_requests|commit)/([A-Za-z0-9_-]+)",
+    re.IGNORECASE,
 )
+REPO_TOKEN_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+){1,5})\b")
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+VERSION_NUM_RE = re.compile(r"(?:OpenHarmony[-_\s]*[vV]?)?(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE)
 
-# Maps bilingual OpenHarmony security bulletin phrases -> canonical CWE families
+# Maps bilingual OpenHarmony security bulletin description phrases -> (primary canonical CWE, CWE family)
 DEFECT_PHRASE_TO_CWE: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
-    (re.compile(r"越界写|堆溢出|栈溢出|缓冲区溢出|out[- ]of[- ]bounds\s+write|heap[- ]buffer[- ]overflow|stack[- ]buffer[- ]overflow", re.I), ("CWE-787", "CWE-119", "CWE-120", "CWE-121", "CWE-122")),
-    (re.compile(r"越界读|越界访问|out[- ]of[- ]bounds\s+read", re.I), ("CWE-125", "CWE-119")),
-    (re.compile(r"空指针|null\s+pointer|nullptr", re.I), ("CWE-476",)),
-    (re.compile(r"条件竞争|竞态|race\s+condition|并发", re.I), ("CWE-362", "CWE-667")),
-    (re.compile(r"释放后使用|释放后重用|悬空指针|use[- ]after[- ]free|uaf", re.I), ("CWE-416",)),
-    (re.compile(r"双重释放|重复释放|double[- ]free", re.I), ("CWE-415",)),
-    (re.compile(r"整数溢出|整数下溢|截断|integer\s+(?:overflow|underflow|truncation)", re.I), ("CWE-190", "CWE-191", "CWE-197", "CWE-681")),
-    (re.compile(r"权限绕过|越权|鉴权缺失|权限校验|missing\s+(?:authorization|permission)|privilege\s+escalation|improper\s+access\s+control", re.I), ("CWE-862", "CWE-863", "CWE-285", "CWE-269")),
-    (re.compile(r"路径遍历|目录穿越|path\s+traversal", re.I), ("CWE-22",)),
-    (re.compile(r"类型混淆|type\s+confusion", re.I), ("CWE-843", "CWE-704")),
-    (re.compile(r"除零|divide\s+by\s+zero", re.I), ("CWE-369",)),
-    (re.compile(r"无限递归|栈耗尽|无限循环|uncontrolled\s+recursion|infinite\s+loop", re.I), ("CWE-674", "CWE-835")),
-    (re.compile(r"内存泄漏|资源泄漏|文件描述符泄漏|memory\s+leak|resource\s+leak", re.I), ("CWE-401", "CWE-775")),
-    (re.compile(r"命令注入|代码注入|command\s+injection", re.I), ("CWE-78", "CWE-77")),
+    (
+        re.compile(
+            r"越界写|堆溢出|缓冲区溢出|out[- ]of[- ]bounds\s+write|heap[- ]buffer[- ]overflow|buffer\s+overflow",
+            re.I,
+        ),
+        ("CWE-787", "CWE-119", "CWE-120", "CWE-121", "CWE-122"),
+    ),
+    (
+        re.compile(r"栈缓冲区溢出|栈溢出|stack[- ]buffer[- ]overflow", re.I),
+        ("CWE-121", "CWE-787", "CWE-119", "CWE-120"),
+    ),
+    (
+        re.compile(r"越界读|越界访问|out[- ]of[- ]bounds\s+read", re.I),
+        ("CWE-125", "CWE-119"),
+    ),
+    (
+        re.compile(r"空指针|null\s+pointer|nullptr", re.I),
+        ("CWE-476",),
+    ),
+    (
+        re.compile(r"TOCTOU|检查时间与使用时间|time[- ]of[- ]check", re.I),
+        ("CWE-367", "CWE-362"),
+    ),
+    (
+        re.compile(r"条件竞争|竞态|race\s+condition|并发", re.I),
+        ("CWE-362", "CWE-367", "CWE-667"),
+    ),
+    (
+        re.compile(r"释放后使用|释放后重用|悬空指针|use[- ]after[- ]free|\buaf\b", re.I),
+        ("CWE-416",),
+    ),
+    (
+        re.compile(r"双重释放|重复释放|double[- ]free", re.I),
+        ("CWE-415",),
+    ),
+    (
+        re.compile(r"整数下溢|无符号下溢|integer\s+underflow", re.I),
+        ("CWE-191", "CWE-190"),
+    ),
+    (
+        re.compile(r"整数溢出|截断|integer\s+(?:overflow|truncation)", re.I),
+        ("CWE-190", "CWE-191", "CWE-197", "CWE-681"),
+    ),
+    (
+        re.compile(r"类型混淆|type\s+confusion", re.I),
+        ("CWE-843", "CWE-704"),
+    ),
+    (
+        re.compile(r"无限递归|栈耗尽|uncontrolled\s+recursion|stack\s+exhaustion", re.I),
+        ("CWE-674", "CWE-835"),
+    ),
+    (
+        re.compile(r"无限循环|死循环|infinite\s+loop", re.I),
+        ("CWE-835", "CWE-674"),
+    ),
+    (
+        re.compile(r"未初始化|uninitialized", re.I),
+        ("CWE-457", "CWE-908"),
+    ),
+    (
+        re.compile(
+            r"权限绕过|越权|鉴权缺失|权限校验|访问控制|权限管控|不正确的权限|missing\s+(?:authorization|permission)|privilege\s+escalation|improper\s+access\s+control",
+            re.I,
+        ),
+        ("CWE-862", "CWE-863", "CWE-284", "CWE-285", "CWE-269", "CWE-276"),
+    ),
+    (
+        re.compile(r"不安全默认权限|默认权限|insecure\s+default\s+permissions", re.I),
+        ("CWE-276", "CWE-732"),
+    ),
+    (
+        re.compile(r"不当输入验证|输入校验|参数校验|输入验证|improper\s+input\s+validation", re.I),
+        ("CWE-20",),
+    ),
+    (
+        re.compile(r"路径遍历|路径穿越|目录穿越|path\s+traversal", re.I),
+        ("CWE-22",),
+    ),
+    (
+        re.compile(r"除零|divide\s+by\s+zero", re.I),
+        ("CWE-369",),
+    ),
+    (
+        re.compile(r"信息泄露|敏感信息|information\s+(?:disclosure|exposure)", re.I),
+        ("CWE-200",),
+    ),
+    (
+        re.compile(r"内存泄漏|内存泄露|资源泄漏|资源泄露|文件描述符泄漏|memory\s+leak|resource\s+leak", re.I),
+        ("CWE-401", "CWE-775", "CWE-772"),
+    ),
+    (
+        re.compile(r"命令注入|代码注入|command\s+injection", re.I),
+        ("CWE-78", "CWE-77"),
+    ),
 )
 
 NON_REPO_TOKENS: frozenset[str] = frozenset(
@@ -48,10 +133,12 @@ NON_REPO_TOKENS: frozenset[str] = frozenset(
         "security_bulletin",
         "release_notes",
         "pull_request",
+        "merge_requests",
         "null_pointer",
         "buffer_overflow",
         "use_after",
         "out_of",
+        "third_party",
     }
 )
 
@@ -66,6 +153,10 @@ class AdvisoryRecord:
     affected_versions: str
     source_file: str
     raw_excerpt: str = ""
+    primary_cwe: str | None = None
+    impact: str = ""
+    cvss: float | None = None
+    versions: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -79,7 +170,9 @@ class AdvisoryMatch:
             "cve_id": self.record.cve_id,
             "title": self.record.title,
             "repos": list(self.record.repos),
+            "primary_cwe": self.record.primary_cwe,
             "cwe_ids": list(self.record.cwe_ids),
+            "affected_versions": self.record.affected_versions,
             "pr_urls": list(self.record.pr_urls),
             "source_file": self.record.source_file,
             "score": round(self.score, 3),
@@ -87,12 +180,22 @@ class AdvisoryMatch:
         }
 
 
-def _infer_cwes(text: str) -> tuple[str, ...]:
-    found: set[str] = {f"CWE-{m.group(1)}" for m in CWE_RE.finditer(text)}
+def _infer_cwes_with_primary(text: str) -> tuple[str | None, tuple[str, ...]]:
+    """Infer `(primary_cwe, all_family_cwes)` strictly from defect description/title text."""
+    explicit = [f"CWE-{m.group(1)}" for m in CWE_RE.finditer(text)]
+    primary: str | None = explicit[0] if explicit else None
+    found: set[str] = set(explicit)
     for pat, cwes in DEFECT_PHRASE_TO_CWE:
         if pat.search(text):
+            if primary is None:
+                primary = cwes[0]
             found.update(cwes)
-    return tuple(sorted(found))
+    return primary, tuple(sorted(found))
+
+
+def _infer_cwes(text: str) -> tuple[str, ...]:
+    _, all_cwes = _infer_cwes_with_primary(text)
+    return all_cwes
 
 
 def _infer_repos(text: str) -> tuple[str, ...]:
@@ -101,10 +204,9 @@ def _infer_repos(text: str) -> tuple[str, ...]:
         repos.add(m.group(1).lower())
     for m in REPO_TOKEN_RE.finditer(text):
         tok = m.group(1).lower()
-        if tok in NON_REPO_TOKENS or len(tok) < 7:
+        if tok in NON_REPO_TOKENS or len(tok) < 5:
             continue
-        # Typical OpenHarmony repo naming pattern: subsystem_component (e.g. multimedia_audio_framework)
-        if "_" in tok and not tok.startswith(("cve_", "cwe_", "http_", "https_")):
+        if "_" in tok and not tok.startswith(("cve_", "cwe_", "http_", "https_", "cvss_")):
             repos.add(tok)
     return tuple(sorted(repos))
 
@@ -114,9 +216,62 @@ def _extract_pr_urls(text: str) -> tuple[str, ...]:
     for m in PR_URL_RE.finditer(text):
         urls.add(m.group(0))
     for _, url in MD_LINK_RE.findall(text):
-        if "/pulls/" in url or "/pull/" in url or "/commit/" in url:
+        if any(seg in url for seg in ("/pulls/", "/pull/", "/merge_requests/", "/commit/")):
             urls.add(url.strip())
     return tuple(sorted(urls))
+
+
+def _extract_version_tokens(text: str) -> tuple[str, ...]:
+    """Normalize release strings like `OpenHarmony-v6.0-Release<br/>OpenHarmony-v5.0.3-Release` -> `('5.0.3', '6.0')`."""
+    if not text:
+        return ()
+    cleaned = re.sub(r"<br\s*/?>", " ", text, flags=re.I)
+    found: set[str] = set()
+    for m in re.finditer(r"OpenHarmony[-_\s]*[vV]?(\d+\.\d+(?:\.\d+)?)", cleaned, re.I):
+        found.add(m.group(1))
+    if not found:
+        for m in re.finditer(r"\b[vV]?(\d+\.\d+(?:\.\d+)?)(?:[-_\s]*Release)?\b", cleaned, re.I):
+            # Ignore CVSS scores like `5.5` when parsing standalone release_tag strings
+            val = m.group(1)
+            if val.startswith(("3.", "4.", "5.", "6.", "7.", "8.", "9.")):
+                found.add(val)
+    return tuple(sorted(found))
+
+
+def _version_matches(record_versions: tuple[str, ...], target_version: str) -> bool:
+    """Return True if `target_version` (e.g. '6.0' or '6.0.0') overlaps `record_versions`."""
+    if not record_versions or not target_version:
+        return False
+    t_parts = target_version.split(".")
+    t_mm = ".".join(t_parts[:2])
+    for rv in record_versions:
+        r_parts = rv.split(".")
+        r_mm = ".".join(r_parts[:2])
+        if rv == target_version or r_mm == t_mm:
+            return True
+    return False
+
+
+def _classify_header_cols(header_cells: list[str]) -> dict[str, int]:
+    """Map Markdown security bulletin table header names -> column indices."""
+    col_map: dict[str, int] = {}
+    for idx, raw in enumerate(header_cells):
+        h = raw.strip().lower()
+        if "cve" in h:
+            col_map["cve"] = idx
+        elif any(k in h for k in ("漏洞描述", "漏洞名称", "description", "summary", "title")):
+            col_map["desc"] = idx
+        elif any(k in h for k in ("漏洞影响", "impact")):
+            col_map["impact"] = idx
+        elif any(k in h for k in ("cvss", "基础得分", "得分", "score")):
+            col_map["cvss"] = idx
+        elif any(k in h for k in ("受影响的版本", "受影响的openharmony版本", "affected version", "affected openharmony")):
+            col_map["versions"] = idx
+        elif any(k in h for k in ("受影响的仓库", "受影响仓库", "repository", "repo", "component")):
+            col_map["repo"] = idx
+        elif any(k in h for k in ("修复链接", "修复", "patch", "link", "pr")):
+            col_map["pr"] = idx
+    return col_map
 
 
 def _parse_markdown_bulletin(md_path: Path, root: Path) -> list[AdvisoryRecord]:
@@ -125,23 +280,86 @@ def _parse_markdown_bulletin(md_path: Path, root: Path) -> list[AdvisoryRecord]:
     records: list[AdvisoryRecord] = []
     seen_keys: set[tuple[str, str]] = set()
 
-    # Pattern 1: Markdown table rows containing CVE-YYYY-NNNN
+    # Pattern 1: Header-aware Markdown table rows containing CVE-YYYY-NNNN
+    current_col_map: dict[str, int] = {}
     for line in text.splitlines():
-        if "|" not in line or "CVE-" not in line.upper():
+        stripped = line.strip()
+        if "|" not in stripped:
+            if stripped.startswith("#"):
+                current_col_map = {}
             continue
-        cves = [c.upper() for c in CVE_RE.findall(line)]
+        cells = [c.strip() for c in stripped.strip("|").split("|")]
+        if all(re.fullmatch(r":?-{2,}:?", c.replace(" ", "")) or not c for c in cells):
+            continue
+        # Detect table header row
+        if any("cve" in c.lower() for c in cells) and not CVE_RE.search(stripped):
+            current_col_map = _classify_header_cols(cells)
+            continue
+
+        if "CVE-" not in stripped.upper():
+            continue
+        cves = [c.upper() for c in CVE_RE.findall(stripped)]
         if not cves:
             continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        joined = " ".join(cells)
-        repos = _infer_repos(joined)
-        cwes = _infer_cwes(joined)
-        prs = _extract_pr_urls(joined)
-        # Heuristic: pick the longest descriptive cell that isn't purely links/CVEs
-        desc_cells = [c for c in cells if len(c) >= 6 and not CVE_RE.fullmatch(c)]
-        title = desc_cells[0][:220] if desc_cells else joined[:220]
-        ver_match = re.search(r"OpenHarmony\s*[vV]?\d+\.\d+[^|;]*", joined)
-        affected = ver_match.group(0).strip() if ver_match else ""
+
+        def _cell(key: str) -> str:
+            idx = current_col_map.get(key)
+            if idx is not None and 0 <= idx < len(cells):
+                return cells[idx]
+            return ""
+
+        desc_cell = _cell("desc")
+        impact_cell = _cell("impact")
+        ver_cell = _cell("versions")
+        repo_cell = _cell("repo")
+        pr_cell = _cell("pr")
+        cvss_cell = _cell("cvss")
+        joined = " | ".join(cells)
+
+        # Fallback heuristics when table has no recognized header row
+        if not desc_cell:
+            desc_cands = [
+                c
+                for c in cells
+                if len(c) >= 6
+                and not CVE_RE.fullmatch(c)
+                and "http://" not in c.lower()
+                and "https://" not in c.lower()
+                and not c.lower().startswith("openharmony")
+            ]
+            desc_cell = desc_cands[0] if desc_cands else joined[:220]
+        if not ver_cell:
+            for c in cells:
+                if "openharmony" in c.lower():
+                    ver_cell = c
+                    break
+        if not pr_cell:
+            pr_cell = joined
+
+        # Extract repos from explicit repo column + PR URLs + description
+        repos_set: set[str] = set()
+        if repo_cell:
+            for tok in re.split(r"[\s,;/<>]+", re.sub(r"<br\s*/?>", " ", repo_cell, flags=re.I)):
+                clean_tok = tok.strip("`*'\"()[]").lower()
+                if clean_tok and "_" in clean_tok and clean_tok not in NON_REPO_TOKENS:
+                    repos_set.add(clean_tok)
+        repos_set.update(_infer_repos(f"{desc_cell} {pr_cell}"))
+        repos = tuple(sorted(repos_set))
+
+        # Infer CWE strictly from defect description (NOT impact column, avoiding false CWE-200 on race/OOB bugs)
+        primary_cwe, cwes = _infer_cwes_with_primary(desc_cell)
+        prs = _extract_pr_urls(pr_cell)
+        affected_clean = re.sub(r"<br\s*/?>", ", ", ver_cell, flags=re.I).strip()
+        versions = _extract_version_tokens(ver_cell)
+        cvss_val: float | None = None
+        if cvss_cell:
+            m_cvss = re.search(r"\d+(?:\.\d+)?", cvss_cell)
+            if m_cvss:
+                try:
+                    cvss_val = float(m_cvss.group(0))
+                except ValueError:
+                    cvss_val = None
+
         for cve in cves:
             key = (cve, rel)
             if key in seen_keys:
@@ -150,13 +368,17 @@ def _parse_markdown_bulletin(md_path: Path, root: Path) -> list[AdvisoryRecord]:
             records.append(
                 AdvisoryRecord(
                     cve_id=cve,
-                    title=title,
+                    title=desc_cell[:220],
                     repos=repos,
                     cwe_ids=cwes,
                     pr_urls=prs,
-                    affected_versions=affected,
+                    affected_versions=affected_clean[:220],
                     source_file=rel,
                     raw_excerpt=joined[:360],
+                    primary_cwe=primary_cwe,
+                    impact=impact_cell[:220],
+                    cvss=cvss_val,
+                    versions=versions,
                 )
             )
 
@@ -171,11 +393,12 @@ def _parse_markdown_bulletin(md_path: Path, root: Path) -> list[AdvisoryRecord]:
             if not cves:
                 continue
             repos = _infer_repos(block)
-            cwes = _infer_cwes(block)
+            primary_cwe, cwes = _infer_cwes_with_primary(block)
             prs = _extract_pr_urls(block)
             title = re.sub(r"^#+\s*", "", header).strip()[:220]
-            ver_match = re.search(r"OpenHarmony\s*[vV]?\d+\.\d+[^\n]*", block)
+            ver_match = re.search(r"OpenHarmony[-_\s]*[vV]?\d+\.\d+[^\n]*", block)
             affected = ver_match.group(0).strip() if ver_match else ""
+            versions = _extract_version_tokens(affected)
             for cve in cves:
                 key = (cve, rel)
                 if key in seen_keys:
@@ -188,9 +411,11 @@ def _parse_markdown_bulletin(md_path: Path, root: Path) -> list[AdvisoryRecord]:
                         repos=repos,
                         cwe_ids=cwes,
                         pr_urls=prs,
-                        affected_versions=affected,
+                        affected_versions=affected[:220],
                         source_file=rel,
                         raw_excerpt=block[:360],
+                        primary_cwe=primary_cwe,
+                        versions=versions,
                     )
                 )
 
@@ -215,8 +440,12 @@ def _parse_json_advisories(json_path: Path, root: Path) -> list[AdvisoryRecord]:
             continue
         title = str(item.get("title") or item.get("summary") or "")
         repos = tuple(sorted({str(r).lower() for r in (item.get("repos") or [item.get("repo")]) if r}))
-        cwes = tuple(sorted({str(c).upper() for c in (item.get("cwe_ids") or [item.get("cwe_id")]) if c} | set(_infer_cwes(title))))
+        inferred_primary, inferred_all = _infer_cwes_with_primary(title)
+        explicit_cwes = [str(c).upper() for c in (item.get("cwe_ids") or [item.get("cwe_id")]) if c]
+        primary_cwe = explicit_cwes[0] if explicit_cwes else inferred_primary
+        cwes = tuple(sorted(set(explicit_cwes) | set(inferred_all)))
         prs = tuple(str(u) for u in (item.get("pr_urls") or []) if u)
+        aff = str(item.get("affected_versions") or "")
         out.append(
             AdvisoryRecord(
                 cve_id=cve,
@@ -224,12 +453,63 @@ def _parse_json_advisories(json_path: Path, root: Path) -> list[AdvisoryRecord]:
                 repos=repos,
                 cwe_ids=cwes,
                 pr_urls=prs,
-                affected_versions=str(item.get("affected_versions") or ""),
+                affected_versions=aff,
                 source_file=rel,
                 raw_excerpt=title[:360],
+                primary_cwe=primary_cwe,
+                impact=str(item.get("impact") or ""),
+                versions=_extract_version_tokens(aff),
             )
         )
     return out
+
+
+def calibrate_finding_with_advisories(
+    finding: dict[str, Any],
+    repo_advisories: list[AdvisoryRecord],
+) -> tuple[float, str | None, str | None]:
+    """Compute soft Nday ranking boost & CWE calibration against public repo bulletins.
+
+    Returns `(score_boost, matched_cve_id, calibrated_primary_cwe)`.
+    Returns `(0.0, None, None)` with zero side effects when `repo_advisories` is empty or no defect matches.
+    """
+    if not repo_advisories:
+        return 0.0, None, None
+
+    f_cwe = str(finding.get("cwe_id") or "").strip().upper()
+    f_title_cwes = set(_infer_cwes(f"{finding.get('title') or ''} {finding.get('root_cause') or ''}"))
+    if f_cwe and f_cwe != "CWE-0":
+        f_title_cwes.add(f_cwe)
+
+    best_boost = 0.0
+    best_cve: str | None = None
+    best_calibrated_cwe: str | None = None
+
+    for rec in repo_advisories:
+        if not rec.cwe_ids and not rec.primary_cwe:
+            continue
+        # Direct match on bulletin primary CWE
+        if rec.primary_cwe and (f_cwe == rec.primary_cwe or rec.primary_cwe in f_title_cwes):
+            boost = 0.28
+            if boost > best_boost:
+                best_boost = boost
+                best_cve = rec.cve_id
+                best_calibrated_cwe = rec.primary_cwe
+        # Same-family match (e.g., model wrote CWE-121 while bulletin states "越界写" -> canonical CWE-787)
+        elif f_cwe and f_cwe in rec.cwe_ids:
+            boost = 0.24
+            if boost > best_boost:
+                best_boost = boost
+                best_cve = rec.cve_id
+                best_calibrated_cwe = rec.primary_cwe or f_cwe
+        elif f_title_cwes & set(rec.cwe_ids):
+            boost = 0.16
+            if boost > best_boost:
+                best_boost = boost
+                best_cve = rec.cve_id
+                best_calibrated_cwe = rec.primary_cwe
+
+    return best_boost, best_cve, best_calibrated_cwe
 
 
 class AdvisoryMirror:
@@ -279,6 +559,42 @@ class AdvisoryMirror:
     def records(self) -> list[AdvisoryRecord]:
         self.load()
         return self._records
+
+    def for_repo_and_baseline(
+        self,
+        repo: str,
+        *,
+        release_tag: str | None = None,
+        limit: int = 20,
+    ) -> list[AdvisoryRecord]:
+        """Return deduplicated public bulletins matching `repo` and optional `release_tag` version (e.g. `6.0`)."""
+        self.load()
+        if not self._records or not repo:
+            return []
+        repo_norm = repo.strip().lower()
+        target_vers = _extract_version_tokens(release_tag or "")
+        target_ver = target_vers[0] if target_vers else ""
+
+        by_cve: dict[str, AdvisoryRecord] = {}
+        for rec in self._records:
+            if repo_norm not in rec.repos:
+                continue
+            if target_ver and rec.versions and not _version_matches(rec.versions, target_ver):
+                continue
+            prev = by_cve.get(rec.cve_id)
+            # Prefer Chinese / richer bulletin record (with primary_cwe and PR links) when zh + en both exist
+            if prev is None or (
+                (rec.primary_cwe is not None and prev.primary_cwe is None)
+                or ("zh/" in rec.source_file and "zh/" not in prev.source_file)
+            ):
+                by_cve[rec.cve_id] = rec
+
+        out = sorted(
+            by_cve.values(),
+            key=lambda r: (r.cve_id, r.cvss or 0.0),
+            reverse=True,
+        )
+        return out[:limit]
 
     def search(
         self,

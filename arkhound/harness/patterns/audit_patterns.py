@@ -33,7 +33,14 @@ def _load_skill_text(archetype: str) -> str:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
-def build_module_prefix(repo: str, module_group: str, archetype: str, sibling_nodes: list[SurfaceNode]) -> str:
+def build_module_prefix(
+    repo: str,
+    module_group: str,
+    archetype: str,
+    sibling_nodes: list[SurfaceNode],
+    *,
+    advisory_cues: str = "",
+) -> str:
     """Build an immutable KV-cacheable prefix shared by all workers auditing the same SA/module cluster."""
     skill_card = _load_skill_text(archetype)
     node_overview = [
@@ -47,6 +54,7 @@ def build_module_prefix(repo: str, module_group: str, archetype: str, sibling_no
         }
         for n in sibling_nodes[:25]
     ]
+    cues_block = f"\n\n{advisory_cues.strip()}" if advisory_cues and advisory_cues.strip() else ""
     return (
         f"## Cached Module Context (Immutable Prefix)\n"
         f"- Repository: `{repo}`\n"
@@ -54,7 +62,7 @@ def build_module_prefix(repo: str, module_group: str, archetype: str, sibling_no
         f"- Archetype: `{archetype}`\n\n"
         f"### Distilled Reference Card\n{skill_card}\n\n"
         f"### Sibling Entry Points in Cluster\n```json\n"
-        f"{json.dumps(node_overview, ensure_ascii=False, indent=2)}\n```"
+        f"{json.dumps(node_overview, ensure_ascii=False, indent=2)}\n```{cues_block}"
     )
 
 
@@ -186,7 +194,8 @@ def build_deep_audit_task(
             "   - Out-of-bounds read/write, buffer overflow, cursor/length/capacity mismatch (`CWE-125`/`787`/`119`/`121`/`122`).\n"
             "   - Lifetime/re-entrancy hazards: UAF, detached/resized buffers, stale length/pointer across allocation or user callbacks (`CWE-416`/`415`).\n"
             "   - Unchecked null, pending-exception, or type-confusion dereferences (`CWE-476`/`755`/`843`) — prove an untrusted path can actually violate the assumption rather than flagging guarded internal casts.\n"
-            "   - Integer overflow/underflow/signedness truncation, div-by-zero, unbounded recursion, infinite loop, or reachable fatal assertion (`CWE-190`/`191`/`369`/`617`/`674`/`835`).\n"
+            "   - Integer overflow/underflow/signedness truncation, div-by-zero, or reachable fatal assertion (`CWE-190`/`191`/`369`/`617`).\n"
+            "   - **Unbounded recursion / infinite loop (`CWE-674`/`835`)**: explicitly check every recursive helper, prototype-chain/nested-object/AST/stub traversal, or cyclic JS input calling back into the same stub/function without a stack-depth limit or `CheckStackOverflow` guard!\n"
             "3. Use `read_lines`, `search_code`, `find_definition`, and `find_callers` to verify helper contracts and caller guards before reporting.\n"
             "4. Report ONLY genuine reachable defects (skip harmless formatting/spec nits and dead debug code). Keep `file_path` inside `"
             + node.file_path
@@ -284,12 +293,12 @@ def build_falsifier_task(
             "2. Check callers and surrounding code to confirm:\n"
             "   (a) the function is reachable live code via a public native API, IPC service, or external untrusted data (not dead/test/internal-init code),\n"
             "   (b) no upstream guard prevents the flaw, and\n"
-            "   (c) it causes a concrete crash, memory-safety violation, multi-threaded data race, or security bypass — reject minor code smells (shadowed/unused variables, error-path resource leaks, single-threaded flag races) as `KILLED_FP`."
+            "   (c) it causes a concrete crash, memory-safety violation, multi-threaded data race (prove concurrent threads actually access the same unprotected state), or security bypass — strictly reject speculative races, single-threaded lifecycle teardown assumptions, unverified internal invariants, and minor code smells as `KILLED_FP`."
         )
     else:
         step2 = (
             "2. Search callers and upstream entry points to confirm an untrusted external caller can reach this sink "
-            "without an intervening guard (reject internal-only, dead, or self-triggering paths)."
+            "without an intervening guard — strictly reject internal-only, dead, self-triggering, or speculative/unproven race/UAF claims as `KILLED_FP`."
         )
     src_section = (
         f"\n### Baseline Source Context Around `{finding.file_path}:{finding.trigger_line}`\n```cpp\n{source_context}\n```\n"

@@ -39,6 +39,11 @@ from arkhound.controller.state_db import FindingRecord, StateDB
 from arkhound.harness.model_router import VOIModelRouter
 from arkhound.harness.tools import clear_code_files_cache
 from arkhound.infra.fs_walk import ALL_CODE_EXTS, ALWAYS_SKIP_DIRS, TEST_SKIP_DIRS, RepoFileIndex, walk_repo_files
+from arkhound.infra.git_archaeology.advisory_mirror import (
+    AdvisoryMirror,
+    AdvisoryRecord,
+    calibrate_finding_with_advisories,
+)
 from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
 from arkhound.infra.l2_l3_explorer import EXPANDED_CWE_ADJACENT, _git_merge_pair_commits
 from arkhound.infra.trust_slam import TrustSlamCartographer
@@ -155,14 +160,18 @@ def rank_onsite_candidates(
     *,
     max_per_cluster: int = 2,
     max_total: int = 16,
+    repo_advisories: list[AdvisoryRecord] | None = None,
 ) -> list[dict[str, Any]]:
-    """Deduplicate, cluster-cap, and precision-rank SURVIVED findings for timed onsite submission."""
-    scored: list[tuple[float, float, int, dict[str, Any]]] = []
+    """Deduplicate, cluster-cap, advisory-calibrate, and precision-rank SURVIVED findings for timed onsite submission."""
+    adv_list = repo_advisories or []
+    scored: list[tuple[float, float, int, dict[str, Any], float, str | None, str | None]] = []
     for f in findings:
         p_score = _onsite_precision_score(f)
+        adv_boost, adv_cve, cal_cwe = calibrate_finding_with_advisories(f, adv_list)
+        total_score = round(p_score + adv_boost, 4)
         conf = float(f.get("confidence") or 0.0)
         s_rank = SEV_TIE_RANK.get(str(f.get("severity_est") or "").upper(), 0)
-        scored.append((p_score, conf, s_rank, f))
+        scored.append((total_score, conf, s_rank, f, adv_boost, adv_cve, cal_cwe))
     scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
 
     pool: list[dict[str, Any]] = []
@@ -170,7 +179,7 @@ def rank_onsite_candidates(
     cluster_cnt: dict[tuple[str, str], int] = {}
     file_cnt: dict[str, int] = {}
 
-    for p_score, _, _, f in scored:
+    for total_score, _, _, f, adv_boost, adv_cve, cal_cwe in scored:
         fp = str(f["file_path"])
         ln = int(f["trigger_line"])
         if any(sfp == fp and abs(sln - ln) <= 8 for sfp, sln in seen_locs):
@@ -180,12 +189,18 @@ def rank_onsite_candidates(
         if cluster_cnt.get(ck, 0) >= max_per_cluster:
             continue
         cluster_cnt[ck] = cluster_cnt.get(ck, 0) + 1
-        # Soft File-Repeat Decay (-0.03 per extra finding in same file): preserves cross-file diversity
-        # among tied scores WITHOUT letting weak 0.70 findings jump ahead of strong 1.02 high-signal hits.
+        # Gentle capped File-Repeat Decay (-0.015 per extra finding in same file, max -0.06):
+        # preserves cross-file diversity without burying genuine 4th hits in core files (e.g. medical_native_impl.cpp).
         rep = file_cnt.get(fp, 0)
         file_cnt[fp] = rep + 1
         item = dict(f)
-        item["_onsite_score"] = round(p_score - 0.03 * rep, 4)
+        item["_onsite_score"] = round(total_score - 0.015 * min(rep, 4), 4)
+        if adv_cve:
+            item["_advisory_cve"] = adv_cve
+            item["_advisory_boost"] = round(adv_boost, 4)
+        if cal_cwe and cal_cwe != str(item.get("cwe_id") or "").strip().upper():
+            item["_orig_cwe_id"] = item.get("cwe_id")
+            item["cwe_id"] = cal_cwe
         pool.append(item)
 
     pool.sort(
@@ -725,6 +740,28 @@ class CompetitionOrchestrator:
                 ]
             return rows
 
+        # Load local OpenHarmony public security bulletins (soft Nday prior + CWE calibration; zero side effect if absent)
+        repo_advisories: list[AdvisoryRecord] = []
+        advisory_cues = ""
+        adv_mirror = AdvisoryMirror.from_env_or_path(self.cfg.resolve_advisory_mirror_root())
+        if adv_mirror is not None:
+            repo_advisories = adv_mirror.for_repo_and_baseline(
+                target.name,
+                release_tag=self.cfg.release_tag,
+                limit=8,
+            )
+            if repo_advisories:
+                cue_lines = [
+                    f"- {r.cve_id}: {r.title} (primary_cwe={r.primary_cwe or 'N/A'})"
+                    for r in repo_advisories[:5]
+                ]
+                advisory_cues = (
+                    "### Public OpenHarmony Security Bulletin Cues (Soft Prior Only)\n"
+                    "Public bulletins affecting this repository/baseline include:\n"
+                    + "\n".join(cue_lines)
+                    + "\nPay extra attention to these defect classes when auditing, while still reporting ALL concrete reachable defects in the code window."
+                )
+
         # On cooldown-requeued retries, drain already-audited unsubmitted candidates before burning LLM budget again
         preexisting_unsubmitted = _load_unsubmitted_survived() if (reuse_unsubmitted_first and not dry_run) else []
         skip_reaudit = bool(preexisting_unsubmitted)
@@ -755,11 +792,17 @@ class CompetitionOrchestrator:
                 variant_hunt=variant_hunt,
                 target_new_findings=target_new_findings,
                 reexplore_covered=reexplore_covered,
+                advisory_cues=advisory_cues,
             )
 
         raw_survived = preexisting_unsubmitted if skip_reaudit else _load_unsubmitted_survived()
 
-        survived = rank_onsite_candidates(raw_survived, max_per_cluster=2, max_total=eff_max_l1)
+        survived = rank_onsite_candidates(
+            raw_survived,
+            max_per_cluster=2,
+            max_total=eff_max_l1,
+            repo_advisories=repo_advisories,
+        )
         submissions: list[dict[str, Any]] = []
         hit_tracks: set[str] = set()
         hit_locs: list[tuple[str, int]] = []
@@ -926,7 +969,12 @@ class CompetitionOrchestrator:
                         )
                         l3_budget = min(4, max(0, hard_cap_l3 - max(used_live_l3, used_local)))
                         primary_cwe = str(finding["cwe_id"]).strip().upper()
-                        l3_candidates = [primary_cwe, *CWE_ADJACENT_FALLBACK.get(primary_cwe, ())]
+                        orig_cwe = str(finding.get("_orig_cwe_id") or "").strip().upper()
+                        l3_candidates = [
+                            primary_cwe,
+                            *([orig_cwe] if orig_cwe and orig_cwe != primary_cwe else []),
+                            *CWE_ADJACENT_FALLBACK.get(primary_cwe, ()),
+                        ]
                         dedup_l3: list[str] = []
                         for c in l3_candidates:
                             if c and c not in dedup_l3:
@@ -1012,6 +1060,7 @@ class CompetitionOrchestrator:
             "mapped_nodes": len(mapped_nodes),
             "audit_summary": audit_summary,
             "survived_total": len(raw_survived),
+            "advisory_cves": [r.cve_id for r in repo_advisories],
             "submitted_candidates": len(submissions),
             "hit_tracks": sorted(hit_tracks),
             "submissions": submissions,

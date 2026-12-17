@@ -29,6 +29,7 @@ from arkhound.controller.competition_mode import (
     CompetitionOrchestrator,
     CooldownDeferredError,
     _infer_repo_target,
+    rank_onsite_candidates,
 )
 from arkhound.controller.onsite_launcher import (
     DECRYPT_MARKER_NAME,
@@ -44,9 +45,11 @@ from arkhound.harness.model_router import VOIModelRouter
 from arkhound.harness.runner import WorkerResult
 from arkhound.harness.tools import OPENAI_TOOL_SCHEMAS, RepoReadOnlyTools, clear_code_files_cache
 from arkhound.infra.fs_walk import RepoFileIndex, walk_repo_files
+from arkhound.infra.git_archaeology.advisory_mirror import AdvisoryMirror, calibrate_finding_with_advisories
 from arkhound.infra.git_archaeology.git_hydrator import ensure_git_repo_ready
 from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
 from arkhound.infra.trust_slam import TrustSlamCartographer
+from arkhound.infra.trust_slam.engine_parser import analyze_engine_subdir
 from arkhound.infra.trust_slam.ipc_stub_parser import _find_matching_brace, analyze_stub_file
 from arkhound.infra.trust_slam.native_sink_parser import analyze_multilang_sinks, analyze_native_sinks
 
@@ -1521,6 +1524,78 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                 self.assertEqual(report["checks"]["offline_test_repo"]["git_repos_found"], 1)
             finally:
                 db.close()
+
+    def test_advisory_mirror_table_calibration_and_engine_recursion_signal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            adv_dir = root / "advisories" / "security" / "zh" / "security-disclosure" / "2026"
+            adv_dir.mkdir(parents=True)
+            (adv_dir / "2026-08.md").write_text(
+                "| CVE | 漏洞描述 | 漏洞影响 | 严重程度 | CVSS3.1基础得分 | 受影响的版本 | 受影响的仓库 | 修复链接 |\n"
+                "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+                "| CVE-2026-25110 | Sensors_medical_sensor空指针解引用漏洞 | 本地攻击者可造成DOS | 低危 | 3.3 | OpenHarmony-v6.0-Release<br/>OpenHarmony-v5.0.3-Release | Sensors_medical_sensor | [6.0.x](https://gitcode.com/openharmony/sensors_medical_sensor/pull/57) |\n"
+                "| CVE-2026-50049 | arkcompiler_ets_runtime 越界写漏洞 | 本地攻击者可造成敏感信息泄露 | 中危 | 5.5 | OpenHarmony-v6.0-Release | arkcompiler_ets_runtime | [6.0.x](https://gitcode.com/openharmony/arkcompiler_ets_runtime/pull/13343/) |\n"
+                "| CVE-2026-99999 | sensors_medical_sensor 权限绕过漏洞 | 本地攻击者可造成越权 | 高危 | 7.5 | OpenHarmony-v6.1-Release | sensors_medical_sensor | [6.1.x](https://gitcode.com/openharmony/sensors_medical_sensor/merge_requests/99) |\n",
+                encoding="utf-8",
+            )
+
+            mirror = AdvisoryMirror(root / "advisories" / "security")
+            self.assertEqual(mirror.load(), 3)
+
+            # 6.0 baseline matches CVE-2026-25110 (case-insensitive repo) and excludes 6.1-only CVE-2026-99999
+            med_60 = mirror.for_repo_and_baseline("sensors_medical_sensor", release_tag="OpenHarmony-v6.0-Release")
+            self.assertEqual([r.cve_id for r in med_60], ["CVE-2026-25110"])
+            self.assertEqual(med_60[0].primary_cwe, "CWE-476")
+
+            # Impact column ("敏感信息泄露") must NOT pollute primary_cwe for an OOB write bulletin
+            ets_60 = mirror.for_repo_and_baseline("arkcompiler_ets_runtime", release_tag="OpenHarmony-v6.0-Release")
+            self.assertEqual([r.cve_id for r in ets_60], ["CVE-2026-50049"])
+            self.assertEqual(ets_60[0].primary_cwe, "CWE-787")
+            self.assertNotIn("CWE-200", ets_60[0].cwe_ids)
+
+            # Calibration boosts matching CWE-476 to #1 even when 3 other findings exist in the same file
+            findings = [
+                {"file_path": "a.cpp", "trigger_line": 10, "cwe_id": "CWE-416", "confidence": 0.95, "severity_est": "HIGH"},
+                {"file_path": "a.cpp", "trigger_line": 30, "cwe_id": "CWE-362", "confidence": 0.93, "severity_est": "HIGH"},
+                {"file_path": "a.cpp", "trigger_line": 50, "cwe_id": "CWE-415", "confidence": 0.90, "severity_est": "HIGH"},
+                {"file_path": "a.cpp", "trigger_line": 73, "cwe_id": "CWE-476", "confidence": 0.90, "severity_est": "HIGH"},
+            ]
+            ranked_med = rank_onsite_candidates(findings, repo_advisories=med_60)
+            self.assertEqual(ranked_med[0]["trigger_line"], 73)
+            self.assertEqual(ranked_med[0]["_advisory_cve"], "CVE-2026-25110")
+
+            # Sibling CWE-121 is calibrated to bulletin primary CWE-787 while preserving _orig_cwe_id
+            ranked_ets = rank_onsite_candidates(
+                [{"file_path": "r.cpp", "trigger_line": 955, "cwe_id": "CWE-121", "confidence": 0.95, "severity_est": "HIGH"}],
+                repo_advisories=ets_60,
+            )
+            self.assertEqual(ranked_ets[0]["cwe_id"], "CWE-787")
+            self.assertEqual(ranked_ets[0]["_orig_cwe_id"], "CWE-121")
+
+            # Empty advisory list -> zero boost / zero side effect
+            self.assertEqual(calibrate_finding_with_advisories(findings[0], []), (0.0, None, None))
+
+            # Engine parser flags unguarded recursion as vm_unbounded_recursion_cwe674
+            eng_repo = root / "eng_repo"
+            (eng_repo / "ecmascript" / "stubs").mkdir(parents=True)
+            (eng_repo / "ecmascript" / "stubs" / "rec.cpp").write_text(
+                "int ResolveChain(int node) {\n"
+                "    if (node <= 0) {\n"
+                "        return 0;\n"
+                "    }\n"
+                "    int acc = 0;\n"
+                "    for (int i = 0; i < 4; ++i) {\n"
+                "        acc += ResolveChain(node - 1);\n"
+                "    }\n"
+                "    return acc;\n"
+                "}\n"
+                "// padding lines so file passes minimum length check\n"
+                + "// pad\n" * 15,
+                encoding="utf-8",
+            )
+            entries = analyze_engine_subdir(eng_repo, subdir="ecmascript/stubs")
+            self.assertTrue(entries)
+            self.assertIn("vm_unbounded_recursion_cwe674", entries[0].risk_signals)
 
 
 if __name__ == "__main__":

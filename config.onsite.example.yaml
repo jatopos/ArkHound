@@ -11,6 +11,8 @@
 workspace_root: "./runs/onsite_finals"
 ohos_source_root: "~/openharmony_target"
 sepolicy_root: "~/openharmony_target/base/security/selinux_adapter"
+# Optional offline local clone of `https://gitcode.com/openharmony/security.git` (auto-discovered if sibling `advisories/security` exists)
+advisory_mirror_root: "~/advisories/security"
 release_tag: "HEAD"
 upstream_ref: "HEAD"
 offline_mode: true

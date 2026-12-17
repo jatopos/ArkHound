@@ -1,6 +1,6 @@
 """SemBisect-Blame: O(log k) semantic git archaeology for L2 commit tracing and upstream/advisory dedup."""
 
-from .advisory_mirror import AdvisoryMatch, AdvisoryMirror, AdvisoryRecord
+from .advisory_mirror import AdvisoryMatch, AdvisoryMirror, AdvisoryRecord, calibrate_finding_with_advisories
 from .git_hydrator import (
     HydrateResult,
     async_ensure_git_repo_ready,
@@ -22,6 +22,7 @@ __all__ = [
     "SemBisectEngine",
     "UpstreamCheckResult",
     "async_ensure_git_repo_ready",
+    "calibrate_finding_with_advisories",
     "candidate_remote_urls",
     "default_git_cache_root",
     "ensure_git_repo_ready",

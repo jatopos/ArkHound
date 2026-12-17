@@ -250,7 +250,18 @@ class AppConfig:
         if self.advisory_mirror_root is not None:
             return self.advisory_mirror_root.expanduser()
         env_dir = os.environ.get("ARKHOUND_ADVISORY_DIR", "").strip()
-        return Path(env_dir).expanduser() if env_dir else None
+        if env_dir:
+            return Path(env_dir).expanduser()
+        # Auto-discover sibling local `advisories/security` clone next to `ohos_source_root`
+        src_root = self.ohos_source_root.expanduser()
+        for cand in (
+            src_root.parent / "advisories" / "security",
+            src_root / "advisories" / "security",
+            self.workspace_root.expanduser().parent / "advisories" / "security",
+        ):
+            if cand.is_dir():
+                return cand
+        return None
 
 
 def validate_offline_gateway_allowlist(cfg: AppConfig, *, strict_onsite: bool = False) -> None:
