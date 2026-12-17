@@ -1572,6 +1572,18 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             self.assertEqual(ranked_ets[0]["cwe_id"], "CWE-787")
             self.assertEqual(ranked_ets[0]["_orig_cwe_id"], "CWE-121")
 
+            # Incidental keywords in root_cause prose of an unrelated CWE-415 must NOT trigger CWE-476 overwrite
+            unrelated = {
+                "file_path": "a.cpp",
+                "trigger_line": 114,
+                "cwe_id": "CWE-415",
+                "title": "释放后未置空指针导致二次释放",
+                "root_cause": "释放后未置空指针",
+                "confidence": 0.90,
+                "severity_est": "HIGH",
+            }
+            self.assertEqual(calibrate_finding_with_advisories(unrelated, med_60), (0.0, None, None))
+
             # Empty advisory list -> zero boost / zero side effect
             self.assertEqual(calibrate_finding_with_advisories(findings[0], []), (0.0, None, None))
 

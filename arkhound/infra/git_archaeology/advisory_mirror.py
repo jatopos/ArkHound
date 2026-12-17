@@ -470,16 +470,16 @@ def calibrate_finding_with_advisories(
 ) -> tuple[float, str | None, str | None]:
     """Compute soft Nday ranking boost & CWE calibration against public repo bulletins.
 
+    Matches strictly on the finding's verified `cwe_id` (falling back to `title` only when `cwe_id` is empty)
+    so incidental phrases inside `root_cause` prose (e.g. "未置空指针" in a CWE-415 double-free) never
+    corrupt CWE classification or inflate unrelated findings.
     Returns `(score_boost, matched_cve_id, calibrated_primary_cwe)`.
-    Returns `(0.0, None, None)` with zero side effects when `repo_advisories` is empty or no defect matches.
     """
     if not repo_advisories:
         return 0.0, None, None
 
     f_cwe = str(finding.get("cwe_id") or "").strip().upper()
-    f_title_cwes = set(_infer_cwes(f"{finding.get('title') or ''} {finding.get('root_cause') or ''}"))
-    if f_cwe and f_cwe != "CWE-0":
-        f_title_cwes.add(f_cwe)
+    title_cwes = set(_infer_cwes(str(finding.get("title") or ""))) if (not f_cwe or f_cwe == "CWE-0") else set()
 
     best_boost = 0.0
     best_cve: str | None = None
@@ -488,21 +488,22 @@ def calibrate_finding_with_advisories(
     for rec in repo_advisories:
         if not rec.cwe_ids and not rec.primary_cwe:
             continue
-        # Direct match on bulletin primary CWE
-        if rec.primary_cwe and (f_cwe == rec.primary_cwe or rec.primary_cwe in f_title_cwes):
+        # 1. Exact match on bulletin primary CWE
+        if rec.primary_cwe and f_cwe == rec.primary_cwe:
             boost = 0.28
             if boost > best_boost:
                 best_boost = boost
                 best_cve = rec.cve_id
                 best_calibrated_cwe = rec.primary_cwe
-        # Same-family match (e.g., model wrote CWE-121 while bulletin states "越界写" -> canonical CWE-787)
+        # 2. Same-family CWE match (e.g., CWE-121 within OOB-write family -> calibrate to canonical CWE-787)
         elif f_cwe and f_cwe in rec.cwe_ids:
             boost = 0.24
             if boost > best_boost:
                 best_boost = boost
                 best_cve = rec.cve_id
                 best_calibrated_cwe = rec.primary_cwe or f_cwe
-        elif f_title_cwes & set(rec.cwe_ids):
+        # 3. Only if finding had no CWE ID at all, allow title-only fallback
+        elif title_cwes and (title_cwes & set(rec.cwe_ids)):
             boost = 0.16
             if boost > best_boost:
                 best_boost = boost

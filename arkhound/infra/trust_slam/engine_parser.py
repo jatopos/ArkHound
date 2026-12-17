@@ -188,8 +188,8 @@ def analyze_engine_subdir(
     repo_root: Path,
     *,
     subdir: str | None = None,
-    target_window_lines: int = 180,
-    max_window_lines: int = 240,
+    target_window_lines: int = 240,
+    max_window_lines: int = 320,
     explicit_files: list[Path] | None = None,
     archetype: str = "ENGINE_SUBDIR",
 ) -> list[GenericEntryInfo]:
