@@ -236,6 +236,7 @@ class TrustSlamCartographer:
 
         service_index = ServiceImplIndex(repo_root, cpp_files=file_index.cpp_files)
         all_handlers = []
+        promoted_service_impls: dict[tuple[str, int], tuple[Any, bool, bool]] = {}
 
         for cpp_file in file_index.cpp_files:
             handlers = analyze_stub_file(cpp_file, repo_root)
@@ -254,6 +255,15 @@ class TrustSlamCartographer:
                             {"file": rec.file_path, "line": ln, "fn": fn, "symbol": f"{rec.class_name}::{rec.method_name}"}
                         )
                     h.sensitive_sinks.extend(rec.sensitive_sinks[:5])
+                    # Promote high-signal 1-hop ServiceImpl methods (concrete sensitive sinks or privilege-delta outliers)
+                    if (rec.end_line - rec.start_line) >= 8 and (
+                        rec.sensitive_sinks or (h.privilege_delta and not rec.auth_checks)
+                    ):
+                        key = (rec.file_path, rec.start_line)
+                        prev = promoted_service_impls.get(key)
+                        has_pre_auth = h.pre_auth_reads > 0 or bool(prev and prev[1])
+                        has_priv_delta = h.privilege_delta or bool(prev and prev[2])
+                        promoted_service_impls[key] = (rec, has_pre_auth, has_priv_delta)
             all_handlers.extend(handlers)
 
         # Layer 2c: C/C++ struct IPC dispatch tables (e.g., g_cmIpcHandler[] / g_hksIpcMessageHandler[])
@@ -321,8 +331,54 @@ class TrustSlamCartographer:
                 )
             )
 
-        # Layer 2b: OpenHarmony 6.0 / 7.0 IDL-generated SA RPC server implementations
+        # Layer 2a+: Promote high-signal 1-hop delegated ServiceImpl methods into first-class SA_IPC nodes
         seen_sa_pairs = {(n.file_path, n.symbol) for n in nodes}
+        for (_, _), (rec, has_pre_auth, has_priv_delta) in promoted_service_impls.items():
+            sym = f"{rec.class_name}::{rec.method_name}"
+            if (rec.file_path, sym) in seen_sa_pairs:
+                continue
+            seen_sa_pairs.add((rec.file_path, sym))
+            svc_score = 32.0
+            if untrusted_reachable:
+                svc_score += 14.0
+            if rec.sensitive_sinks:
+                svc_score += 18.0
+            if not rec.auth_checks:
+                svc_score += 10.0
+            if has_pre_auth:
+                svc_score += 6.0
+            if has_priv_delta:
+                svc_score += 10.0
+            fp_low = rec.file_path.lower()
+            if fp_low.startswith("services/") or "/services/" in fp_low or "/server/" in fp_low:
+                svc_score += 8.0
+            elif fp_low.startswith("frameworks/"):
+                svc_score -= 10.0
+            node_id = f"{target.name}::SVC_IMPL::{rec.file_path}::{sym}:{rec.start_line}"
+            nodes.append(
+                SurfaceNode(
+                    node_id=node_id,
+                    repo=target.name,
+                    module_group=f"{_module_group_for_path(rec.file_path)}::{rec.class_name}",
+                    archetype="SA_IPC",
+                    file_path=rec.file_path,
+                    start_line=rec.start_line,
+                    end_line=rec.end_line,
+                    symbol=sym,
+                    selinux_callers=sorted_callers,
+                    auth_summary={
+                        "promoted_from_stub_delegate": True,
+                        "service_auth_checks": [{"line": ln, "fn": fn} for ln, fn in rec.auth_checks],
+                        "sensitive_sinks": [{"line": ln, "fn": fn} for ln, fn in rec.sensitive_sinks[:15]],
+                        "untrusted_selinux_reachable": untrusted_reachable,
+                    },
+                    pre_auth_reads=1 if has_pre_auth else 0,
+                    privilege_delta=has_priv_delta,
+                    priority_score=round(max(0.0, svc_score), 2),
+                )
+            )
+
+        # Layer 2b: OpenHarmony 6.0 / 7.0 IDL-generated SA RPC server implementations
         for rpc in analyze_idl_server_rpcs(
             repo_root,
             untrusted_selinux=untrusted_reachable,
@@ -455,33 +511,51 @@ class TrustSlamCartographer:
             self._apply_git_heat(target, nodes)
 
         # Layer 4b: Disciplined Hot-Service Window Fallback for top unmapped pre-baseline Git-Heat OS files
+        # Strictly prioritize 0-node unmapped hot files first, plus a small separate quota for 1-node sparsely-mapped hot files.
         primary_count = len(nodes)
-        max_hot_files = 10 if primary_count < 12 else (3 if primary_count < 30 else 6)
+        max_unmapped_hot = 10 if primary_count < 12 else (6 if primary_count < 40 else 10)
+        max_sparse_hot = 4
         git_root = self.cfg.resolve_git_repo_path(target.name)
         baseline_ref = self.cfg.resolve_baseline_ref(target.name)
         heat_map = compute_pre_baseline_git_heat(git_root, baseline_ref) if baseline_ref else {}
-        if heat_map and max_hot_files > 0:
-            mapped_files = {n.file_path for n in nodes}
-            skip_toks = ("test/", "unittest/", "fuzztest/", "mock/", "benchmark/", "liteos/", "liteos_m/", "mini/")
+        if heat_map and max_unmapped_hot > 0:
+            file_node_ranges: dict[str, list[tuple[int, int]]] = {}
+            for n in nodes:
+                file_node_ranges.setdefault(n.file_path, []).append((n.start_line, n.end_line))
+            skip_toks = ("test/", "unittest/", "fuzztest/", "mock/", "benchmark/")
+            lite_toks = ("liteos/", "liteos_m/", "liteos_a/", "mini/")
             unmapped_hot: list[tuple[float, Path]] = []
+            sparse_hot: list[tuple[float, Path]] = []
             for fp, hscore in heat_map.items():
                 fp_low = fp.lower()
-                if fp in mapped_files or not fp_low.endswith((".c", ".cc", ".cpp", ".cxx")):
+                existing_cnt = len(file_node_ranges.get(fp, ()))
+                if existing_cnt >= 2 or not fp_low.endswith((".c", ".cc", ".cpp", ".cxx")):
                     continue
                 if any(tok in fp_low for tok in skip_toks):
                     continue
                 full_p = repo_root / fp
                 if full_p.is_file():
                     bonus = 5.0 if ("/services/" in fp_low or fp_low.startswith("services/") or "/server/" in fp_low) else 0.0
-                    unmapped_hot.append((hscore + bonus, full_p))
+                    if any(tok in fp_low for tok in lite_toks):
+                        bonus -= 4.0
+                    if existing_cnt == 0:
+                        unmapped_hot.append((hscore + bonus, full_p))
+                    else:
+                        sparse_hot.append((hscore + bonus, full_p))
             unmapped_hot.sort(key=lambda t: (-t[0], str(t[1])))
-            top_unmapped_paths = [p for _, p in unmapped_hot[:max_hot_files]]
+            sparse_hot.sort(key=lambda t: (-t[0], str(t[1])))
+            top_unmapped_paths = [p for _, p in unmapped_hot[:max_unmapped_hot]] + [
+                p for _, p in sparse_hot[:max_sparse_hot]
+            ]
             if top_unmapped_paths:
                 for entry in analyze_engine_subdir(
                     repo_root,
                     explicit_files=top_unmapped_paths,
                     archetype="NATIVE_SINK",
                 ):
+                    existing_ranges = file_node_ranges.get(entry.file_path, ())
+                    if any(not (entry.end_line < s or entry.start_line > e) for s, e in existing_ranges):
+                        continue
                     node_id = f"{target.name}::HOT_SVC::{entry.file_path}::{entry.symbol}:{entry.start_line}"
                     nodes.append(
                         SurfaceNode(

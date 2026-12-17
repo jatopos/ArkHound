@@ -303,6 +303,7 @@ class StateDB:
         *,
         status: str = "UNVISITED",
         repo: str | None = None,
+        subdir: str | None = None,
         limit: int | None = None,
         min_priority: float = 0.0,
     ) -> list[SurfaceNode]:
@@ -317,10 +318,16 @@ class StateDB:
             if repo:
                 repo_clause = "AND repo = ?"
                 params.append(repo)
+            subdir_clause = ""
+            if subdir:
+                norm_sub = subdir.replace("\\", "/").strip("/")
+                if norm_sub:
+                    subdir_clause = "AND (file_path LIKE ? OR file_path = ?)"
+                    params.extend([f"{norm_sub}/%", norm_sub])
             rows = self._conn.execute(
                 f"""
                 SELECT * FROM surface_nodes
-                WHERE status = ? AND priority_score >= ? {repo_clause}
+                WHERE status = ? AND priority_score >= ? {repo_clause} {subdir_clause}
                 ORDER BY priority_score DESC, repo ASC, module_group ASC, start_line ASC
                 """,
                 params,
@@ -653,6 +660,61 @@ class StateDB:
                     (int(game_id), int(challenge_id), str(track_id or ""), int(level), norm),
                 ).fetchone()
             return row is not None
+
+    def list_submitted_l1_locations(
+        self,
+        *,
+        game_id: int,
+        challenge_id: int,
+    ) -> list[tuple[str, int, bool]]:
+        """Return counted L1 submissions as `(file_path, line, accepted)` for cross-wave near-duplicate filtering."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT answer_norm, accepted FROM submission_ledger
+                WHERE game_id = ? AND challenge_id = ? AND level = 1 AND counted = 1
+                """,
+                (int(game_id), int(challenge_id)),
+            ).fetchall()
+        out: list[tuple[str, int, bool]] = []
+        for r in rows:
+            ans = str(r["answer_norm"] or "")
+            if ":" not in ans:
+                continue
+            fp, line_part = ans.rsplit(":", 1)
+            line_tok = line_part.split("-", 1)[0].strip()
+            if line_tok.isdigit():
+                out.append((fp.replace("\\", "/").lstrip("/"), int(line_tok), bool(r["accepted"])))
+        return out
+
+    def has_nearby_l1_submission(
+        self,
+        *,
+        game_id: int,
+        challenge_id: int,
+        answer: str,
+        reject_tolerance: int = 5,
+        accepted_tolerance: int = 15,
+    ) -> bool:
+        """Return True if a counted L1 in the same file already exists within `±reject_tolerance` (or `±accepted_tolerance` if accepted)."""
+        norm = self._normalize_submission_answer(1, answer)
+        if ":" not in norm:
+            return False
+        fp, line_part = norm.rsplit(":", 1)
+        line_tok = line_part.split("-", 1)[0].strip()
+        if not line_tok.isdigit():
+            return False
+        target_line = int(line_tok)
+        for prev_fp, prev_line, was_accepted in self.list_submitted_l1_locations(
+            game_id=game_id,
+            challenge_id=challenge_id,
+        ):
+            if prev_fp != fp:
+                continue
+            tol = accepted_tolerance if was_accepted else reject_tolerance
+            if abs(prev_line - target_line) <= tol:
+                return True
+        return False
 
     def count_challenge_submissions(
         self,

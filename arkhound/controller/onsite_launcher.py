@@ -363,9 +363,10 @@ class OnsiteAutoLauncher:
         skip_decrypt: bool = False,
         key_regex: str | None = None,
         poll_interval_s: float = 10.0,
-        max_nodes: int = 45,
+        max_nodes: int = 65,
         min_priority: float = 25.0,
         max_waves: int = 3,
+        parallel_challenges: int = 2,
         max_restarts: int = 20,
         dry_run: bool = True,
         allow_cooldown: bool = True,
@@ -431,6 +432,7 @@ class OnsiteAutoLauncher:
                     variant_hunt=variant_hunt,
                     allow_cooldown=allow_cooldown,
                     max_waves=max_waves,
+                    parallel_challenges=parallel_challenges,
                 )
                 result_holder.clear()
                 result_holder.update(res)

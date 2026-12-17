@@ -241,6 +241,7 @@ def _cmd_compete_all(args: argparse.Namespace) -> int:
                         max_challenges=args.max_challenges,
                         allow_cooldown=args.allow_cooldown,
                         max_waves=args.max_waves,
+                        parallel_challenges=args.parallel_challenges,
                     )
                     print(json.dumps(res, ensure_ascii=False, indent=2))
                 finally:
@@ -290,6 +291,7 @@ def _cmd_onsite_run(args: argparse.Namespace) -> int:
                 max_nodes=args.max_nodes,
                 min_priority=args.min_priority,
                 max_waves=args.max_waves,
+                parallel_challenges=args.parallel_challenges,
                 max_restarts=args.max_restarts,
                 dry_run=not args.live,
                 allow_cooldown=bool(args.allow_cooldown),
@@ -660,6 +662,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_call.add_argument("--min-priority", type=float, default=25.0, help="Minimum static priority threshold")
     p_call.add_argument("--max-challenges", type=int, default=None, help="Optional cap on number of challenges to process")
     p_call.add_argument("--max-waves", type=int, default=1, help="Number of progressive contest waves (wave >= 2 expands coverage)")
+    p_call.add_argument("--parallel-challenges", type=int, default=2, help="Number of challenges to audit concurrently (default: 2, repo-exclusive)")
     p_call.add_argument("--include-solved", action="store_true", help="Also re-run already solved challenges")
     p_call.add_argument("--variant-hunt", action="store_true", help="Enable bounded sibling/twin variant expansion")
     p_call.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
@@ -680,10 +683,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ons.add_argument("--key-regex", default=None, help="Optional custom regex with 1 capture group to parse passphrase from notices")
     p_ons.add_argument("--poll-interval", type=float, default=10.0, help="Notice polling interval in seconds (default: 10)")
     p_ons.add_argument("--zstd-threads", type=int, default=0, help="zstd decompression threads (default: 0 = auto all cores, matching zstd -d -T0)")
-    p_ons.add_argument("--concurrency", type=int, default=6, help="Max concurrent async workers (default: 6)")
-    p_ons.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes per challenge per wave")
+    p_ons.add_argument("--concurrency", type=int, default=8, help="Max concurrent async workers (default: 8)")
+    p_ons.add_argument("--max-nodes", type=int, default=65, help="Max entry nodes per challenge per wave (default: 65)")
     p_ons.add_argument("--min-priority", type=float, default=25.0, help="Minimum static priority threshold")
     p_ons.add_argument("--max-waves", type=int, default=3, help="Number of progressive contest waves (default: 3)")
+    p_ons.add_argument("--parallel-challenges", type=int, default=2, help="Number of challenges to audit concurrently (default: 2, repo-exclusive)")
     p_ons.add_argument(
         "--variant-hunt",
         action=argparse.BooleanOptionalAction,

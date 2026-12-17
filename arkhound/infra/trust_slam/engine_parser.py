@@ -61,9 +61,8 @@ RAW_PTR_ACCESS_RE = re.compile(
     r"EcmaString\s*\*|JSObject\s*\*|uint8_t\s*\*|uint16_t\s*\*|char\s*\*|reinterpret_cast)\b"
 )
 PARSER_BUFFER_RE = re.compile(
-    r"\b(?:memcpy|memcpy_s|memmove|memmove_s|memset_s|Span<|ParseValue|ParseObject|ParseArray|"
-    r"ParseString|ParseNumber|SerializeJSON|Serialize|Stringify|Backslash|Append|current_|end_|range_|begin_|"
-    r"ReadUint|WriteUint|Grisu|Dtoa|Utf8|Utf16|FromUtf|BigInt|ErrorCommonConstructor)\b"
+    r"\b(?:memcpy|memcpy_s|memmove|memmove_s|memset_s|Span<|Parse\w*|Serialize\w*|Stringify|"
+    r"Decode\w*|Encode\w*|Append|current_|end_|range_|begin_|ReadUint|WriteUint|Utf8|Utf16|FromUtf|BigInt)\b"
 )
 ARITH_CAST_RE = re.compile(
     r"(?:static_cast<(?:u?int(?:8|16|32|64)_t|size_t|int|uint32_t|double)>|reinterpret_cast<|<<|>>|\*\s*sizeof|/\s*[A-Za-z_])"

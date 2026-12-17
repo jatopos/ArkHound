@@ -12,8 +12,8 @@ Focus strictly on concrete C/C++ VM, runtime, and parser vulnerabilities in engi
    - Holding a raw pointer (`TaggedObject *`, `EcmaString *`, `uint8_t *data = str->GetDataUtf8()`) across a GC-triggering allocation (`factory->New...`, `ToString`, `GetProperty`) instead of wrapping in `JSHandle<T>` -> moving GC relocates the object and leaves a dangling pointer!
 4. **Integer Overflow / Signed-Unsigned Truncation / Shift UB (`CWE-190` / `CWE-191` / `CWE-681` / `CWE-369`)**:
    - `static_cast<int32_t>` / `static_cast<uint32_t>` on `int64_t` / `double` / `size_t` (negative lengths wrapping to huge `size_t`, `INT_MIN` negation, `NaN`/`Infinity` conversions, `offset + count` overflow before `memcpy_s` or bounds checks, divide-by-zero).
-5. **Parser Out-of-Bounds & Stack Overflow (`CWE-125` / `CWE-787` / `CWE-674`)**:
-   - `json_parser`, `json_stringifier`, `number_helper`, `dtoa_helper`, `utf_helper`, `path_helper`, `regexp`: reading past `end_` pointer (`current_ + k <= end_` missing or off-by-one), writing past fixed stack/heap buffers, or unbounded recursive descent without a depth limit (`CWE-674`).
+5. **Parser, Serializer & Compiler Out-of-Bounds / Stack Overflow (`CWE-125` / `CWE-787` / `CWE-674`)**:
+   - JSON/number/string/UTF/regex/bytecode/IR parsers and serializers: reading past `end_` pointer (`current_ + k <= end_` missing or off-by-one), writing past fixed stack/heap buffers, or unbounded recursive descent without a depth limit (`CWE-674`).
 6. **Type Confusion / Unchecked `Cast` / Null Deref (`CWE-843` / `CWE-476`)**:
    - Calling `Foo::Cast(val.GetTaggedObject())` without verifying `val.IsFoo()` / `val.IsHeapObject()` / `!val.IsHole()` / `!val.IsUndefined()`.
 

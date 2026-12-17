@@ -1182,7 +1182,9 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
         self.assertTrue(args_default.variant_hunt)
         self.assertTrue(args_default.allow_cooldown)
         self.assertEqual(args_default.zstd_threads, 0)
-        self.assertEqual(args_default.concurrency, 6)
+        self.assertEqual(args_default.concurrency, 8)
+        self.assertEqual(args_default.max_nodes, 65)
+        self.assertEqual(args_default.parallel_challenges, 2)
 
         args_disabled = parser.parse_args(
             ["onsite-run", "--game-id", "2", "--no-variant-hunt", "--no-allow-cooldown"]
@@ -1203,7 +1205,7 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
         cfg = load_config(example_cfg_path)
         self.assertTrue(cfg.offline_mode)
         self.assertEqual(cfg.budget.budget_currency, "CNY")
-        self.assertEqual(cfg.budget.max_concurrency, 6)
+        self.assertEqual(cfg.budget.max_concurrency, 8)
         self.assertEqual(cfg.tier1.model, "glm-5.3")
         self.assertEqual(cfg.tier3.model, "deepseek-v4-pro")
         self.assertAlmostEqual(cfg.platform.min_submit_confidence, 0.65)
@@ -1266,7 +1268,7 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             root = Path(tmp)
             repo = root / "src" / "demo_repo"
             repo.mkdir(parents=True)
-            (repo / "svc.cpp").write_text("\n".join(f"int v_{i} = {i};" for i in range(1, 30)) + "\n", encoding="utf-8")
+            (repo / "svc.cpp").write_text("\n".join(f"int v_{i} = {i};" for i in range(1, 200)) + "\n", encoding="utf-8")
             cfg = AppConfig(
                 workspace_root=root / "ws",
                 ohos_source_root=root / "src",
@@ -1413,46 +1415,118 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                 self.assertEqual(sub_rows[-1]["answer"], "svc.cpp:10")
                 self.assertTrue(sub_rows[-1]["counted"])
 
-                # Record 6 more counted L1 submissions on single-track challenge #88 (total = 7 = max 10 - 3)
-                for idx in range(2, 8):
-                    db.record_submission(
-                        game_id=5,
-                        challenge_id=88,
-                        finding_id=f"FND-EXTRA-{idx}",
-                        level=1,
-                        answer=f"svc.cpp:{10 + idx}",
-                        track_id=None,
-                        status_label="WrongAnswer",
-                        accepted=False,
-                        counted=True,
-                    )
-                f_8th = FindingRecord(
-                    finding_id="FND-8TH",
-                    node_id="N8",
+                # Cross-wave near-duplicate L1 within ±5 lines of rejected svc.cpp:10 must be blocked
+                f_near = FindingRecord(
+                    finding_id="FND-NEAR-DUP",
+                    node_id="NN",
                     repo="demo_repo",
                     file_path="svc.cpp",
-                    trigger_line=25,
-                    title="8th candidate",
+                    trigger_line=13,
+                    title="Near duplicate",
                     root_cause="Cause",
                     root_predicate="Pred",
                     cwe_id="CWE-787",
                     falsify_verdict="SURVIVED",
                     confidence=0.92,
                 )
-                db.upsert_finding(f_8th)
+                db.upsert_finding(f_near)
+                with self.assertRaises(SubmissionGuardError) as ctx_near:
+                    asyncio.run(
+                        client.submit_level(
+                            game_id=5,
+                            challenge_id=88,
+                            finding_id="FND-NEAR-DUP",
+                            level=1,
+                            answer="svc.cpp:13",
+                            dry_run=False,
+                            poll=False,
+                        )
+                    )
+                self.assertIn("near-duplicate", str(ctx_near.exception))
+
+                # Record 4 more spaced counted L1 submissions on challenge #88 (total = 5)
+                for idx in range(2, 6):
+                    db.record_submission(
+                        game_id=5,
+                        challenge_id=88,
+                        finding_id=f"FND-EXTRA-{idx}",
+                        level=1,
+                        answer=f"svc.cpp:{idx * 20}",
+                        track_id=None,
+                        status_label="WrongAnswer",
+                        accepted=False,
+                        counted=True,
+                    )
+                f_6th = FindingRecord(
+                    finding_id="FND-6TH",
+                    node_id="N6",
+                    repo="demo_repo",
+                    file_path="svc.cpp",
+                    trigger_line=140,
+                    title="6th candidate",
+                    root_cause="Cause",
+                    root_predicate="Pred",
+                    cwe_id="CWE-787",
+                    falsify_verdict="SURVIVED",
+                    confidence=0.92,
+                )
+                db.upsert_finding(f_6th)
+                # Wave-1 pacing cap (5) blocks the 6th L1 submission
+                with self.assertRaises(SubmissionGuardError) as ctx_w1:
+                    asyncio.run(
+                        client.submit_level(
+                            game_id=5,
+                            challenge_id=88,
+                            finding_id="FND-6TH",
+                            level=1,
+                            answer="svc.cpp:140",
+                            dry_run=False,
+                            poll=False,
+                            max_l1_cap_override=5,
+                        )
+                    )
+                self.assertIn("L1 cap reached (5/5)", str(ctx_w1.exception))
+
+                # Final wave opens up to hard cap (10): 6th..10th allowed, 11th blocked
+                for idx in range(6, 11):
+                    db.record_submission(
+                        game_id=5,
+                        challenge_id=88,
+                        finding_id=f"FND-EXTRA-{idx}",
+                        level=1,
+                        answer=f"svc.cpp:{110 + (idx - 5) * 10}",
+                        track_id=None,
+                        status_label="WrongAnswer",
+                        accepted=False,
+                        counted=True,
+                    )
+                f_11th = FindingRecord(
+                    finding_id="FND-11TH",
+                    node_id="N11",
+                    repo="demo_repo",
+                    file_path="svc.cpp",
+                    trigger_line=190,
+                    title="11th candidate",
+                    root_cause="Cause",
+                    root_predicate="Pred",
+                    cwe_id="CWE-787",
+                    falsify_verdict="SURVIVED",
+                    confidence=0.92,
+                )
+                db.upsert_finding(f_11th)
                 with self.assertRaises(SubmissionGuardError) as ctx_cap:
                     asyncio.run(
                         client.submit_level(
                             game_id=5,
                             challenge_id=88,
-                            finding_id="FND-8TH",
+                            finding_id="FND-11TH",
                             level=1,
-                            answer="svc.cpp:25",
+                            answer="svc.cpp:190",
                             dry_run=False,
                             poll=False,
                         )
                     )
-                self.assertIn("local L1 cap reached", str(ctx_cap.exception))
+                self.assertIn("L1 cap reached (10/10)", str(ctx_cap.exception))
             finally:
                 db.close()
 
@@ -1547,6 +1621,17 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             self.assertEqual([r.cve_id for r in med_60], ["CVE-2026-25110"])
             self.assertEqual(med_60[0].primary_cwe, "CWE-476")
 
+            # Unversioned `HEAD` or an unmatched newer baseline (e.g. 6.2) MUST return [] so stale CVEs never bias!
+            self.assertEqual(mirror.for_repo_and_baseline("sensors_medical_sensor", release_tag="HEAD"), [])
+            self.assertEqual(
+                [r.cve_id for r in mirror.for_repo_and_baseline("sensors_medical_sensor", release_tag="OpenHarmony-v6.1-Release")],
+                ["CVE-2026-99999"],
+            )
+            self.assertEqual(
+                mirror.for_repo_and_baseline("sensors_medical_sensor", release_tag="OpenHarmony-v6.2-Release"),
+                [],
+            )
+
             # Impact column ("敏感信息泄露") must NOT pollute primary_cwe for an OOB write bulletin
             ets_60 = mirror.for_repo_and_baseline("arkcompiler_ets_runtime", release_tag="OpenHarmony-v6.0-Release")
             self.assertEqual([r.cve_id for r in ets_60], ["CVE-2026-50049"])
@@ -1605,9 +1690,208 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                 + "// pad\n" * 15,
                 encoding="utf-8",
             )
+            # Non-VM subdir with SA stub must classify as SA_IPC (not ENGINE_SUBDIR) for OpenHarmony 6.1 generality
+            from arkhound.controller.competition_mode import _detect_archetype_from_content
+
+            sa_sub_repo = root / "oh61_ability"
+            (sa_sub_repo / "services" / "abilitymgr").mkdir(parents=True)
+            (sa_sub_repo / "services" / "abilitymgr" / "ability_stub.cpp").write_text(
+                "int AbilityStub::OnRemoteRequest() { return 0; }\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                _detect_archetype_from_content(sa_sub_repo, "oh61_ability", "services/abilitymgr"),
+                "SA_IPC",
+            )
+            self.assertEqual(
+                _detect_archetype_from_content(eng_repo, "eng_repo", "ecmascript/stubs"),
+                "ENGINE_SUBDIR",
+            )
+
             entries = analyze_engine_subdir(eng_repo, subdir="ecmascript/stubs")
             self.assertTrue(entries)
             self.assertIn("vm_unbounded_recursion_cwe674", entries[0].risk_signals)
+
+    def test_cartographer_blindspots_cwe908_frontier_cap_and_parallel_challenges(self) -> None:
+        from arkhound.controller.scheduler import diversify_frontier
+        from arkhound.controller.state_db import SurfaceNode
+        from arkhound.infra.trust_slam.native_sink_parser import analyze_native_sinks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "sample_repo"
+            (repo / "interfaces" / "napi").mkdir(parents=True)
+            (repo / "services").mkdir(parents=True)
+            (repo / "deps" / "liteos" / "mini").mkdir(parents=True)
+
+            # 1. NAPI bridge entry + POSIX/goto-cleanup C helper + unlocked member deref race
+            (repo / "interfaces" / "napi" / "bridge_napi.cpp").write_text(
+                "napi_value ProcessBuf(napi_env env, napi_callback_info info) {\n"
+                "    size_t argc = 1;\n"
+                "    napi_value args[1];\n"
+                "    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);\n"
+                "    void *raw = nullptr;\n"
+                "    size_t len = 0;\n"
+                "    napi_get_arraybuffer_info(env, args[0], &raw, &len);\n"
+                "    return args[0];\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "deps" / "liteos" / "mini" / "file_ops.c").write_text(
+                "int LoadCertFile(const char *path) {\n"
+                "    char *buf;\n"
+                "    int fd;\n"
+                "    FILE *fp = fopen(path, \"rb\");\n"
+                "    if (fp == NULL) {\n"
+                "        goto exit_clean;\n"
+                "    }\n"
+                "    buf = (char *)malloc(256);\n"
+                "    fread(buf, 1, 256, fp);\n"
+                "exit_clean:\n"
+                "    free(buf);\n"
+                "    fclose(fp);\n"
+                "    return fd;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "services" / "stream_mgr.cpp").write_text(
+                "int StreamMgr::ResetSession() {\n"
+                "    std::lock_guard<std::mutex> lock(sessionMutex_);\n"
+                "    session_ = nullptr;\n"
+                "    return 0;\n"
+                "}\n"
+                "int StreamMgr::DispatchCapture() {\n"
+                "    int rc = session_->Capture();\n"
+                "    return rc;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            sinks = analyze_native_sinks(repo)
+            by_sym = {s.symbol: s for s in sinks}
+            self.assertIn("ProcessBuf", by_sym)
+            self.assertIn("napi_bridge_boundary", by_sym["ProcessBuf"].risk_signals)
+            self.assertIn("LoadCertFile", by_sym)
+            self.assertIn("c_uninit_goto_cleanup", by_sym["LoadCertFile"].risk_signals)
+            # Mild liteos penalty keeps it above min_priority=25
+            self.assertGreaterEqual(by_sym["LoadCertFile"].score_bonus, 30.0)
+            self.assertIn("StreamMgr::DispatchCapture", by_sym)
+            self.assertTrue(
+                any(sig.startswith("asymmetric_lock_deref:") for sig in by_sym["StreamMgr::DispatchCapture"].risk_signals)
+            )
+
+            # 2. CWE-908 boosted and CWE-457 not penalized in onsite ranking
+            ranked = rank_onsite_candidates(
+                [
+                    {"file_path": "a.c", "trigger_line": 10, "cwe_id": "CWE-401", "confidence": 0.90, "severity_est": "HIGH"},
+                    {"file_path": "b.c", "trigger_line": 20, "cwe_id": "CWE-457", "confidence": 0.90, "severity_est": "HIGH"},
+                    {"file_path": "c.c", "trigger_line": 30, "cwe_id": "CWE-908", "confidence": 0.90, "severity_est": "HIGH"},
+                ]
+            )
+            self.assertEqual([r["cwe_id"] for r in ranked], ["CWE-908", "CWE-457", "CWE-401"])
+
+            # 3. diversify_frontier respects max_per_file cap on large frontiers without starving overflow
+            nodes = [
+                SurfaceNode(
+                    node_id=f"n{i}",
+                    repo="big",
+                    module_group="m",
+                    archetype="NATIVE_SINK",
+                    file_path="hot.cpp" if i < 10 else f"other_{i}.cpp",
+                    start_line=i + 1,
+                    end_line=i + 20,
+                    symbol=f"fn{i}",
+                    priority_score=100.0 - i * 0.5,
+                )
+                for i in range(15)
+            ]
+            picked = diversify_frontier(nodes, max_nodes=8, per_file_decay=1.0, max_per_file=3)
+            self.assertEqual(len(picked), 8)
+            self.assertEqual(sum(1 for n in picked if n.file_path == "hot.cpp"), 3)
+
+            # 4. StateDB.fetch_frontier_queue isolates sibling subdirs of the same repo
+            db = StateDB(root / "state.db")
+            try:
+                db.upsert_surface_nodes(
+                    [
+                        SurfaceNode(
+                            node_id="r::a",
+                            repo="ets",
+                            module_group="g",
+                            archetype="ENGINE_SUBDIR",
+                            file_path="ecmascript/regexp/a.cpp",
+                            start_line=1,
+                            end_line=20,
+                            symbol="a",
+                            priority_score=90.0,
+                        ),
+                        SurfaceNode(
+                            node_id="r::b",
+                            repo="ets",
+                            module_group="g",
+                            archetype="ENGINE_SUBDIR",
+                            file_path="ecmascript/builtins/b.cpp",
+                            start_line=1,
+                            end_line=20,
+                            symbol="b",
+                            priority_score=95.0,
+                        ),
+                    ]
+                )
+                reg_nodes = db.fetch_frontier_queue(repo="ets", subdir="ecmascript/regexp")
+                self.assertEqual([n.node_id for n in reg_nodes], ["r::a"])
+            finally:
+                db.close()
+
+            # 5. parallel_challenges=2 runs distinct repos concurrently while serializing same-repo subdirs
+            cfg = AppConfig(workspace_root=root / "ws", ohos_source_root=root / "src")
+            (root / "src" / "repo_a").mkdir(parents=True)
+            (root / "src" / "repo_a" / "a.cpp").write_text("int a() { return 0; }\n", encoding="utf-8")
+            (root / "src" / "repo_b").mkdir(parents=True)
+            (root / "src" / "repo_b" / "b.cpp").write_text("int b() { return 0; }\n", encoding="utf-8")
+            db2 = StateDB(root / "par.db")
+            try:
+                orch = CompetitionOrchestrator(cfg, db2, VOIModelRouter(cfg, db2))
+
+                async def _fake_details(game_id: int) -> dict[str, Any]:
+                    return {
+                        "challenges": [
+                            {"id": 1, "title": "repo_a", "score": 10},
+                            {"id": 2, "title": "repo_b", "score": 10},
+                            {"id": 3, "title": "repo_a", "score": 10},
+                        ]
+                    }
+
+                async def _fake_status(game_id: int, cid: int) -> dict[str, Any]:
+                    return {"tracks": [{"id": f"t-{cid}", "levels": [{"level": 1, "status": "Pending"}]}]}
+
+                active_repos: set[str] = set()
+                max_concurrent = 0
+                cur_concurrent = 0
+                same_repo_overlap = False
+
+                async def _fake_solve(**kwargs: Any) -> dict[str, Any]:
+                    nonlocal max_concurrent, cur_concurrent, same_repo_overlap
+                    rname = kwargs["target"].name
+                    if rname in active_repos:
+                        same_repo_overlap = True
+                    active_repos.add(rname)
+                    cur_concurrent += 1
+                    max_concurrent = max(max_concurrent, cur_concurrent)
+                    await asyncio.sleep(0.05)
+                    cur_concurrent -= 1
+                    active_repos.discard(rname)
+                    return {"challenge_id": kwargs["challenge_id"], "repo": rname}
+
+                orch.platform.get_game_details = _fake_details  # type: ignore[method-assign]
+                orch.platform.get_challenge_status = _fake_status  # type: ignore[method-assign]
+                orch.solve_challenge = _fake_solve  # type: ignore[method-assign]
+                out = asyncio.run(orch.solve_all_challenges(game_id=2, dry_run=True, parallel_challenges=2))
+                self.assertEqual(out["challenges_processed"], 3)
+                self.assertEqual(out["parallel_challenges"], 2)
+                self.assertEqual(max_concurrent, 2)
+                self.assertFalse(same_repo_overlap)
+            finally:
+                db2.close()
 
 
 if __name__ == "__main__":

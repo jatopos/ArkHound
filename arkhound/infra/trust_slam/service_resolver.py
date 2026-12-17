@@ -18,6 +18,8 @@ from .ipc_stub_parser import AUTH_CHECK_RE, CPP_METHOD_SIG_RE, SENSITIVE_SINK_RE
 
 # Matches member / direct calls inside a Stub handler body, excluding Parcel & std helpers
 DELEGATE_CALL_RE = re.compile(r"(?:->|\.)?([A-Z][A-Za-z0-9_]{2,})\s*\(")
+# Generic all-caps subsystem logging macros (e.g. HILOG_ERROR, ACCOUNT_LOGE, NETMGR_LOG_E, MEDIA_LOGI, HDF_LOGW)
+LOG_MACRO_RE = re.compile(r"^[A-Z0-9_]*LOG[EWIDVF]?(?:_[A-Z]+)?$")
 
 IGNORED_CALLS: frozenset[str] = frozenset(
     {
@@ -57,10 +59,6 @@ IGNORED_CALLS: frozenset[str] = frozenset(
         "CheckSystemApp",
         "IsSystemApp",
         "VerifyAccessToken",
-        "ACCOUNT_LOGE",
-        "ACCOUNT_LOGI",
-        "HILOG_ERROR",
-        "HILOG_INFO",
     }
 )
 
@@ -134,7 +132,7 @@ class ServiceImplIndex:
             candidates.append(stripped)
 
         for call_name in DELEGATE_CALL_RE.findall(stub_body):
-            if call_name not in IGNORED_CALLS and call_name not in candidates:
+            if call_name not in IGNORED_CALLS and not LOG_MACRO_RE.fullmatch(call_name) and call_name not in candidates:
                 candidates.append(call_name)
 
         resolved: list[ServiceMethodRecord] = []

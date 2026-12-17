@@ -568,19 +568,28 @@ class AdvisoryMirror:
         release_tag: str | None = None,
         limit: int = 20,
     ) -> list[AdvisoryRecord]:
-        """Return deduplicated public bulletins matching `repo` and optional `release_tag` version (e.g. `6.0`)."""
+        """Return deduplicated public bulletins matching `repo` and optional concrete `release_tag` version (e.g. `6.0`/`6.1`).
+
+        When a non-empty `release_tag` carries no concrete OpenHarmony version (such as `HEAD` or a raw commit SHA
+        used on newer baselines like OpenHarmony 6.1), return `[]` so stale already-patched historical CVEs never
+        bias post-audit ranking.
+        """
         self.load()
         if not self._records or not repo:
             return []
         repo_norm = repo.strip().lower()
-        target_vers = _extract_version_tokens(release_tag or "")
-        target_ver = target_vers[0] if target_vers else ""
+        target_ver = ""
+        if release_tag is not None and str(release_tag).strip():
+            target_vers = _extract_version_tokens(str(release_tag))
+            if not target_vers:
+                return []
+            target_ver = target_vers[0]
 
         by_cve: dict[str, AdvisoryRecord] = {}
         for rec in self._records:
             if repo_norm not in rec.repos:
                 continue
-            if target_ver and rec.versions and not _version_matches(rec.versions, target_ver):
+            if target_ver and (not rec.versions or not _version_matches(rec.versions, target_ver)):
                 continue
             prev = by_cve.get(rec.cve_id)
             # Prefer Chinese / richer bulletin record (with primary_cwe and PR links) when zh + en both exist

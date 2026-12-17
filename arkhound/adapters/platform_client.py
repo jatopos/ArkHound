@@ -583,14 +583,10 @@ class CompetitionPlatformClient:
                     raise SubmissionGuardError(
                         f"Blocked Level 1 submission for {finding_id}: confidence {f_conf:.2f} below min_submit_confidence ({min_conf:.2f})."
                     )
-            hard_cap = (
-                self.cfg.platform.max_attempts_per_vuln
-                if level == 3
-                else min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
-            )
+            hard_cap = self.cfg.platform.max_attempts_per_vuln
             if int(finding["submit_attempts"]) >= hard_cap:
                 raise SubmissionGuardError(
-                    f"Blocked submission for {finding_id}: reached safe attempt cap ({finding['submit_attempts']}/{hard_cap})."
+                    f"Blocked submission for {finding_id}: reached attempt cap ({finding['submit_attempts']}/{hard_cap})."
                 )
         return finding
 
@@ -606,6 +602,7 @@ class CompetitionPlatformClient:
         dry_run: bool | None = None,
         poll: bool = True,
         ignore_attempt_cap: bool = False,
+        max_l1_cap_override: int | None = None,
     ) -> dict[str, Any]:
         """Submit Level 1/2/3 via `POST /api/game/{gameId}/challenges/{challengeId}` with full guardrails."""
         gid = game_id if game_id is not None else self.cfg.platform.game_id
@@ -650,7 +647,7 @@ class CompetitionPlatformClient:
                 "payload": {"level": level, "trackId": track_id, "flag": "<redacted_in_dry_run>"},
             }
 
-        # Global local deduplication & per-track attempt cap guard before hitting network
+        # Global local deduplication (exact + cross-wave L1 proximity) & per-track attempt cap guard before hitting network
         if self.db.has_submitted_answer(
             game_id=gid,
             challenge_id=challenge_id,
@@ -661,14 +658,20 @@ class CompetitionPlatformClient:
             raise SubmissionGuardError(
                 f"Blocked duplicate submission on challenge #{challenge_id} L{level} (already submitted locally)."
             )
-        if not ignore_attempt_cap:
-            # For L3 (final scoring step on an already-solved L2 track), allow up to the platform hard cap
-            # (`max_attempts_per_vuln`) so `safe_attempt_cap` reserves room for L3 rather than locking L3 out!
-            hard_cap = (
-                self.cfg.platform.max_attempts_per_vuln
-                if level == 3
-                else min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+        if level == 1 and not ignore_attempt_cap and self.db.has_nearby_l1_submission(
+            game_id=gid,
+            challenge_id=challenge_id,
+            answer=clean_answer,
+            reject_tolerance=5,
+            accepted_tolerance=15,
+        ):
+            raise SubmissionGuardError(
+                f"Blocked near-duplicate Level 1 submission on challenge #{challenge_id}: {clean_answer} is within tolerance of a prior submission."
             )
+        if not ignore_attempt_cap:
+            # Chain-unlocked scoring (L1 -> L2 -> L3) means holding back the final attempt on an un-unlocked level
+            # is strictly dominated; always allow up to `max_attempts_per_vuln` (10) per track across L1/L2/L3.
+            hard_cap = self.cfg.platform.max_attempts_per_vuln
             if track_id:
                 track_cnt = self.db.count_challenge_submissions(
                     game_id=gid,
@@ -684,13 +687,8 @@ class CompetitionPlatformClient:
         ch_state = await self.get_challenge_status(gid, challenge_id)
         if not ignore_attempt_cap and level == 1:
             num_tracks = max(1, len(ch_state.get("tracks") or []))
-            if num_tracks == 1:
-                l1_challenge_cap = min(
-                    self.cfg.platform.safe_attempt_cap,
-                    max(1, self.cfg.platform.max_attempts_per_vuln - 3),
-                )
-            else:
-                l1_challenge_cap = min(36, max(7, 7 * num_tracks))
+            hard_l1 = self.cfg.platform.max_attempts_per_vuln if num_tracks == 1 else min(40, self.cfg.platform.max_attempts_per_vuln * num_tracks)
+            l1_challenge_cap = min(hard_l1, max(1, int(max_l1_cap_override))) if max_l1_cap_override is not None else hard_l1
             local_l1_cnt = self.db.count_challenge_submissions(
                 game_id=gid,
                 challenge_id=challenge_id,
@@ -698,19 +696,14 @@ class CompetitionPlatformClient:
             )
             if local_l1_cnt >= l1_challenge_cap:
                 raise SubmissionGuardError(
-                    f"Blocked Level 1 submission on challenge #{challenge_id}: local L1 cap reached "
-                    f"({local_l1_cnt}/{l1_challenge_cap}, preserving remaining attempts for L2/L3)."
+                    f"Blocked Level 1 submission on challenge #{challenge_id}: L1 cap reached ({local_l1_cnt}/{l1_challenge_cap})."
                 )
         allowed, reason = self.check_challenge_state_guards(
             ch_state,
             level=level,
             track_id=track_id,
             max_attempts_per_vuln=self.cfg.platform.max_attempts_per_vuln,
-            safe_attempt_cap=(
-                self.cfg.platform.max_attempts_per_vuln
-                if (ignore_attempt_cap or level == 3)
-                else self.cfg.platform.safe_attempt_cap
-            ),
+            safe_attempt_cap=self.cfg.platform.max_attempts_per_vuln,
         )
         if not allowed:
             raise SubmissionGuardError(f"Preflight guard blocked submission: {reason}")

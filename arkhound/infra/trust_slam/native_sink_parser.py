@@ -27,7 +27,53 @@ INLINE_HEADER_FUNC_RE = re.compile(
 # Kernel / HDF driver high-risk sinks (works on kernel/drivers/third_party pure C repos)
 KERNEL_DRIVER_SINK_RE = re.compile(
     r"\b(?:copy_from_user|copy_to_user|__copy_from_user|HdfSbufReadBuffer|HdfSbufReadString|"
-    r"HdfSbufReadUint32|HdfSbufReadInt32|HdfIoService|kmalloc|kzalloc|vmalloc|kvmalloc|OsalMemCalloc|OsalMemAlloc)\s*\("
+    r"HdfSbufReadUint32|HdfSbufReadInt32|HdfIoService|HdfRemoteService|kmalloc|kzalloc|vmalloc|kvmalloc|OsalMemCalloc|OsalMemAlloc)\s*\("
+)
+
+# ArkTS/JS -> C++ NAPI bridge boundary entries (untrusted app JS enters native C++ memory/object/async layer)
+NAPI_BRIDGE_ENTRY_RE = re.compile(
+    r"\b(?:napi_get_cb_info|napi_unwrap|napi_get_arraybuffer_info|napi_get_buffer_info|"
+    r"napi_get_typedarray_info|napi_create_async_work|napi_queue_async_work)\s*\("
+)
+NAPI_NATIVE_WORK_RE = re.compile(
+    r"\b(?:napi_unwrap|napi_get_arraybuffer_info|napi_get_buffer_info|napi_get_typedarray_info|"
+    r"reinterpret_cast|malloc|calloc|realloc|memcpy|memcpy_s)\b"
+)
+
+# Socket / Netlink / C string parser boundary sinks (C/C++ network & daemon helpers)
+SOCKET_IO_SINK_RE = re.compile(
+    r"\b(?:recv|recvfrom|recvmsg|sendmsg|CMSG_DATA|CMSG_FIRSTHDR|nlmsg_ok|NLMSG_DATA)\s*\("
+)
+C_TEXT_PARSE_SINK_RE = re.compile(r"\b(?:sscanf|sscanf_s|strtok|strtok_r)\s*\(")
+
+# POSIX / C stdio file I/O boundary sinks with heap/buffer ops or unguarded mutating file/dir paths
+POSIX_FILE_IO_RE = re.compile(r"\b(?:fopen|open|openat|fread|fwrite|stat|lstat|mkdir|access)\s*\(")
+POSIX_FILE_RISK_COMPANION_RE = re.compile(
+    r"\b(?:malloc|calloc|realloc|memcpy|memcpy_s|memmove_s|lseek|fseek|ftell)\s*\("
+)
+POSIX_FILE_MUTATE_RE = re.compile(r"(?:\bmkdir\s*\(|\bO_CREAT\b|\bO_WRONLY\b|\bO_RDWR\b|\"[wa][+b]?\")")
+
+# C goto-cleanup functions with uninitialized local pointers/handles/buffers (CWE-908 / CWE-457 / CWE-415)
+C_GOTO_CLEANUP_RE = re.compile(r"\bgoto\s+(?:err|fail|out|exit|clean|end|free)\w*\s*;", re.IGNORECASE)
+C_CLEANUP_FREE_RE = re.compile(
+    r"\b(?:free|fclose|close|closedir|delete|[A-Za-z_]\w*Free)\b"
+)
+C_UNINIT_LOCAL_DECL_RE = re.compile(
+    r"^[ \t]+(?:(?:struct\s+)?[A-Za-z_]\w*\s*\*+\s*[A-Za-z_]\w*\s*;"
+    r"|(?:int|int32_t)\s+[A-Za-z_]*fd[A-Za-z0-9_]*\s*;)",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+# Bare unchecked *_s safe-copy statement (return value ignored) or arithmetic/cast in size arg
+BARE_SAFE_COPY_RE = re.compile(
+    r"^[ \t]+(?:memcpy_s|memmove_s|strcpy_s|strncpy_s|sprintf_s|snprintf_s)\s*\(",
+    re.MULTILINE,
+)
+
+# Iterator invalidation inside C++ loops (`.erase(` without capturing returned iterator)
+LOOP_ITER_ERASE_RE = re.compile(
+    r"\b(?:for|while)\s*\([^)]*\b(?:it|iter|item|entry)\b[^)]*\)[^{]{0,40}\{[^}]{0,600}\.erase\s*\(",
+    re.DOTALL,
 )
 
 # Multi-language sink extractors (Rust `.rs` & ArkTS/TS/JS `.ets/.ts/.js`)
@@ -124,7 +170,7 @@ PRIV_FS_MOUNT_RE = re.compile(
 PATH_TRAVERSAL_GUARD_RE = re.compile(
     r"\b(?:realpath|canonical|IsValidPath|CheckPath|NormalizePath|PathToRealPath)\b|\"\.\.\"|\.\./"
 )
-IOCTL_OR_RAWDATA_RE = re.compile(r"\b(?:ioctl|StorageFileRawData|Unmarshalling|ReadRawData|ReadBuffer|memcpy_s|memmove_s)\s*\(")
+IOCTL_OR_RAWDATA_RE = re.compile(r"\b(?:ioctl|Unmarshalling|ReadRawData|ReadBuffer|memcpy_s|memmove_s)\s*\(")
 DYNAMIC_PATH_OR_CMD_RE = re.compile(r"(?:\+|\bStringPrintf\b|\bsnprintf\b|\bpush_back\b|\bemplace_back\b|\.c_str\s*\(\))")
 FD_OPEN_RE = re.compile(r"\b(socketpair|socket|open|openat|dup|dup2|CreateFd)\s*\(")
 DIV_VAR_RE = re.compile(r"(?<!/)/\s*([A-Za-z_]\w*)\b(?!/)")
@@ -160,6 +206,7 @@ MEMBER_MUTATE_RE = re.compile(
     r"|\b([A-Za-z_]\w*_)\s*(?:\.|->)\s*(?:push_back|emplace_back|emplace|insert|erase|clear|pop_back|resize|reset|swap)\s*\("
     r"|\b([A-Za-z_]\w*_)\s*\[[^\]\n]+\]\s*=(?!=))"
 )
+MEMBER_DEREF_RE = re.compile(r"\b([A-Za-z_]\w*_)\s*->")
 ATOMIC_DECL_RE = re.compile(r"\b(?:std::)?atomic(?:<[^>]+>|_\w+)\s+([A-Za-z_]\w*_)\b")
 ATOMIC_OP_RE = re.compile(r"\b([A-Za-z_]\w*_)\.(?:fetch_add|fetch_sub|store|exchange|compare_exchange)\s*\(")
 CTOR_DTOR_NAME_RE = re.compile(r"(?:^~|::\s*~)")
@@ -197,6 +244,14 @@ def _extract_mutated_members(body: str) -> set[str]:
         if var and not var.endswith("Mutex_") and "mutex" not in var.lower() and "lock" not in var.lower():
             mutated.add(var)
     return mutated
+
+
+def _extract_deref_members(body: str) -> set[str]:
+    derefs: set[str] = set()
+    for var in MEMBER_DEREF_RE.findall(body):
+        if var and not var.endswith("Mutex_") and "mutex" not in var.lower() and "lock" not in var.lower():
+            derefs.add(var)
+    return derefs
 
 
 def _extract_held_locks(body: str) -> list[str]:
@@ -272,11 +327,12 @@ def analyze_native_sinks(
         atomic_vars.update(ATOMIC_OP_RE.findall(text))
 
         # Pass 1: Extract all functions in this file & learn Lock-Protected Member Invariants (Lock-Delta)
-        parsed_funcs: list[tuple[str, int, int, str, list[str], set[str]]] = []
+        parsed_funcs: list[tuple[str, int, int, str, list[str], set[str], set[str]]] = []
         var_to_locks: dict[str, set[str]] = {}
         var_locked_funcs: dict[str, set[str]] = {}
         var_locked_count: dict[str, int] = {}
         var_unlocked_count: dict[str, int] = {}
+        var_unlocked_deref_count: dict[str, int] = {}
         seen_starts: set[int] = set()
 
         func_matches = list(FUNC_DEF_RE.finditer(text))
@@ -300,7 +356,8 @@ def analyze_native_sinks(
             body = text[open_brace : close_brace + 1]
             held_locks = _extract_held_locks(body)
             mutated = _extract_mutated_members(body) - atomic_vars
-            parsed_funcs.append((symbol, start_line, end_line, body, held_locks, mutated))
+            derefed = _extract_deref_members(body) - atomic_vars
+            parsed_funcs.append((symbol, start_line, end_line, body, held_locks, mutated, derefed))
 
             # Skip constructors/destructors when building lock symmetry statistics
             cls_name = symbol.split("::")[-2] if "::" in symbol else ""
@@ -313,9 +370,12 @@ def analyze_native_sinks(
                         var_locked_count[var] = var_locked_count.get(var, 0) + 1
                     else:
                         var_unlocked_count[var] = var_unlocked_count.get(var, 0) + 1
+                if not held_locks:
+                    for var in derefed:
+                        var_unlocked_deref_count[var] = var_unlocked_deref_count.get(var, 0) + 1
 
         # Pass 2: Score concrete static memory/pointer/lifecycle AND Lock-Delta concurrency signals
-        for symbol, start_line, end_line, body, held_locks, mutated in parsed_funcs:
+        for symbol, start_line, end_line, body, held_locks, mutated, derefed in parsed_funcs:
             if (rel_path, symbol) in excluded:
                 continue
             short_name = symbol.split("::")[-1]
@@ -325,8 +385,8 @@ def analyze_native_sinks(
             signals: list[str] = []
             bonus = 20.0
 
-            # Lock-Delta: non-atomic member mutated WITHOUT lock when sibling method(s) hold a mutex to mutate it
-            if not is_ctor_dtor and not held_locks and mutated and not DELIBERATE_NOLOCK_RE.search(short_name):
+            # Lock-Delta: non-atomic member mutated/dereferenced WITHOUT lock when sibling method(s) hold a mutex to mutate it
+            if not is_ctor_dtor and not held_locks and (mutated or derefed) and not DELIBERATE_NOLOCK_RE.search(short_name):
                 asymmetric_hits: list[str] = []
                 twin_match = False
                 for var in sorted(mutated):
@@ -342,6 +402,19 @@ def analyze_native_sinks(
                         bonus += 80.0
                     else:
                         bonus += 45.0
+                else:
+                    # Only flag true outlier unlocked pointer derefs when sibling methods mutate it under lock
+                    deref_race_hits = [
+                        f"{var}@{sorted(var_to_locks[var])[0]}"
+                        for var in sorted(derefed)
+                        if var in var_to_locks
+                        and var_locked_count.get(var, 0) >= 1
+                        and var_unlocked_count.get(var, 0) <= 1
+                        and var_unlocked_deref_count.get(var, 0) <= 2
+                    ]
+                    if deref_race_hits:
+                        signals.append(f"asymmetric_lock_deref:{','.join(deref_race_hits[:3])}")
+                        bonus += 38.0
 
             unchecked_vars = _find_unchecked_alloc_deref(body)
             if unchecked_vars:
@@ -465,6 +538,52 @@ def analyze_native_sinks(
                 signals.append("kernel_or_hdf_driver_buffer_op")
                 bonus += 34.0
 
+            # ArkTS/JS -> C++ NAPI boundary entries performing concrete native unwrap/buffer/memory/cast work
+            if NAPI_BRIDGE_ENTRY_RE.search(body) and NAPI_NATIVE_WORK_RE.search(body):
+                signals.append("napi_bridge_boundary")
+                bonus += 24.0
+
+            # Socket / netlink / C parser boundary operations
+            if SOCKET_IO_SINK_RE.search(body) or (
+                C_TEXT_PARSE_SINK_RE.search(body) and (end_line - start_line) >= 12
+            ):
+                signals.append("socket_or_c_parse_boundary")
+                bonus += 30.0
+
+            # POSIX/stdio file I/O coupled with heap/buffer allocation or unguarded mutating file/dir paths
+            if POSIX_FILE_IO_RE.search(body) and (
+                POSIX_FILE_RISK_COMPANION_RE.search(body)
+                or (
+                    POSIX_FILE_MUTATE_RE.search(body)
+                    and DYNAMIC_PATH_OR_CMD_RE.search(body)
+                    and not PATH_TRAVERSAL_GUARD_RE.search(body)
+                )
+            ):
+                signals.append("posix_file_io_boundary")
+                bonus += 28.0
+
+            # C goto-cleanup function with uninitialized local pointers/fds (CWE-908/457/415)
+            if (
+                C_GOTO_CLEANUP_RE.search(body)
+                and C_CLEANUP_FREE_RE.search(body)
+                and C_UNINIT_LOCAL_DECL_RE.search(body)
+            ):
+                signals.append("c_uninit_goto_cleanup")
+                bonus += 34.0
+
+            # Unchecked return value on *_s safe-copy statement in non-trivial C/C++ routines
+            if BARE_SAFE_COPY_RE.search(body) and (end_line - start_line) >= 10:
+                signals.append("unchecked_safe_copy_return")
+                bonus += 22.0
+
+            # Potential STL iterator invalidation in erase-inside-loop
+            if LOOP_ITER_ERASE_RE.search(body):
+                erase_pos = body.find(".erase(")
+                prefix_seg = body[max(0, erase_pos - 16) : erase_pos] if erase_pos >= 0 else ""
+                if "= " not in prefix_seg and "=" not in prefix_seg[-4:]:
+                    signals.append("stl_iter_erase_in_loop")
+                    bonus += 28.0
+
             if not signals:
                 # For ENGINE_SUBDIR, keep non-trivial parser/builtin/runtime functions with safe-copy ops
                 if archetype == "ENGINE_SUBDIR" and SAFE_COPY_RE.search(body) and (end_line - start_line) >= 12:
@@ -473,13 +592,13 @@ def analyze_native_sinks(
                 else:
                     continue
 
-            # Prioritize standard-system services over LiteOS-M/mini adaptation layers
+            # Prioritize standard-system services over LiteOS-M/mini adaptation layers (mild downweight, never drop)
             if rel_path.startswith("services/") or "/services/" in rel_path:
                 bonus += 10.0
             elif rel_path.startswith(("interfaces/", "frameworks/")) or "/frameworks/" in rel_path:
                 bonus += 4.0
             if LITEOS_PATH_RE.search(rel_path):
-                bonus -= 25.0
+                bonus -= 10.0
 
             entries.append(
                 GenericEntryInfo(

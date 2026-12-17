@@ -33,8 +33,14 @@ from arkhound.infra.git_archaeology import (
 logger = logging.getLogger(__name__)
 
 
-def diversify_frontier(nodes: list[SurfaceNode], *, max_nodes: int | None, per_file_decay: float = 6.0) -> list[SurfaceNode]:
-    """Active SLAM spatial diversity: apply gentle per-file repeat decay so one boilerplate file cannot starve sibling files."""
+def diversify_frontier(
+    nodes: list[SurfaceNode],
+    *,
+    max_nodes: int | None,
+    per_file_decay: float = 6.0,
+    max_per_file: int | None = None,
+) -> list[SurfaceNode]:
+    """Active SLAM spatial diversity: apply per-file repeat decay and optional Wave-1 per-file cap."""
     if not nodes:
         return []
     file_counts: dict[str, int] = {}
@@ -46,6 +52,22 @@ def diversify_frontier(nodes: list[SurfaceNode], *, max_nodes: int | None, per_f
         scored.append((eff_score, node.priority_score, -idx, node))
     scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
     ordered = [t[3] for t in scored]
+    if max_per_file is not None and max_per_file > 0:
+        selected: list[SurfaceNode] = []
+        overflow: list[SurfaceNode] = []
+        kept_per_file: dict[str, int] = {}
+        for node in ordered:
+            cnt = kept_per_file.get(node.file_path, 0)
+            if cnt < max_per_file:
+                kept_per_file[node.file_path] = cnt + 1
+                selected.append(node)
+            else:
+                overflow.append(node)
+        if max_nodes is not None:
+            if len(selected) < max_nodes:
+                selected.extend(overflow[: max_nodes - len(selected)])
+            return selected[:max_nodes]
+        return selected + overflow
     return ordered[:max_nodes] if max_nodes is not None else ordered
 
 
@@ -143,8 +165,10 @@ class CyberneticScheduler:
         nodes: list[SurfaceNode],
         *,
         module_prefix: str,
+        clean_conf_threshold: float = 0.72,
+        max_lines_per_node: int = 100,
     ) -> tuple[list[SurfaceNode], list[SurfaceNode]]:
-        """Zero-tool single-turn batch screening for 2-5 short sibling nodes; returns (clean_nodes, suspect_nodes)."""
+        """Zero-tool single-turn batch screening for 2-5 sibling nodes; returns (clean_nodes, suspect_nodes)."""
         if len(nodes) < 2:
             return [], list(nodes)
         repo_name = nodes[0].repo
@@ -157,9 +181,9 @@ class CyberneticScheduler:
                     n.file_path,
                     n.start_line,
                     n.end_line,
-                    pad_before=15,
-                    pad_after=20,
-                    max_lines=100,
+                    pad_before=10 if n.archetype == "ENGINE_SUBDIR" else 15,
+                    pad_after=10 if n.archetype == "ENGINE_SUBDIR" else 20,
+                    max_lines=max_lines_per_node,
                 ),
             )
             for n in nodes
@@ -188,7 +212,7 @@ class CyberneticScheduler:
                 continue
             verdict = str(entry.get("verdict", "SUSPECT")).upper()
             conf = float(entry.get("confidence", 0.5))
-            if verdict == "CLEAN" and conf >= 0.72:
+            if verdict == "CLEAN" and conf >= clean_conf_threshold:
                 self.db.update_node_status(n.node_id, "AUDITED_CLEAN", assigned_tier=1)
                 clean.append(n)
             else:
@@ -206,10 +230,12 @@ class CyberneticScheduler:
         generate_remediation: bool = False,
         skip_triage: bool = False,
         exclude_locations: list[tuple[str, int]] | None = None,
+        required_subdir: str | None = None,
     ) -> list[FindingRecord]:
         """Run VOI-escalated audit pipeline with pre-loaded surrounding context & parallel tool calls."""
         repo_root = self.cfg.resolve_repo_path(node.repo)
-        observer = Observer(self.db, repo_root, required_subdir=self.cfg.resolve_repo_subdir(node.repo))
+        eff_subdir = required_subdir if required_subdir is not None else self.cfg.resolve_repo_subdir(node.repo)
+        observer = Observer(self.db, repo_root, required_subdir=eff_subdir)
         # Pre-load ±25/±30 lines so sibling methods (e.g. Lock-Delta twins) and file globals are visible on Turn 1!
         is_engine_window = node.archetype == "ENGINE_SUBDIR"
         src_slice = self._read_source_slice(
@@ -527,6 +553,7 @@ class CyberneticScheduler:
         self,
         *,
         repo_filter: str | None = None,
+        subdir_filter: str | None = None,
         max_nodes: int | None = None,
         min_priority: float = 0.0,
         mode: str = "0day",
@@ -543,13 +570,21 @@ class CyberneticScheduler:
         frontier = self.db.fetch_frontier_queue(
             status="UNVISITED",
             repo=repo_filter,
+            subdir=subdir_filter,
             limit=fetch_limit,
             min_priority=min_priority,
         )
         is_reexplore = False
         exclude_locs: list[tuple[str, int]] | None = None
         if mode == "onsite" and max_nodes is not None and len(frontier) > max_nodes:
-            frontier = diversify_frontier(frontier, max_nodes=max_nodes, per_file_decay=6.0)
+            # On large frontiers (> 2x max_nodes), enforce a Wave-1 per-file cap (5 slots) to prevent one hot file starving others
+            per_file_cap = 5 if len(frontier) >= max_nodes * 2 else None
+            frontier = diversify_frontier(
+                frontier,
+                max_nodes=max_nodes,
+                per_file_decay=6.0,
+                max_per_file=per_file_cap,
+            )
         if not frontier and reexplore_covered:
             # All mapped nodes already visited: switch to exclusion-based deep re-exploration
             is_reexplore = True
@@ -562,6 +597,7 @@ class CyberneticScheduler:
                     self.db.fetch_frontier_queue(
                         status=st_name,
                         repo=repo_filter,
+                        subdir=subdir_filter,
                         limit=re_limit,
                         min_priority=0.0,
                     )
@@ -598,10 +634,14 @@ class CyberneticScheduler:
 
         # Streamed zero-barrier pipeline: direct deep-audit items start immediately while batch_triage feeds suspects live!
         work_items: list[tuple[SurfaceNode, bool]] = []  # (node, skip_triage)
-        packs: list[list[SurfaceNode]] = []
+        packs: list[tuple[list[SurfaceNode], float, int]] = []  # (nodes, clean_conf_threshold, max_lines_per_node)
         if mode == "onsite" and not is_reexplore:
+            engine_scores = sorted(n.priority_score for n in frontier if n.archetype == "ENGINE_SUBDIR")
+            # Engine window scores span ~40-155; use adaptive bottom-40% quantile (only on >= 10 windows)
+            engine_cutoff = engine_scores[int(len(engine_scores) * 0.40)] if len(engine_scores) >= 10 else None
             for key, grp in cluster_nodes.items():
                 small: list[SurfaceNode] = []
+                low_engine: list[SurfaceNode] = []
                 for n in grp:
                     has_ipc_sinks = bool((n.auth_summary or {}).get("sensitive_sinks"))
                     is_high_signal_ipc = n.archetype == "SA_IPC" and (
@@ -609,6 +649,14 @@ class CyberneticScheduler:
                     )
                     is_high_signal_sink = n.archetype == "NATIVE_SINK" and n.priority_score >= 60.0
                     if (
+                        n.archetype == "ENGINE_SUBDIR"
+                        and engine_cutoff is not None
+                        and n.priority_score < engine_cutoff
+                        and (n.end_line - n.start_line) <= 240
+                    ):
+                        # Conservative zero-tool screening for bottom-40% lower-priority engine windows
+                        low_engine.append(n)
+                    elif (
                         n.archetype != "ENGINE_SUBDIR"
                         and not is_high_signal_ipc
                         and not is_high_signal_sink
@@ -620,7 +668,13 @@ class CyberneticScheduler:
                 for i in range(0, len(small), 5):
                     chunk = small[i : i + 5]
                     if len(chunk) >= 2:
-                        packs.append(chunk)
+                        packs.append((chunk, 0.72, 100))
+                    else:
+                        work_items.extend((n, False) for n in chunk)
+                for i in range(0, len(low_engine), 3):
+                    chunk = low_engine[i : i + 3]
+                    if len(chunk) >= 2:
+                        packs.append((chunk, 0.82, 180))
                     else:
                         work_items.extend((n, False) for n in chunk)
         else:
@@ -643,11 +697,12 @@ class CyberneticScheduler:
             nonlocal batch_cleaned, processed
             if not packs:
                 return
-            bt_concurrency = max(1, min(self.cfg.budget.max_concurrency, 3))
+            bt_concurrency = max(1, min(self.cfg.budget.max_concurrency, 4))
             sem_bt = asyncio.Semaphore(bt_concurrency)
 
-            async def _screen_pack(pack: list[SurfaceNode]) -> None:
+            async def _screen_pack(pack_spec: tuple[list[SurfaceNode], float, int]) -> None:
                 nonlocal batch_cleaned, processed
+                pack, clean_thresh, max_ln = pack_spec
                 if stop_event.is_set():
                     return
                 async with sem_bt:
@@ -655,7 +710,12 @@ class CyberneticScheduler:
                         return
                     pfx = cluster_prefixes[(pack[0].repo, pack[0].module_group)]
                     try:
-                        cln, susp = await self.batch_triage_nodes(pack, module_prefix=pfx)
+                        cln, susp = await self.batch_triage_nodes(
+                            pack,
+                            module_prefix=pfx,
+                            clean_conf_threshold=clean_thresh,
+                            max_lines_per_node=max_ln,
+                        )
                         batch_cleaned += len(cln)
                         processed += len(cln)
                         for n in susp:
@@ -698,6 +758,7 @@ class CyberneticScheduler:
                         generate_remediation=generate_remediation,
                         skip_triage=skip_triage,
                         exclude_locations=exclude_locs,
+                        required_subdir=subdir_filter,
                     )
                     processed += 1
                     total_confirmed += len(surv)
