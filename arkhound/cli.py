@@ -262,7 +262,9 @@ def _cmd_compete_all(args: argparse.Namespace) -> int:
 
 def _cmd_onsite_run(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
-    cfg.offline_mode = True
+    allow_external = bool(args.allow_external_llm)
+    if not allow_external:
+        cfg.offline_mode = True
     if args.concurrency is not None and args.concurrency > 0:
         cfg.budget.max_concurrency = args.concurrency
     db = StateDB(cfg.db_path)
@@ -293,6 +295,7 @@ def _cmd_onsite_run(args: argparse.Namespace) -> int:
                 allow_cooldown=bool(args.allow_cooldown),
                 variant_hunt=bool(args.variant_hunt),
                 zstd_threads=args.zstd_threads,
+                allow_external_llm=allow_external,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
         finally:
@@ -310,7 +313,9 @@ def _cmd_onsite_run(args: argparse.Namespace) -> int:
 
 def _cmd_onsite_selftest(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
-    cfg.offline_mode = True
+    allow_external = bool(args.allow_external_llm)
+    if not allow_external:
+        cfg.offline_mode = True
     db = StateDB(cfg.db_path)
     try:
         report = asyncio.run(
@@ -325,6 +330,7 @@ def _cmd_onsite_selftest(args: argparse.Namespace) -> int:
                 skip_demo=bool(args.skip_demo),
                 skip_test_repo=bool(args.skip_test_repo),
                 skip_platform=bool(args.skip_platform),
+                allow_external_llm=allow_external,
             )
         )
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -691,6 +697,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Requeue cooling-down challenges instead of skipping (default: enabled; pass --no-allow-cooldown to disable)",
     )
     p_ons.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
+    p_ons.add_argument(
+        "--allow-external-llm",
+        action="store_true",
+        help="Testing opt-in: allow external/public LLM endpoints (e.g. old platform practice); DO NOT use in onsite finals",
+    )
     p_ons.add_argument("--max-restarts", type=int, default=20, help="Zero-strategy watchdog max restarts")
     p_ons.set_defaults(func=_cmd_onsite_run)
 
@@ -706,6 +717,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("--skip-demo", action="store_true", help="Skip ~/demo.tar.zst.enc streaming decrypt check")
     p_st.add_argument("--skip-test-repo", action="store_true", help="Skip ~/openharmony_target_test offline git archaeology check")
     p_st.add_argument("--skip-platform", action="store_true", help="Skip platform cookie auth and notice check")
+    p_st.add_argument(
+        "--allow-external-llm",
+        action="store_true",
+        help="Testing opt-in: probe configured external/public LLM tiers instead of strict Tsinghua gateway allowlist",
+    )
     p_st.set_defaults(func=_cmd_onsite_selftest)
 
     p_plat = sub.add_parser("platform", help="Interact with the official OpenHarmony CTF backend (cookie auth)")

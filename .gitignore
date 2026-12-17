@@ -10,6 +10,8 @@ venv/
 
 # Runtime state & secrets
 config.yaml
+config.onsite.yaml
+config.final-test.yaml
 .env
 *.env
 *.db

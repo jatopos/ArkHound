@@ -1,0 +1,134 @@
+# ArkHound `final-test` Configuration Template (Legacy / Online Practice Platform Testing)
+# Purpose: Test the full `final` engine (pruned fs_walk, rg tools, parallel falsifier,
+#          multi-language TrustSLAM, L1/L2/L3 caps, audit logs, onsite-run/selftest)
+#          against the existing OpenHarmony CTF platform (`game_id: 2`, OpenHarmony v6.0-Release)
+#          using public/external LLM APIs (`offline_mode: false`).
+#
+# Quick start:
+#   1. Copy to `config.final-test.yaml` (gitignored) and set `GLM_API_KEY` (or `ANTHROPIC_API_KEY`) in `.env`.
+#   2. Adjust `ohos_source_root` / `sepolicy_root` to your local OpenHarmony v6.0-Release checkout.
+#   3. Run dry-run selftest:
+#        arkhound -c config.final-test.yaml onsite-selftest --game-id 2 --allow-external-llm --skip-demo --test-repo-dir ~/Projects/openharmony/v6.0-Release
+#   4. Launch Web Console or compete-all (dry-run by default; append `--live` to submit):
+#        arkhound -c config.final-test.yaml ui
+#        arkhound -c config.final-test.yaml compete-all --game-id 2 --allow-cooldown
+
+workspace_root: "./runs/final_test"
+ohos_source_root: "~/Projects/openharmony/v6.0-Release"
+sepolicy_root: "~/Projects/openharmony/v6.0-Release/security_selinux_adapter"
+release_tag: "OpenHarmony-v6.0-Release"
+upstream_ref: "origin/master"
+offline_mode: false
+
+repos:
+  - name: "arkcompiler_ets_runtime"
+    rel_path: "arkcompiler_ets_runtime"
+    archetype: "ENGINE_SUBDIR"
+  - name: "communication_netmanager_base"
+    rel_path: "communication_netmanager_base"
+    archetype: "DSOFTBUS_NET"
+  - name: "communication_wifi"
+    rel_path: "communication_wifi"
+    archetype: "DSOFTBUS_NET"
+  - name: "drivers_peripheral"
+    rel_path: "drivers_peripheral"
+    archetype: "SA_IPC"
+  - name: "filemanagement_dfs_service"
+    rel_path: "filemanagement_dfs_service"
+    archetype: "SA_IPC"
+  - name: "filemanagement_storage_service"
+    rel_path: "filemanagement_storage_service"
+    archetype: "SA_IPC"
+  - name: "multimedia_audio_framework"
+    rel_path: "multimedia_audio_framework"
+    archetype: "MEDIA_PARSER"
+  - name: "multimedia_camera_framework"
+    rel_path: "multimedia_camera_framework"
+    archetype: "MEDIA_PARSER"
+  - name: "multimedia_video_processing_engine"
+    rel_path: "multimedia_video_processing_engine"
+    archetype: "MEDIA_PARSER"
+  - name: "security_certificate_manager"
+    rel_path: "security_certificate_manager"
+    archetype: "SA_IPC"
+  - name: "security_device_auth"
+    rel_path: "security_device_auth"
+    archetype: "SA_IPC"
+  - name: "sensors_medical_sensor"
+    rel_path: "sensors_medical_sensor"
+    archetype: "SA_IPC"
+  - name: "web_webview"
+    rel_path: "web_webview"
+    archetype: "SA_IPC"
+  - name: "window_window_manager"
+    rel_path: "window_window_manager"
+    archetype: "SA_IPC"
+
+models:
+  tier1:
+    provider: "anthropic"
+    model: "GLM-5.3-Flash"
+    base_url: "https://open.bigmodel.cn/api/anthropic"
+    api_key_envs: ["GLM_API_KEY", "ANTHROPIC_API_KEY"]
+    input_cost_per_1m: 0.10
+    cached_input_cost_per_1m: 0.02
+    output_cost_per_1m: 0.40
+    max_tokens: 8192
+    temperature: 0.1
+    timeout_s: 150.0
+    thinking: "disabled"
+    supports_prompt_cache: true
+    supports_tool_choice_none: true
+  tier2:
+    provider: "anthropic"
+    model: "GLM-5.3-Flash"
+    base_url: "https://open.bigmodel.cn/api/anthropic"
+    api_key_envs: ["GLM_API_KEY", "ANTHROPIC_API_KEY"]
+    input_cost_per_1m: 0.10
+    cached_input_cost_per_1m: 0.02
+    output_cost_per_1m: 0.40
+    max_tokens: 8192
+    temperature: 0.1
+    timeout_s: 150.0
+    thinking: "disabled"
+    supports_prompt_cache: true
+    supports_tool_choice_none: true
+  tier3:
+    provider: "anthropic"
+    model: "GLM-5.3-Flash"
+    base_url: "https://open.bigmodel.cn/api/anthropic"
+    api_key_envs: ["GLM_API_KEY", "ANTHROPIC_API_KEY"]
+    input_cost_per_1m: 0.10
+    cached_input_cost_per_1m: 0.02
+    output_cost_per_1m: 0.40
+    max_tokens: 8192
+    temperature: 0.0
+    timeout_s: 150.0
+    thinking: "disabled"
+    supports_prompt_cache: true
+    supports_tool_choice_none: true
+
+budget:
+  budget_currency: "USD"
+  max_total_usd: 20.0
+  max_concurrency: 4
+  max_worker_turns: 10
+  max_context_chars: 120000
+  escalate_confidence_min: 0.45
+  escalate_confidence_max: 0.85
+  dispatch_interval_s: 0.10
+
+platform:
+  base_url: "https://thuctf.tsinghua.edu.cn/harmonyctf/"
+  cookie_jar: "~/.cache/harmony_ctf_platform/agent.cookies"
+  game_id: 2
+  max_attempts_per_vuln: 10
+  safe_attempt_cap: 8
+  min_submit_confidence: 0.65
+  auto_submit: false
+  timeout_s: 20.0
+
+sanitizer:
+  forbidden_terms: []
+  strip_absolute_paths: true
+  strip_emails_and_phones: true

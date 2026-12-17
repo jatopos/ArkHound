@@ -1191,6 +1191,10 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
         self.assertEqual(args_selftest.command, "onsite-selftest")
         self.assertEqual(args_selftest.game_id, 2)
         self.assertTrue(args_selftest.skip_llm)
+        self.assertFalse(args_selftest.allow_external_llm)
+
+        args_ext = parser.parse_args(["onsite-run", "--game-id", "2", "--allow-external-llm"])
+        self.assertTrue(args_ext.allow_external_llm)
 
         example_cfg_path = Path(__file__).resolve().parent.parent / "config.onsite.example.yaml"
         cfg = load_config(example_cfg_path)
@@ -1204,6 +1208,15 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
         self.assertFalse(str(cfg.ohos_source_root).startswith("~"))
         self.assertFalse(str(cfg.sepolicy_root).startswith("~"))
         validate_offline_gateway_allowlist(cfg, strict_onsite=True)
+
+        # Verify legacy/old-platform `config.final-test.example.yaml` loads cleanly for online testing
+        test_cfg_path = Path(__file__).resolve().parent.parent / "config.final-test.example.yaml"
+        test_cfg = load_config(test_cfg_path)
+        self.assertFalse(test_cfg.offline_mode)
+        self.assertEqual(test_cfg.platform.game_id, 2)
+        self.assertEqual(test_cfg.release_tag, "OpenHarmony-v6.0-Release")
+        self.assertEqual(len(test_cfg.repos), 14)
+        self.assertFalse(str(test_cfg.ohos_source_root).startswith("~"))
 
     def test_config_tilde_expansion_and_offline_gateway_allowlist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

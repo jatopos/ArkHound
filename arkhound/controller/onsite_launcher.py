@@ -371,9 +371,11 @@ class OnsiteAutoLauncher:
         allow_cooldown: bool = True,
         variant_hunt: bool = True,
         zstd_threads: int = 0,
+        allow_external_llm: bool = False,
     ) -> dict[str, Any]:
-        # Enforce strict onsite gateway allowlist before decrypting or auditing so no tier leaks to external APIs
-        validate_offline_gateway_allowlist(self.cfg, strict_onsite=True)
+        # Enforce strict onsite gateway allowlist by default; allow external LLMs only on explicit test opt-in
+        if not allow_external_llm:
+            validate_offline_gateway_allowlist(self.cfg, strict_onsite=True)
         target_dir = (output_dir or self.cfg.ohos_source_root).expanduser().resolve()
         if not skip_decrypt and archive_path is not None:
             if not is_already_decrypted(target_dir):
@@ -451,6 +453,7 @@ async def run_onsite_selftest(
     skip_demo: bool = False,
     skip_test_repo: bool = False,
     skip_platform: bool = False,
+    allow_external_llm: bool = False,
 ) -> dict[str, Any]:
     """Run the 4-item official pre-contest sign-off checklist (LLM gateway, demo decrypt, offline git repo, platform)."""
     checks: dict[str, dict[str, Any]] = {}
@@ -460,36 +463,40 @@ async def run_onsite_selftest(
         checks["llm_gateway"] = {"status": "SKIPPED", "detail": "skipped via --skip-llm"}
     else:
         try:
-            validate_offline_gateway_allowlist(cfg, strict_onsite=True)
             import httpx
 
-            api_keys = cfg.tier1.resolve_api_keys() or cfg.tier2.resolve_api_keys() or cfg.tier3.resolve_api_keys()
-            if not api_keys:
-                raise RuntimeError(
-                    f"No gateway API key found in env vars: {sorted(set(cfg.tier1.api_key_envs + cfg.tier3.api_key_envs))}"
-                )
-            api_key = api_keys[0]
-            parsed = urlparse(cfg.tier1.base_url.strip())
-            origin = f"{parsed.scheme}://{parsed.netloc}"
-            models_to_probe = list(dict.fromkeys([cfg.tier1.model, cfg.tier3.model, "glm-5.3", "deepseek-v4-pro"]))
-            probe_results: list[dict[str, Any]] = []
-            all_llm_ok = True
-            async with httpx.AsyncClient(timeout=25.0) as client:
+            probe_specs: list[tuple[str, str, str, dict[str, str], dict[str, Any]]] = []
+            origin_label = ""
+            if not allow_external_llm:
+                validate_offline_gateway_allowlist(cfg, strict_onsite=True)
+                api_keys = cfg.tier1.resolve_api_keys() or cfg.tier2.resolve_api_keys() or cfg.tier3.resolve_api_keys()
+                if not api_keys:
+                    raise RuntimeError(
+                        f"No gateway API key found in env vars: {sorted(set(cfg.tier1.api_key_envs + cfg.tier3.api_key_envs))}"
+                    )
+                api_key = api_keys[0]
+                parsed = urlparse(cfg.tier1.base_url.strip())
+                origin_label = f"{parsed.scheme}://{parsed.netloc}"
+                models_to_probe = list(dict.fromkeys([cfg.tier1.model, cfg.tier3.model, "glm-5.3", "deepseek-v4-pro"]))
                 for model_id in models_to_probe:
-                    for proto, path, headers, payload in (
+                    probe_specs.append(
                         (
+                            model_id,
                             "openai",
-                            f"{origin}/v1/chat/completions",
+                            f"{origin_label}/v1/chat/completions",
                             {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                             {
                                 "model": model_id,
                                 "messages": [{"role": "user", "content": "ping"}],
                                 "max_tokens": 16,
                             },
-                        ),
+                        )
+                    )
+                    probe_specs.append(
                         (
+                            model_id,
                             "anthropic",
-                            f"{origin}/v1/messages",
+                            f"{origin_label}/v1/messages",
                             {
                                 "x-api-key": api_key,
                                 "anthropic-version": "2023-06-01",
@@ -500,31 +507,92 @@ async def run_onsite_selftest(
                                 "max_tokens": 16,
                                 "messages": [{"role": "user", "content": "ping"}],
                             },
-                        ),
-                    ):
-                        t0 = time.perf_counter()
-                        try:
-                            resp = await client.post(path, headers=headers, json=payload)
-                            ok = resp.status_code == 200
-                            probe_results.append(
+                        )
+                    )
+            else:
+                # Online / legacy-platform test mode: probe each distinct configured tier endpoint & model
+                seen_targets: set[tuple[str, str, str]] = set()
+                for t_idx in (1, 2, 3):
+                    tcfg = cfg.get_tier_config(t_idx)
+                    key_tuple = (tcfg.provider, tcfg.base_url.rstrip("/"), tcfg.model)
+                    if key_tuple in seen_targets:
+                        continue
+                    seen_targets.add(key_tuple)
+                    keys = tcfg.resolve_api_keys()
+                    if not keys:
+                        raise RuntimeError(f"No API key resolved for Tier {t_idx} ({tcfg.api_key_envs})")
+                    api_key = keys[0]
+                    base = tcfg.base_url.rstrip("/")
+                    origin_label = origin_label or base
+                    if tcfg.provider == "anthropic":
+                        url = base if base.endswith("/messages") else (f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages")
+                        probe_specs.append(
+                            (
+                                tcfg.model,
+                                "anthropic",
+                                url,
                                 {
-                                    "model": model_id,
-                                    "protocol": proto,
-                                    "status_code": resp.status_code,
-                                    "latency_ms": int((time.perf_counter() - t0) * 1000),
-                                    "ok": ok,
-                                }
+                                    "x-api-key": api_key,
+                                    "anthropic-version": "2023-06-01",
+                                    "content-type": "application/json",
+                                },
+                                {
+                                    "model": tcfg.model,
+                                    "max_tokens": 16,
+                                    "messages": [{"role": "user", "content": "ping"}],
+                                },
                             )
-                            if not ok:
-                                all_llm_ok = False
-                        except Exception as exc:  # noqa: BLE001
+                        )
+                    else:
+                        p_url = urlparse(base)
+                        if base.endswith("/chat/completions"):
+                            url = base
+                        elif not p_url.path or p_url.path == "/":
+                            url = f"{base}/v1/chat/completions"
+                        else:
+                            url = f"{base}/chat/completions"
+                        probe_specs.append(
+                            (
+                                tcfg.model,
+                                "openai",
+                                url,
+                                {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                                {
+                                    "model": tcfg.model,
+                                    "messages": [{"role": "user", "content": "ping"}],
+                                    "max_tokens": 16,
+                                },
+                            )
+                        )
+
+            probe_results: list[dict[str, Any]] = []
+            all_llm_ok = True
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                for model_id, proto, path, headers, payload in probe_specs:
+                    t0 = time.perf_counter()
+                    try:
+                        resp = await client.post(path, headers=headers, json=payload)
+                        ok = resp.status_code == 200
+                        probe_results.append(
+                            {
+                                "model": model_id,
+                                "protocol": proto,
+                                "status_code": resp.status_code,
+                                "latency_ms": int((time.perf_counter() - t0) * 1000),
+                                "ok": ok,
+                            }
+                        )
+                        if not ok:
                             all_llm_ok = False
-                            probe_results.append(
-                                {"model": model_id, "protocol": proto, "ok": False, "error": str(exc)}
-                            )
+                    except Exception as exc:  # noqa: BLE001
+                        all_llm_ok = False
+                        probe_results.append(
+                            {"model": model_id, "protocol": proto, "ok": False, "error": str(exc)}
+                        )
             checks["llm_gateway"] = {
                 "status": "PASS" if all_llm_ok else "FAIL",
-                "origin": origin,
+                "origin": origin_label,
+                "allow_external_llm": allow_external_llm,
                 "probes": probe_results,
             }
         except Exception as exc:  # noqa: BLE001
