@@ -57,6 +57,7 @@ class BudgetConfig:
     max_context_chars: int = 120_000
     escalate_confidence_min: float = 0.45
     escalate_confidence_max: float = 0.85
+    dispatch_interval_s: float = 0.10
 
 
 DEFAULT_COOKIE_JAR = Path.home() / ".cache" / "harmony_ctf_platform" / "agent.cookies"
@@ -318,6 +319,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
             max_context_chars=int(b.get("max_context_chars", cfg.budget.max_context_chars)),
             escalate_confidence_min=float(b.get("escalate_confidence_min", cfg.budget.escalate_confidence_min)),
             escalate_confidence_max=float(b.get("escalate_confidence_max", cfg.budget.escalate_confidence_max)),
+            dispatch_interval_s=float(b.get("dispatch_interval_s", cfg.budget.dispatch_interval_s)),
         )
 
     if p := data.get("platform"):

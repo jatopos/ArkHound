@@ -9,8 +9,13 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from arkhound.infra.fs_walk import ALL_CODE_EXTS, walk_repo_files
+
 SKILLS_DIR = Path(__file__).resolve().parent.parent / "infra" / "skills"
-CPP_EXTS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".idl"}
+CPP_EXTS = ALL_CODE_EXTS
+_HAS_RG_GLOBAL: bool | None = None
+_VALID_GIT_REF_CACHE: dict[tuple[Path, str], str] = {}
+SHA40_OR_SHORT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
 OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -125,6 +130,36 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "get_file_outline",
+            "description": "List classes, structs, functions, and methods with line numbers in a source file (avoids blind paging on large files).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "Repository-relative file path"},
+                    "max_symbols": {"type": "integer", "description": "Max symbols returned (default 80)"},
+                },
+                "required": ["file_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git_show_commit",
+            "description": "Show commit summary and diff for a pre-baseline ancestor commit (strictly <= baseline ref).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "commit_sha": {"type": "string", "description": "Commit SHA (7-40 hex chars)"},
+                    "file_path": {"type": "string", "description": "Optional repository-relative file path to scope diff"},
+                },
+                "required": ["commit_sha"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "read_skill_card",
             "description": "Read a distilled OpenHarmony audit skill card (pass 'list' to see available cards).",
             "parameters": {
@@ -157,17 +192,21 @@ _MAX_CODE_FILES_CACHE_ENTRIES = 8
 
 
 def clear_code_files_cache() -> None:
-    """Release cached file lists to keep RSS bounded on 16 GB onsite machines."""
+    """Release cached file lists and git ref caches to keep RSS bounded on 16 GB onsite machines."""
     _CODE_FILES_CACHE.clear()
+    _VALID_GIT_REF_CACHE.clear()
 
 
 class RepoReadOnlyTools:
-    """Strictly read-only tools scoped to `repo_root` so workers can trace C/C++ call graphs efficiently."""
+    """Strictly read-only tools scoped to `repo_root` so workers can trace multi-language call graphs efficiently."""
 
     def __init__(self, repo_root: Path, release_tag: str = "HEAD") -> None:
+        global _HAS_RG_GLOBAL
         self.repo_root = repo_root.resolve()
         self.release_tag = release_tag
-        self._has_rg = shutil.which("rg") is not None
+        if _HAS_RG_GLOBAL is None:
+            _HAS_RG_GLOBAL = shutil.which("rg") is not None
+        self._has_rg = _HAS_RG_GLOBAL
 
     def _safe_resolve(self, rel_path: str) -> Path:
         cleaned = rel_path.replace("\\", "/").lstrip("/")
@@ -207,6 +246,16 @@ class RepoReadOnlyTools:
             return self.git_blame_line(str(args.get("file_path", "")), int(args.get("line_no", 1)))
         if name == "git_log_file":
             return self.git_log_file(str(args.get("file_path", "")), max_commits=int(args.get("max_commits", 12)))
+        if name == "get_file_outline":
+            return self.get_file_outline(
+                str(args.get("file_path", "")),
+                max_symbols=int(args.get("max_symbols", 80)),
+            )
+        if name == "git_show_commit":
+            return self.git_show_commit(
+                str(args.get("commit_sha", "")),
+                file_path=str(args.get("file_path", "")),
+            )
         if name == "read_skill_card":
             return self.read_skill_card(str(args.get("card_name", "")))
         return f"[ERROR] Unknown tool: {name}"
@@ -216,14 +265,7 @@ class RepoReadOnlyTools:
         cached = _CODE_FILES_CACHE.get(resolved)
         if cached is not None:
             return cached
-        out: list[Path] = []
-        for path in resolved.rglob("*"):
-            if not path.is_file() or path.suffix.lower() not in CPP_EXTS:
-                continue
-            parts_lower = {p.lower() for p in path.parts}
-            if parts_lower & {"test", "tests", "unittest", "fuzztest", "mock", "mocks"}:
-                continue
-            out.append(path)
+        out = walk_repo_files(resolved, exts=CPP_EXTS, include_tests=False)
         if len(_CODE_FILES_CACHE) >= _MAX_CODE_FILES_CACHE_ENTRIES:
             _CODE_FILES_CACHE.clear()
         _CODE_FILES_CACHE[resolved] = out
@@ -366,6 +408,16 @@ class RepoReadOnlyTools:
             "*.hh",
             "-g",
             "*.idl",
+            "-g",
+            "*.rs",
+            "-g",
+            "*.ets",
+            "-g",
+            "*.ts",
+            "-g",
+            "*.js",
+            "-g",
+            "*.py",
         ]
         if fixed:
             cmd.append("--fixed-strings")
@@ -502,19 +554,127 @@ class RepoReadOnlyTools:
         return "\n".join(hits) if hits else f"[NO CALLERS] symbol={sym}"
 
     def find_files(self, pattern: str, *, max_results: int = 40) -> str:
-        matches: list[str] = []
-        for p in self.repo_root.rglob("*"):
-            if not p.is_file():
-                continue
+        cap = max(1, min(max_results, 100))
+        if self._has_rg:
+            glob_pat = pattern if ("/" in pattern or "*" in pattern or "?" in pattern) else f"*{pattern}*"
+            try:
+                proc = subprocess.run(
+                    [
+                        "rg",
+                        "--files",
+                        "--threads",
+                        "2",
+                        "--color",
+                        "never",
+                        "-g",
+                        "!.git/**",
+                        "-g",
+                        glob_pat,
+                        str(self.repo_root),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=10,
+                    check=False,
+                )
+                if proc.returncode in (0, 1):
+                    root_str = str(self.repo_root).replace("\\", "/")
+                    matches: list[str] = []
+                    for ln in proc.stdout.splitlines():
+                        cleaned = ln.replace("\\", "/")
+                        if cleaned.startswith(root_str + "/"):
+                            cleaned = cleaned[len(root_str) + 1 :]
+                        matches.append(cleaned)
+                        if len(matches) >= cap:
+                            break
+                    if matches:
+                        return "\n".join(matches)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        matches = []
+        for p in walk_repo_files(self.repo_root, include_tests=True):
             rel = p.relative_to(self.repo_root).as_posix()
             if fnmatch.fnmatch(p.name, pattern) or fnmatch.fnmatch(rel, pattern):
                 matches.append(rel)
-                if len(matches) >= max_results:
+                if len(matches) >= cap:
                     break
         return "\n".join(matches) if matches else f"[NO FILES] pattern={pattern}"
 
+    def get_file_outline(self, file_path: str, *, max_symbols: int = 80) -> str:
+        """Return a concise symbol outline (line number + signature) for C/C++, Rust, TS/JS/ETS, or Python files."""
+        try:
+            target = self._safe_resolve(file_path)
+        except ValueError as exc:
+            return f"[ERROR] {exc}"
+        if not target.is_file():
+            return f"[ERROR] File not found: {file_path}"
+
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        ext = target.suffix.lower()
+        cap = max(1, min(max_symbols, 200))
+        entries: list[str] = []
+
+        if ext == ".rs":
+            sym_re = re.compile(
+                r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?"
+                r"(?:fn|struct|enum|trait|impl|mod)\s+[A-Za-z_][A-Za-z0-9_<>:]*"
+            )
+            for idx, ln in enumerate(lines, start=1):
+                if sym_re.match(ln):
+                    entries.append(f"L{idx}: {ln.strip()[:160]}")
+                    if len(entries) >= cap:
+                        break
+        elif ext in {".ts", ".ets", ".js", ".mjs", ".cjs"}:
+            sym_re = re.compile(
+                r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+                r"(?:(?:class|interface|enum|function)\s+[A-Za-z_$][\w$]*|"
+                r"(?:public|private|protected|static)?\s*[A-Za-z_$][\w$]*\s*\([^)]*\)\s*(?::[^{;]+)?\{)"
+            )
+            for idx, ln in enumerate(lines, start=1):
+                if sym_re.match(ln) and not re.match(r"^\s*(?:if|for|while|switch|catch)\s*\(", ln):
+                    entries.append(f"L{idx}: {ln.strip()[:160]}")
+                    if len(entries) >= cap:
+                        break
+        elif ext == ".py":
+            sym_re = re.compile(r"^\s*(?:async\s+def|def|class)\s+[A-Za-z_]\w*")
+            for idx, ln in enumerate(lines, start=1):
+                if sym_re.match(ln):
+                    entries.append(f"L{idx}: {ln.strip()[:160]}")
+                    if len(entries) >= cap:
+                        break
+        else:
+            # C/C++/IDL outline: classes, structs, enums, namespaces, and function definitions
+            type_re = re.compile(r"^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum(?:\s+class)?|interface|namespace)\s+[A-Za-z_]\w*")
+            func_re = re.compile(
+                r"^[ \t]*(?:[\w:<>&*,~]+[ \t]+)+?(?:[A-Za-z_]\w*(?:<[^<>;{}\r\n]{1,60}>)?::)*~?[A-Za-z_]\w*\s*\("
+            )
+            skip_kw = {"if", "for", "while", "switch", "catch", "return", "else", "sizeof"}
+            for idx_0, ln in enumerate(lines):
+                stripped = ln.strip()
+                if not stripped or stripped.startswith(("//", "/*", "*", "#")):
+                    continue
+                if type_re.match(ln):
+                    entries.append(f"L{idx_0 + 1}: {stripped[:160]}")
+                elif func_re.match(ln) and self._looks_like_func_def_at(lines, idx_0):
+                    first_tok = re.split(r"[\s(]+", stripped)[0]
+                    if first_tok not in skip_kw:
+                        entries.append(f"L{idx_0 + 1}: {stripped[:160]}")
+                if len(entries) >= cap:
+                    break
+
+        if not entries:
+            return f"[NO OUTLINE SYMBOLS] {file_path} ({len(lines)} lines)"
+        return f"--- Outline: {file_path} ({len(lines)} lines, {len(entries)} symbols) ---\n" + "\n".join(entries)
+
     def _resolve_valid_git_ref(self) -> str:
-        """Return `self.release_tag` if valid in `repo_root`, otherwise fall back cleanly to `HEAD`."""
+        """Return `self.release_tag` if valid in `repo_root`, otherwise fall back cleanly to `HEAD` (cached)."""
+        key = (self.repo_root, self.release_tag)
+        cached = _VALID_GIT_REF_CACHE.get(key)
+        if cached is not None:
+            return cached
         chk = subprocess.run(
             ["git", "-C", str(self.repo_root), "rev-parse", "--verify", f"{self.release_tag}^{{commit}}"],
             capture_output=True,
@@ -522,7 +682,46 @@ class RepoReadOnlyTools:
             timeout=5,
             check=False,
         )
-        return self.release_tag if chk.returncode == 0 else "HEAD"
+        resolved = self.release_tag if chk.returncode == 0 else "HEAD"
+        if len(_VALID_GIT_REF_CACHE) >= 32:
+            _VALID_GIT_REF_CACHE.clear()
+        _VALID_GIT_REF_CACHE[key] = resolved
+        return resolved
+
+    def git_show_commit(self, commit_sha: str, *, file_path: str = "") -> str:
+        """Inspect a historical commit diff strictly verified as an ancestor of the baseline ref."""
+        sha = commit_sha.strip()
+        if not SHA40_OR_SHORT_RE.match(sha):
+            return f"[ERROR] Invalid commit SHA: {commit_sha!r}"
+        if file_path:
+            try:
+                self._safe_resolve(file_path)
+            except ValueError as exc:
+                return f"[ERROR] {exc}"
+        ref = self._resolve_valid_git_ref()
+        anc = subprocess.run(
+            ["git", "-C", str(self.repo_root), "merge-base", "--is-ancestor", sha, ref],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if anc.returncode != 0:
+            return f"[ERROR] Commit {sha} is not an ancestor of baseline ref {ref}."
+        cmd = ["git", "-C", str(self.repo_root), "show", "--stat", "-p", "-U3", sha]
+        if file_path:
+            cmd.extend(["--", file_path])
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+        out = proc.stdout.strip() or proc.stderr.strip() or "[NO COMMIT DATA]"
+        return out[:8000]
 
     def git_blame_line(self, file_path: str, line_no: int) -> str:
         try:

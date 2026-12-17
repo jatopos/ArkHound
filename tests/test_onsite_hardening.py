@@ -15,7 +15,11 @@ from unittest.mock import AsyncMock
 
 from arkhound.adapters.platform_client import CompetitionPlatformClient, SubmissionGuardError
 from arkhound.config import AppConfig, BudgetConfig, ModelTierConfig, RepoTarget
-from arkhound.controller.competition_mode import CompetitionOrchestrator, CooldownDeferredError
+from arkhound.controller.competition_mode import (
+    CompetitionOrchestrator,
+    CooldownDeferredError,
+    _infer_repo_target,
+)
 from arkhound.controller.onsite_launcher import (
     DECRYPT_MARKER_NAME,
     extract_passphrase_from_notices,
@@ -25,10 +29,12 @@ from arkhound.controller.onsite_launcher import (
 from arkhound.controller.state_db import FindingRecord, StateDB
 from arkhound.harness.model_router import VOIModelRouter
 from arkhound.harness.tools import OPENAI_TOOL_SCHEMAS, RepoReadOnlyTools, clear_code_files_cache
+from arkhound.infra.fs_walk import RepoFileIndex, walk_repo_files
 from arkhound.infra.git_archaeology.git_hydrator import ensure_git_repo_ready
 from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
+from arkhound.infra.trust_slam import TrustSlamCartographer
 from arkhound.infra.trust_slam.ipc_stub_parser import analyze_stub_file
-from arkhound.infra.trust_slam.native_sink_parser import analyze_native_sinks
+from arkhound.infra.trust_slam.native_sink_parser import analyze_multilang_sinks, analyze_native_sinks
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -422,6 +428,151 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             handlers = analyze_stub_file(stub_file, repo)
             self.assertEqual(len(handlers), 1)
             self.assertTrue(handlers[0].weak_auth_gate)
+
+    def test_generic_repo_discovery_renamed_dirs_and_content_archetypes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            oh = root / "ohos_renamed_tree"
+
+            # 1. Arbitrary renamed top-level directory (not in any hardcoded list!) with a pure C driver repo
+            drv = oh / "contest_2026_targets" / "custom_kernel" / "usb_driver"
+            (drv / "src").mkdir(parents=True)
+            _git(drv, "init")
+            _git(drv, "config", "user.email", "t@example.com")
+            _git(drv, "config", "user.name", "T")
+            (drv / "src" / "drv.c").write_text(
+                "int UsbIoctl(void *user_ptr, int len) {\n"
+                "    char buf[32];\n"
+                "    copy_from_user(buf, user_ptr, len);\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            _git(drv, "add", "src/drv.c")
+            _git(drv, "commit", "-m", "init drv")
+
+            # 2. Subdir match even when the parent repo folder has a totally different name
+            eng = oh / "renamed_bundle" / "totally_different_name"
+            (eng / "ecmascript" / "regexp").mkdir(parents=True)
+            (eng / "ecmascript" / "regexp" / "re.cpp").write_text("int ParseRe() { return 0; }\n", encoding="utf-8")
+
+            # 3. Manifest XML mapping for an opaque directory path
+            manifest_repo = oh / "opaque_dir_99"
+            (manifest_repo / "sa_profile").mkdir(parents=True)
+            (manifest_repo / "sa_profile" / "100.json").write_text('{"process":"demo","systemability":[{"name":"100"}]}', encoding="utf-8")
+            (oh / "manifest.xml").write_text(
+                '<manifest><project name="special_manifest_repo" path="opaque_dir_99" /></manifest>',
+                encoding="utf-8",
+            )
+
+            cfg = AppConfig(workspace_root=root / "ws", ohos_source_root=oh, repos=[])
+
+            t_drv = _infer_repo_target(cfg, {"title": "custom_kernel_usb_driver", "repository": "custom_kernel_usb_driver"})
+            self.assertIsNotNone(t_drv)
+            assert t_drv is not None
+            self.assertEqual(t_drv.rel_path, "contest_2026_targets/custom_kernel/usb_driver")
+            self.assertEqual(t_drv.archetype, "NATIVE_LIB")
+            self.assertIsNotNone(t_drv.baseline_ref)
+
+            t_eng = _infer_repo_target(cfg, {"title": "ecmascript/regexp", "repository": "arkcompiler_ets_runtime"})
+            self.assertIsNotNone(t_eng)
+            assert t_eng is not None
+            self.assertEqual(t_eng.rel_path, "renamed_bundle/totally_different_name")
+            self.assertEqual(t_eng.subdir, "ecmascript/regexp")
+            self.assertEqual(t_eng.archetype, "ENGINE_SUBDIR")
+
+            t_man = _infer_repo_target(cfg, {"title": "special_manifest_repo", "repository": "special_manifest_repo"})
+            self.assertIsNotNone(t_man)
+            assert t_man is not None
+            self.assertEqual(t_man.rel_path, "opaque_dir_99")
+            self.assertEqual(t_man.archetype, "SA_IPC")
+
+    def test_pruned_walker_outline_git_show_and_multilang_cartographer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "src" / "polyglot_repo"
+            (repo / "src").mkdir(parents=True)
+            (repo / "unittest").mkdir(parents=True)
+            _git(repo, "init")
+            _git(repo, "config", "user.email", "t@example.com")
+            _git(repo, "config", "user.name", "T")
+
+            (repo / "src" / "net.rs").write_text(
+                "pub unsafe fn decode_slice(ptr: *const u8, len: usize) -> &'static [u8] {\n"
+                "    let s = std::slice::from_raw_parts(ptr, len);\n"
+                "    return s;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "bridge.ets").write_text(
+                "export function runUserScript(code: string) {\n"
+                "    const res = eval(code);\n"
+                "    return res;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "drv.c").write_text(
+                "int HdfDispatch(void *data, int n) {\n"
+                "    char out[64];\n"
+                "    copy_from_user(out, data, n);\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "unittest" / "ignored_test.cpp").write_text("int TestOnly() { return 0; }\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "v1 baseline")
+            base_sha = _git(repo, "rev-parse", "HEAD")
+
+            # Add a post-baseline commit to verify git_show_commit strictly blocks future commits!
+            (repo / "src" / "drv.c").write_text(
+                "int HdfDispatch(void *data, int n) {\n"
+                "    if (n < 0 || n > 64) return -1;\n"
+                "    char out[64];\n"
+                "    copy_from_user(out, data, n);\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "src/drv.c")
+            _git(repo, "commit", "-m", "future fix")
+            future_sha = _git(repo, "rev-parse", "HEAD")
+
+            # Pruned walker skips .git and unittest completely
+            walked = [p.relative_to(repo).as_posix() for p in walk_repo_files(repo)]
+            self.assertIn("src/net.rs", walked)
+            self.assertNotIn("unittest/ignored_test.cpp", walked)
+            self.assertFalse(any(".git/" in w for w in walked))
+
+            # Tools: get_file_outline, find_files, and ancestor-restricted git_show_commit
+            tools = RepoReadOnlyTools(repo, release_tag=base_sha)
+            self.assertIn("decode_slice", tools.get_file_outline("src/net.rs"))
+            self.assertIn("runUserScript", tools.get_file_outline("src/bridge.ets"))
+            self.assertIn("HdfDispatch", tools.get_file_outline("src/drv.c"))
+            ff = tools.find_files("*.rs")
+            self.assertIn("src/net.rs", ff)
+            self.assertNotIn(".git/", ff)
+            self.assertIn("v1 baseline", tools.git_show_commit(base_sha, file_path="src/drv.c"))
+            self.assertIn("not an ancestor", tools.git_show_commit(future_sha, file_path="src/drv.c"))
+
+            # Multi-language + NATIVE_LIB Cartographer maps C driver + Rust unsafe + ArkTS sinks in one pass
+            idx = RepoFileIndex.build(repo)
+            ml = analyze_multilang_sinks(repo, rust_files=idx.rust_files, js_ts_files=idx.js_ts_files)
+            self.assertEqual({e.file_path for e in ml}, {"src/net.rs", "src/bridge.ets"})
+
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root / "src",
+                repos=[RepoTarget("polyglot_repo", "polyglot_repo", "NATIVE_LIB", baseline_ref=base_sha)],
+            )
+            db = StateDB(cfg.db_path)
+            try:
+                carto = TrustSlamCartographer(cfg, db)
+                nodes = carto.map_repository(cfg.repos[0])
+                mapped_files = {n.file_path for n in nodes}
+                self.assertTrue({"src/drv.c", "src/net.rs", "src/bridge.ets"}.issubset(mapped_files))
+            finally:
+                db.close()
 
 
 if __name__ == "__main__":

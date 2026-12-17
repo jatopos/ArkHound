@@ -11,16 +11,42 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .ipc_stub_parser import _find_matching_brace, _offset_to_line
-from .net_media_parser import GenericEntryInfo, _iter_source_files
+from arkhound.infra.fs_walk import CPP_SRC_EXTS, HEADER_EXTS, JS_TS_EXTS, RUST_EXTS, walk_repo_files
 
-HEADER_EXTS = {".h", ".hpp", ".hh"}
+from .ipc_stub_parser import _find_matching_brace, _offset_to_line
+from .net_media_parser import GenericEntryInfo
+
 INLINE_HEADER_FUNC_RE = re.compile(
     r"^[ \t]{2,8}(?:(?:static|inline|virtual|constexpr)\s+)*"
     r"(?:[\w:<>&*,]+[ \t]+)+?"
     r"([A-Za-z_]\w*)[ \t]*"
     r"\(([^;{}]{0,600})\)[ \t]*(?:const[ \t]*)?(?:override[ \t]*)?(?:\r?\n[ \t]*)?\{",
     re.MULTILINE,
+)
+
+# Kernel / HDF driver high-risk sinks (works on kernel/drivers/third_party pure C repos)
+KERNEL_DRIVER_SINK_RE = re.compile(
+    r"\b(?:copy_from_user|copy_to_user|__copy_from_user|HdfSbufReadBuffer|HdfSbufReadString|"
+    r"HdfSbufReadUint32|HdfSbufReadInt32|HdfIoService|kmalloc|kzalloc|vmalloc|kvmalloc|OsalMemCalloc|OsalMemAlloc)\s*\("
+)
+
+# Multi-language sink extractors (Rust `.rs` & ArkTS/TS/JS `.ets/.ts/.js`)
+RUST_FN_RE = re.compile(
+    r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s+([A-Za-z_]\w*)[^{;]{0,300}\{" ,
+    re.MULTILINE,
+)
+RUST_UNSAFE_SINK_RE = re.compile(
+    r"\b(?:unsafe\s*\{|from_raw_parts|from_raw_parts_mut|transmute|get_unchecked|get_unchecked_mut|"
+    r"copy_nonoverlapping|offset\s*\(|add\s*\(|as\s*\*(?:mut|const)|Box::from_raw|CStr::from_ptr)\b"
+)
+JS_FN_RE = re.compile(
+    r"^[ \t]*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+    r"(?:function\s+([A-Za-z_$][\w$]*)\s*\(|(?:public|private|protected|static)?\s*([A-Za-z_$][\w$]*)\s*\([^;{}]{0,200}\)\s*(?::[^{;]+)?\{)",
+    re.MULTILINE,
+)
+JS_SINK_RE = re.compile(
+    r"\b(?:eval|Function|innerHTML|outerHTML|dangerouslySetInnerHTML|execSync|spawnSync|child_process|"
+    r"loadUrl|runJavaScript|postMessage|JSON\.parse|fs\.open|fs\.unlink|fileIo\.open|want\.uri)\b"
 )
 
 # nlohmann::json unchecked `.at(...)` / `.get<T>()` under `-fno-exceptions` -> std::abort() DoS
@@ -214,16 +240,8 @@ def _find_unchecked_alloc_deref(body: str) -> list[str]:
 
 
 def _iter_sink_files(scan_root: Path) -> list[Path]:
-    """Iterate C/C++ implementation sources AND implementation headers containing inline function bodies."""
-    files = list(_iter_source_files(scan_root))
-    skip_dirs = {"test", "tests", "unittest", "fuzztest", "mock", "mocks", "benchmark"}
-    for p in scan_root.rglob("*"):
-        if not p.is_file() or p.suffix.lower() not in HEADER_EXTS:
-            continue
-        if {part.lower() for part in p.parts} & skip_dirs:
-            continue
-        files.append(p)
-    return files
+    """Iterate C/C++ implementation sources AND implementation headers using pruned os.walk."""
+    return walk_repo_files(scan_root, exts=(CPP_SRC_EXTS | HEADER_EXTS), include_tests=False)
 
 
 def analyze_native_sinks(
@@ -232,16 +250,18 @@ def analyze_native_sinks(
     subdir: str | None = None,
     archetype: str = "NATIVE_SINK",
     exclude_symbols: set[tuple[str, str]] | None = None,
+    src_files: list[Path] | None = None,
 ) -> list[GenericEntryInfo]:
     """Scan C/C++ functions (including inline header implementations) for concrete memory/pointer/lifecycle risk signals."""
     scan_root = (repo_root / subdir) if subdir else repo_root
-    if not scan_root.exists():
+    if src_files is None and not scan_root.exists():
         return []
 
     excluded = exclude_symbols or set()
     entries: list[GenericEntryInfo] = []
+    files_to_scan = src_files if src_files is not None else _iter_sink_files(scan_root)
 
-    for src_file in _iter_sink_files(scan_root):
+    for src_file in files_to_scan:
         text = src_file.read_text(encoding="utf-8", errors="replace")
         is_header = src_file.suffix.lower() in HEADER_EXTS
         if is_header and "{" not in text:
@@ -440,6 +460,11 @@ def analyze_native_sinks(
                 signals.append("untrusted_int_as_fd")
                 bonus += 36.0
 
+            # Kernel / HDF driver untrusted user buffer & memory ops (C kernel/driver repos)
+            if KERNEL_DRIVER_SINK_RE.search(body):
+                signals.append("kernel_or_hdf_driver_buffer_op")
+                bonus += 34.0
+
             if not signals:
                 # For ENGINE_SUBDIR, keep non-trivial parser/builtin/runtime functions with safe-copy ops
                 if archetype == "ENGINE_SUBDIR" and SAFE_COPY_RE.search(body) and (end_line - start_line) >= 12:
@@ -468,4 +493,74 @@ def analyze_native_sinks(
                 )
             )
 
+    return entries
+
+
+def analyze_multilang_sinks(
+    repo_root: Path,
+    *,
+    rust_files: list[Path] | None = None,
+    js_ts_files: list[Path] | None = None,
+    archetype: str = "NATIVE_SINK",
+) -> list[GenericEntryInfo]:
+    """Extract high-signal functions from Rust (`.rs`) and ArkTS/TS/JS (`.ets/.ts/.js`) source files."""
+    entries: list[GenericEntryInfo] = []
+    rs_list = rust_files if rust_files is not None else walk_repo_files(repo_root, exts=RUST_EXTS, include_tests=False)
+    for rs_file in rs_list:
+        text = rs_file.read_text(encoding="utf-8", errors="replace")
+        rel_path = rs_file.relative_to(repo_root).as_posix()
+        for m in RUST_FN_RE.finditer(text):
+            sym = m.group(1)
+            open_b = m.end() - 1
+            close_b = _find_matching_brace(text, open_b)
+            sl = _offset_to_line(text, m.start())
+            el = _offset_to_line(text, close_b)
+            if el - sl < 3:
+                continue
+            body = text[open_b : close_b + 1]
+            hits = sorted(set(RUST_UNSAFE_SINK_RE.findall(body)))
+            if not hits:
+                continue
+            entries.append(
+                GenericEntryInfo(
+                    file_path=rel_path,
+                    symbol=sym,
+                    start_line=sl,
+                    end_line=el,
+                    archetype=archetype,
+                    risk_signals=[f"rust_unsafe:{','.join(hits[:4])}"],
+                    score_bonus=62.0 if "unsafe" in m.group(0) else 54.0,
+                )
+            )
+
+    js_list = js_ts_files if js_ts_files is not None else walk_repo_files(repo_root, exts=JS_TS_EXTS, include_tests=False)
+    js_skip = {"if", "for", "while", "switch", "catch", "constructor"}
+    for js_file in js_list:
+        text = js_file.read_text(encoding="utf-8", errors="replace")
+        rel_path = js_file.relative_to(repo_root).as_posix()
+        for m in JS_FN_RE.finditer(text):
+            sym = m.group(1) or m.group(2) or ""
+            if not sym or sym in js_skip:
+                continue
+            open_b = m.end() - 1
+            close_b = _find_matching_brace(text, open_b)
+            sl = _offset_to_line(text, m.start())
+            el = _offset_to_line(text, close_b)
+            if el - sl < 3:
+                continue
+            body = text[open_b : close_b + 1]
+            hits = sorted(set(JS_SINK_RE.findall(body)))
+            if not hits:
+                continue
+            entries.append(
+                GenericEntryInfo(
+                    file_path=rel_path,
+                    symbol=sym,
+                    start_line=sl,
+                    end_line=el,
+                    archetype=archetype,
+                    risk_signals=[f"ets_js_sink:{','.join(hits[:4])}"],
+                    score_bonus=50.0,
+                )
+            )
     return entries

@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from arkhound.infra.fs_walk import walk_repo_files
+
 from .ipc_stub_parser import AUTH_CHECK_RE, CPP_METHOD_SIG_RE, SENSITIVE_SINK_RE, _find_matching_brace, _offset_to_line
 
 # Matches member / direct calls inside a Stub handler body, excluding Parcel & std helpers
@@ -77,16 +79,14 @@ class ServiceMethodRecord:
 class ServiceImplIndex:
     """Lightweight repo-wide index of C++ service/manager method implementations."""
 
-    def __init__(self, repo_root: Path) -> None:
+    def __init__(self, repo_root: Path, *, cpp_files: list[Path] | None = None) -> None:
         self.repo_root = repo_root
         self.by_method_name: dict[str, list[ServiceMethodRecord]] = {}
-        self._build()
+        self._build(cpp_files)
 
-    def _build(self) -> None:
-        for cpp_file in self.repo_root.rglob("*.cpp"):
-            parts_lower = {p.lower() for p in cpp_file.parts}
-            if parts_lower & {"test", "tests", "unittest", "fuzztest", "mock", "mocks"}:
-                continue
+    def _build(self, cpp_files: list[Path] | None = None) -> None:
+        files = cpp_files if cpp_files is not None else walk_repo_files(self.repo_root, exts={".cpp"}, include_tests=False)
+        for cpp_file in files:
             name_lower = cpp_file.name.lower()
             if "stub" in name_lower or "proxy" in name_lower:
                 continue

@@ -71,6 +71,7 @@ budget:
   max_context_chars: 120000
   escalate_confidence_min: 0.45
   escalate_confidence_max: 0.85
+  dispatch_interval_s: 0.05
 
 platform:
   base_url: "https://thuctf.tsinghua.edu.cn/harmonyctf/"

@@ -72,11 +72,12 @@ class VOIModelRouter:
             self._pace_lock = asyncio.Lock()
         return self._pace_lock
 
-    async def _wait_pacing_slot(self, min_interval_s: float = 0.25) -> None:
+    async def _wait_pacing_slot(self, min_interval_s: float | None = None) -> None:
         """Stagger concurrent dispatches and honor shared 429 cooldowns to avoid thundering-herd rate limits."""
+        interval = self.cfg.budget.dispatch_interval_s if min_interval_s is None else min_interval_s
         async with self._get_pace_lock():
             now = time.monotonic()
-            target_ts = max(self._rate_limit_until, self._last_dispatch_ts + min_interval_s)
+            target_ts = max(self._rate_limit_until, self._last_dispatch_ts + max(0.0, interval))
             if target_ts > now:
                 await asyncio.sleep(target_ts - now)
             self._last_dispatch_ts = time.monotonic()

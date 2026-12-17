@@ -17,6 +17,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from arkhound.infra.fs_walk import walk_repo_files
+
 from .ipc_stub_parser import AUTH_CHECK_RE, SENSITIVE_SINK_RE, _find_matching_brace, _offset_to_line
 
 IDL_INTERFACE_RE = re.compile(r"\binterface\s+(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)\s*\{")
@@ -89,12 +91,15 @@ def _is_test_path(path: Path) -> bool:
     return bool({p.lower() for p in path.parts} & {"test", "tests", "unittest", "fuzztest", "mock", "mocks", "benchmark"})
 
 
-def parse_idl_interfaces(repo_root: Path) -> dict[str, list[IdlMethodDecl]]:
+def parse_idl_interfaces(
+    repo_root: Path,
+    *,
+    idl_files: list[Path] | None = None,
+) -> dict[str, list[IdlMethodDecl]]:
     """Parse non-test `.idl` files and group RPC methods by generated `*Stub` base class name."""
     by_stub: dict[str, list[IdlMethodDecl]] = {}
-    for idl_file in repo_root.rglob("*.idl"):
-        if not idl_file.is_file() or _is_test_path(idl_file):
-            continue
+    files = idl_files if idl_files is not None else walk_repo_files(repo_root, exts={".idl"}, include_tests=False)
+    for idl_file in files:
         text = idl_file.read_text(encoding="utf-8", errors="replace")
         # Strip C/C++ comments to prevent false method hits inside comments
         cleaned = re.sub(r"//[^\n]*", "", text)
@@ -134,14 +139,18 @@ def parse_idl_interfaces(repo_root: Path) -> dict[str, list[IdlMethodDecl]]:
     return by_stub
 
 
-def find_stub_implementing_classes(repo_root: Path, stub_names: set[str]) -> dict[str, str]:
+def find_stub_implementing_classes(
+    repo_root: Path,
+    stub_names: set[str],
+    *,
+    header_files: list[Path] | None = None,
+) -> dict[str, str]:
     """Map concrete server `ClassName -> StubBaseName` by scanning non-test headers."""
     class_to_stub: dict[str, str] = {}
     if not stub_names:
         return class_to_stub
-    for hdr in repo_root.rglob("*.h"):
-        if not hdr.is_file() or _is_test_path(hdr):
-            continue
+    hdrs = header_files if header_files is not None else walk_repo_files(repo_root, exts={".h", ".hpp"}, include_tests=False)
+    for hdr in hdrs:
         text = hdr.read_text(encoding="utf-8", errors="replace")
         for cm in CLASS_INHERIT_RE.finditer(text):
             cls_name = cm.group(1)
@@ -154,13 +163,20 @@ def find_stub_implementing_classes(repo_root: Path, stub_names: set[str]) -> dic
     return class_to_stub
 
 
-def analyze_idl_server_rpcs(repo_root: Path, *, untrusted_selinux: bool = False) -> list[IdlServerRpcNode]:
+def analyze_idl_server_rpcs(
+    repo_root: Path,
+    *,
+    untrusted_selinux: bool = False,
+    idl_files: list[Path] | None = None,
+    header_files: list[Path] | None = None,
+    cpp_files: list[Path] | None = None,
+) -> list[IdlServerRpcNode]:
     """Map OpenHarmony `.idl` server-side RPC implementations and compute intra-interface Privilege Delta."""
-    idl_by_stub = parse_idl_interfaces(repo_root)
+    idl_by_stub = parse_idl_interfaces(repo_root, idl_files=idl_files)
     if not idl_by_stub:
         return []
 
-    class_to_stub = find_stub_implementing_classes(repo_root, set(idl_by_stub.keys()))
+    class_to_stub = find_stub_implementing_classes(repo_root, set(idl_by_stub.keys()), header_files=header_files)
     if not class_to_stub:
         return []
 
@@ -179,10 +195,9 @@ def analyze_idl_server_rpcs(repo_root: Path, *, untrusted_selinux: bool = False)
 
     nodes: list[IdlServerRpcNode] = []
     seen_nodes: set[tuple[str, str, int]] = set()
+    cpps = cpp_files if cpp_files is not None else walk_repo_files(repo_root, exts={".cpp"}, include_tests=False)
 
-    for cpp in repo_root.rglob("*.cpp"):
-        if not cpp.is_file() or _is_test_path(cpp):
-            continue
+    for cpp in cpps:
         text = cpp.read_text(encoding="utf-8", errors="replace")
         if not any(cls in text for cls in target_classes):
             continue

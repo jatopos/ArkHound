@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from arkhound.infra.fs_walk import CPP_SRC_EXTS, walk_repo_files
+
 from .ipc_stub_parser import _find_matching_brace, _offset_to_line
 
 CPP_FUNC_DEF_RE = re.compile(
@@ -55,16 +57,7 @@ class GenericEntryInfo:
 
 
 def _iter_source_files(repo_root: Path) -> list[Path]:
-    exts = {".c", ".cc", ".cpp", ".cxx"}
-    out: list[Path] = []
-    for p in repo_root.rglob("*"):
-        if not p.is_file() or p.suffix.lower() not in exts:
-            continue
-        parts_lower = {part.lower() for part in p.parts}
-        if parts_lower & {"test", "tests", "unittest", "fuzztest", "mock", "mocks", "benchmark"}:
-            continue
-        out.append(p)
-    return out
+    return walk_repo_files(repo_root, exts=CPP_SRC_EXTS, include_tests=False)
 
 
 def analyze_dsoftbus_repo(repo_root: Path) -> list[GenericEntryInfo]:

@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from arkhound.infra.fs_walk import walk_repo_files
+
 from .ipc_stub_parser import _find_matching_brace, _offset_to_line
 from .native_sink_parser import CPP_KEYWORDS, FUNC_DEF_RE
 from .net_media_parser import GenericEntryInfo
@@ -75,14 +77,7 @@ FATAL_OR_ASSERT_RE = re.compile(
 
 
 def _iter_engine_files(scan_root: Path) -> list[Path]:
-    out: list[Path] = []
-    for p in scan_root.rglob("*"):
-        if not p.is_file() or p.suffix.lower() not in ENGINE_EXTS:
-            continue
-        if {part.lower() for part in p.parts} & TEST_DIRS:
-            continue
-        out.append(p)
-    return sorted(out)
+    return walk_repo_files(scan_root, exts=ENGINE_EXTS, include_tests=False)
 
 
 def _score_code_block(body: str, func_names: list[str]) -> tuple[float, list[str]]:

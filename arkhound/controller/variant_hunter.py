@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from arkhound.controller.state_db import FindingRecord, SurfaceNode
+from arkhound.infra.fs_walk import walk_repo_files
 from arkhound.infra.trust_slam.ipc_stub_parser import _find_matching_brace, _offset_to_line
 from arkhound.infra.trust_slam.native_sink_parser import CPP_KEYWORDS, FUNC_DEF_RE
 
@@ -172,11 +173,14 @@ def find_variant_nodes(
         if not search_base.exists():
             continue
 
-        for p in sorted(search_base.rglob("*") if required_subdir else search_base.iterdir()):
-            if not p.is_file() or p.suffix.lower() not in CODE_EXTS:
-                continue
-            if any(part.lower() in {"test", "tests", "unittest", "fuzztest", "mock"} for part in p.parts):
-                continue
+        iter_paths = (
+            walk_repo_files(search_base, exts=CODE_EXTS, include_tests=False)
+            if required_subdir
+            else sorted(
+                p for p in search_base.iterdir() if p.is_file() and p.suffix.lower() in CODE_EXTS
+            )
+        )
+        for p in iter_paths:
             rel = p.relative_to(repo_root).as_posix()
             p_stem = _normalize_stem(p)
             if rel != seed.file_path and p_stem == seed_stem:

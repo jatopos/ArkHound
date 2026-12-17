@@ -39,8 +39,10 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
         "find_definition",
         "find_callers",
         "find_files",
+        "get_file_outline",
         "git_blame_line",
         "git_log_file",
+        "git_show_commit",
         "read_skill_card",
         "prune_context",
     }
@@ -118,8 +120,10 @@ Available tools (emit one or more `<tool_call>{"name": "...", "args": {...}}</to
 - find_definition: {"symbol": "ClassName::MethodOrStruct"}
 - find_callers: {"symbol": "MethodName"}
 - find_files: {"pattern": "*stub*.cpp"}
+- get_file_outline: {"file_path": "rel/path.cpp"}
 - git_blame_line: {"file_path": "rel/path.cpp", "line_no": 42}
 - git_log_file: {"file_path": "rel/path.cpp", "max_commits": 12}
+- git_show_commit: {"commit_sha": "abc1234", "file_path": "rel/path.cpp"}
 - read_skill_card: {"card_name": "sa_ipc_audit.md"}  (use "list" to inspect available reference cards)
 - prune_context: {"keep_summary": "concise factual state with exact file:line refs to retain"}
 

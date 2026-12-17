@@ -198,12 +198,20 @@ class Observer:
             if normalized != self.required_subdir and not normalized.startswith(prefix):
                 return False, line_no, f"Out-of-scope file `{normalized}` (outside required subdir `{self.required_subdir}`)"
 
-        ok, line_text = self.verify_code_ref(normalized, line_no)
-        if not ok:
-            return False, line_no, line_text
-
+        if ".." in Path(normalized).parts:
+            return False, line_no, "Path traversal rejected"
         full_path = self.repo_root / normalized
-        lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if not full_path.is_file():
+            return False, line_no, f"File not found on baseline: {normalized}"
+        if line_no < 1:
+            return False, line_no, f"Invalid line number: {line_no}"
+        try:
+            lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            return False, line_no, f"Read error: {exc}"
+        if line_no > len(lines):
+            return False, line_no, f"Line {line_no} exceeds file length ({len(lines)})"
+        line_text = lines[line_no - 1].strip()
 
         if not _is_non_executable_line(line_text):
             # For memory/deref/OOB bugs, if the model picked a wrapping `if (...) {` header whose immediate next line

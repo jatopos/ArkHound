@@ -20,8 +20,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
+import re
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +38,7 @@ from arkhound.controller.scheduler import CyberneticScheduler
 from arkhound.controller.state_db import FindingRecord, StateDB
 from arkhound.harness.model_router import VOIModelRouter
 from arkhound.harness.tools import clear_code_files_cache
+from arkhound.infra.fs_walk import ALL_CODE_EXTS, ALWAYS_SKIP_DIRS, TEST_SKIP_DIRS, RepoFileIndex, walk_repo_files
 from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
 from arkhound.infra.l2_l3_explorer import EXPANDED_CWE_ADJACENT, _git_merge_pair_commits
 from arkhound.infra.trust_slam import TrustSlamCartographer
@@ -262,8 +266,89 @@ def _count_unsolved_tracks(challenge_state: dict[str, Any]) -> int:
     return unsolved
 
 
+_REPO_INDEX_CACHE: dict[Path, list[tuple[str, bool]]] = {}
+
+
+def _manifest_repo_map(oh_root: Path) -> dict[str, str]:
+    """Parse `.repo/manifests/*.xml` or `manifest.xml` to map repo name/alias -> relative path."""
+    mapping: dict[str, str] = {}
+    xml_candidates: list[Path] = []
+    for rel_xml in (Path("manifest.xml"), Path(".repo/manifest.xml"), Path(".repo/manifests/default.xml")):
+        cand = oh_root / rel_xml
+        if cand.is_file():
+            xml_candidates.append(cand)
+    manifests_dir = oh_root / ".repo" / "manifests"
+    if manifests_dir.is_dir():
+        for p in sorted(manifests_dir.glob("*.xml"))[:12]:
+            if p not in xml_candidates:
+                xml_candidates.append(p)
+    for xml_path in xml_candidates:
+        try:
+            root = ET.parse(xml_path).getroot()
+            for proj in root.iter("project"):
+                p_path = (proj.attrib.get("path") or "").replace("\\", "/").strip("/")
+                p_name = (proj.attrib.get("name") or "").strip().removesuffix(".git")
+                if p_path and p_name:
+                    mapping[p_name.lower()] = p_path
+                    mapping[p_name.rsplit("/", 1)[-1].lower()] = p_path
+        except Exception:  # noqa: BLE001
+            continue
+    return mapping
+
+
+def _discover_candidate_dirs(oh_root: Path, *, max_depth: int = 4) -> list[tuple[str, bool]]:
+    """Dynamically index all repo/component directories under `oh_root` without hardcoded top-level names."""
+    resolved = oh_root.resolve()
+    cached = _REPO_INDEX_CACHE.get(resolved)
+    if cached is not None:
+        return cached
+    skip = ALWAYS_SKIP_DIRS | TEST_SKIP_DIRS
+    found: list[tuple[str, bool]] = []
+    root_depth = len(resolved.parts)
+    for dirpath, dirnames, _ in os.walk(resolved):
+        cur = Path(dirpath)
+        depth = len(cur.parts) - root_depth
+        has_git = ".git" in dirnames or (cur / ".git").exists()
+        if depth > 0:
+            rel = cur.relative_to(resolved).as_posix()
+            found.append((rel, has_git))
+            # Stop descending into a repo root once `.git` is found (makes 58 GB trees scan in <50ms)
+            if has_git or depth >= max_depth:
+                dirnames[:] = []
+                continue
+        dirnames[:] = sorted(d for d in dirnames if d.lower() not in skip)
+    if len(_REPO_INDEX_CACHE) >= 4:
+        _REPO_INDEX_CACHE.clear()
+    _REPO_INDEX_CACHE[resolved] = found
+    return found
+
+
+def _tokenize_name(text: str) -> list[str]:
+    return [t for t in re.split(r"[/_\-.]+", text.lower()) if t]
+
+
+def _detect_archetype_from_content(base_dir: Path, repo_lower: str, subdir: str | None) -> str:
+    """Detect repo archetype primarily from actual directory/file signals rather than fixed names."""
+    if subdir:
+        return "ENGINE_SUBDIR"
+    if "ets_runtime" in repo_lower:
+        return "ENGINE_SUBDIR"
+    if "dsoftbus" in repo_lower or "netmanager" in repo_lower:
+        return "DSOFTBUS_NET"
+    if "player" in repo_lower or "image" in repo_lower or "media" in repo_lower or "av_codec" in repo_lower:
+        return "MEDIA_PARSER"
+
+    idx = RepoFileIndex.build(base_dir)
+    if idx.sa_profile_files or idx.idl_files:
+        return "SA_IPC"
+    if any("stub" in p.name.lower() for p in idx.cpp_files):
+        return "SA_IPC"
+    # No SA profile, IDL, or stub files -> treat generically as a native C/C++/Rust/JS library or driver
+    return "NATIVE_LIB"
+
+
 def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | None:
-    """Resolve a live platform challenge metadata entry into a local RepoTarget (auto-detecting archetype & subdir)."""
+    """Resolve a live platform challenge metadata entry into a local RepoTarget without hardcoded dir names."""
     title = str(ch_meta.get("title") or "").strip()
     repo_raw = str(ch_meta.get("repository") or title).strip()
 
@@ -275,7 +360,7 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
             if not r.subdir and "/" not in title:
                 return r
 
-    # 2. Auto-detect subdir challenges like `ecmascript/regexp` -> repo `arkcompiler_ets_runtime`, subdir `ecmascript/regexp`
+    # 2. Auto-detect subdir challenges like `ecmascript/regexp` -> subdir `ecmascript/regexp`
     subdir: str | None = None
     if "/" in title and not title.startswith("http"):
         subdir = title.replace("\\", "/").strip("/")
@@ -284,66 +369,73 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
     if not oh_root.exists():
         return None
 
-    # Locate matching directory inside ohos_source_root (exact subsystem_component match before loose suffix)
     repo_lower = repo_raw.lower()
     cand_rel: str | None = None
+
+    # 3. Direct path match or manifest XML mapping
     direct = oh_root / repo_raw
     if direct.is_dir():
         cand_rel = repo_raw
     else:
-        top_roots = ("arkcompiler", "foundation", "base", "drivers", "commonlibrary", "third_party")
+        manifest_map = _manifest_repo_map(oh_root)
+        m_rel = manifest_map.get(repo_lower) or manifest_map.get(title.lower())
+        if m_rel and (oh_root / m_rel).is_dir():
+            cand_rel = m_rel
+
+    # 4. Generic directory discovery across ALL subdirectories (works even if top-level dirs are renamed)
+    if not cand_rel:
         suffix = repo_lower.split("_", 1)[1] if "_" in repo_lower else repo_lower
-        # Pass 1: exact `{top}_{dir}` or `{parent}_{dir}` match (prevents drivers_peripheral -> base/iothardware/peripheral)
-        for top in top_roots:
-            tdir = oh_root / top
-            if not tdir.is_dir():
-                continue
-            for p in tdir.glob("*"):
-                if p.is_dir() and f"{top}_{p.name}".lower() == repo_lower:
-                    cand_rel = p.relative_to(oh_root).as_posix()
-                    break
-            if cand_rel:
-                break
-            for p in tdir.glob("*/*"):
-                if p.is_dir() and f"{p.parent.name}_{p.name}".lower() == repo_lower:
-                    cand_rel = p.relative_to(oh_root).as_posix()
-                    break
-            if cand_rel:
-                break
-        # Pass 2: fallback leaf-name suffix match
-        if not cand_rel:
-            for top in top_roots:
-                tdir = oh_root / top
-                if not tdir.is_dir():
-                    continue
-                for p in tdir.glob("*/*"):
-                    if p.is_dir() and p.name.lower() == suffix:
-                        cand_rel = p.relative_to(oh_root).as_posix()
-                        break
-                if cand_rel:
-                    break
-                for p in tdir.glob("*"):
-                    if p.is_dir() and p.name.lower() == suffix:
-                        cand_rel = p.relative_to(oh_root).as_posix()
-                        break
-                if cand_rel:
-                    break
+        repo_toks = _tokenize_name(repo_raw)
+        repo_tok_set = set(repo_toks)
+        best_score = 0.0
+        best_rel: str | None = None
+
+        for rel, has_git in _discover_candidate_dirs(oh_root, max_depth=4):
+            rel_low = rel.lower()
+            parts = rel_low.split("/")
+            leaf = parts[-1]
+            parent_leaf = f"{parts[-2]}_{leaf}" if len(parts) >= 2 else leaf
+            flat_rel = "_".join(parts)
+
+            score = 0.0
+            if subdir and (oh_root / rel / subdir).is_dir():
+                score += 1000.0
+            if rel_low == repo_lower or flat_rel == repo_lower:
+                score += 500.0
+            elif parent_leaf == repo_lower:
+                score += 420.0
+            elif leaf == repo_lower:
+                score += 360.0
+            elif leaf == suffix and suffix:
+                score += 220.0
+            elif rel_low.endswith("/" + suffix.replace("_", "/")):
+                score += 240.0
+
+            rel_toks = set(_tokenize_name(rel))
+            overlap = len(repo_tok_set & rel_toks)
+            if overlap > 0 and repo_tok_set:
+                coverage = overlap / len(repo_tok_set)
+                score += 120.0 * coverage + 15.0 * overlap
+                # Require strong token overlap when no exact/suffix/subdir hit occurred
+                if score < 140.0 and overlap < min(2, len(repo_tok_set)):
+                    score = 0.0
+
+            if score > 0.0:
+                if has_git:
+                    score += 30.0
+                score -= 2.0 * len(parts)  # Prefer shallower repo roots over nested folders on ties
+                if score > best_score:
+                    best_score = score
+                    best_rel = rel
+
+        if best_rel is not None and best_score >= 120.0:
+            cand_rel = best_rel
 
     if not cand_rel:
         return None
 
-    # Auto-detect archetype (web_webview is a C++ NWeb/Adapter/SA wrapper, not a JS bytecode engine)
-    if subdir or "ets_runtime" in repo_lower:
-        archetype = "ENGINE_SUBDIR"
-    elif "dsoftbus" in repo_lower or "netmanager" in repo_lower:
-        archetype = "DSOFTBUS_NET"
-    elif "player" in repo_lower or "image" in repo_lower or "media" in repo_lower or "av_codec" in repo_lower:
-        archetype = "MEDIA_PARSER"
-    else:
-        archetype = "SA_IPC"
-
-    # Read exact baseline commit from local `.git` (handles both detached HEAD and symbolic `ref: refs/heads/...`)
     base_dir = oh_root / cand_rel
+    archetype = _detect_archetype_from_content(base_dir, repo_lower, subdir)
     baseline_ref: str | None = None
     if (base_dir / ".git").exists():
         head_file = base_dir / ".git" / "HEAD"
@@ -416,18 +508,12 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
 
 
 def _estimate_target_size(cfg: AppConfig, target: RepoTarget) -> int:
-    """Count C/C++/IDL files in target (for smallest-first fast-win challenge scheduling)."""
+    """Count non-test source files in target using pruned os.walk (for smallest-first scheduling)."""
     root = cfg.ohos_source_root / target.rel_path
     scan = (root / target.subdir) if target.subdir else root
     if not scan.exists():
         return 10**9
-    return sum(
-        1
-        for p in scan.rglob("*")
-        if p.is_file()
-        and p.suffix.lower() in {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".idl"}
-        and not ({"test", "tests", "unittest", "fuzztest", "mock"} & {x.lower() for x in p.parts})
-    )
+    return len(walk_repo_files(scan, exts=ALL_CODE_EXTS))
 
 
 class CompetitionOrchestrator:

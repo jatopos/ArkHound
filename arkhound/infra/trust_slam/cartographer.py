@@ -15,6 +15,7 @@ from pathlib import Path
 
 from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.state_db import StateDB, SurfaceNode
+from arkhound.infra.fs_walk import RepoFileIndex
 
 from .engine_parser import analyze_engine_subdir
 from .git_heat import compute_pre_baseline_git_heat
@@ -25,7 +26,7 @@ from .ipc_stub_parser import (
     parse_sa_profiles,
     recompute_privilege_deltas,
 )
-from .native_sink_parser import analyze_native_sinks
+from .native_sink_parser import analyze_multilang_sinks, analyze_native_sinks
 from .net_media_parser import analyze_dsoftbus_repo, analyze_media_repo
 from .selinux_parser import SelinuxPolicyIndex
 from .service_resolver import ServiceImplIndex
@@ -139,8 +140,92 @@ class TrustSlamCartographer:
                 self.db.upsert_surface_nodes(nodes)
             return nodes
 
+        # Fast-path for generic non-SA native C/C++/Rust/JS libraries, kernels, and drivers (`NATIVE_LIB`)
+        if target.archetype == "NATIVE_LIB":
+            file_index = RepoFileIndex.build(repo_root, subdir=target.subdir)
+            c_cpp_and_hdrs = [*file_index.all_c_cpp_files, *file_index.header_files]
+            for entry in analyze_native_sinks(
+                repo_root,
+                subdir=target.subdir,
+                archetype="NATIVE_SINK",
+                src_files=c_cpp_and_hdrs,
+            ):
+                node_id = f"{target.name}::NATIVE_SINK::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+                nodes.append(
+                    SurfaceNode(
+                        node_id=node_id,
+                        repo=target.name,
+                        module_group=_module_group_for_path(entry.file_path),
+                        archetype="NATIVE_SINK",
+                        file_path=entry.file_path,
+                        start_line=entry.start_line,
+                        end_line=entry.end_line,
+                        symbol=entry.symbol,
+                        auth_summary={"risk_signals": entry.risk_signals},
+                        priority_score=round(entry.score_bonus, 2),
+                    )
+                )
+            for entry in analyze_multilang_sinks(
+                repo_root,
+                rust_files=file_index.rust_files,
+                js_ts_files=file_index.js_ts_files,
+                archetype="NATIVE_SINK",
+            ):
+                node_id = f"{target.name}::ML_SINK::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+                nodes.append(
+                    SurfaceNode(
+                        node_id=node_id,
+                        repo=target.name,
+                        module_group=_module_group_for_path(entry.file_path),
+                        archetype="NATIVE_SINK",
+                        file_path=entry.file_path,
+                        start_line=entry.start_line,
+                        end_line=entry.end_line,
+                        symbol=entry.symbol,
+                        auth_summary={"risk_signals": entry.risk_signals},
+                        priority_score=round(entry.score_bonus, 2),
+                    )
+                )
+            if nodes:
+                self._apply_git_heat(target, nodes)
+            # If primary sinks are sparse, fall back to cohesive windows over top non-test files so no repo is blind
+            if len(nodes) < 12:
+                mapped_files = {n.file_path for n in nodes}
+                fallback_files = [
+                    p
+                    for p in file_index.all_c_cpp_files
+                    if p.relative_to(repo_root).as_posix() not in mapped_files
+                ]
+                fallback_files.sort(key=lambda p: p.stat().st_size if p.is_file() else 0, reverse=True)
+                for entry in analyze_engine_subdir(
+                    repo_root,
+                    explicit_files=fallback_files[:10],
+                    archetype="NATIVE_SINK",
+                ):
+                    node_id = f"{target.name}::LIB_WIN::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+                    nodes.append(
+                        SurfaceNode(
+                            node_id=node_id,
+                            repo=target.name,
+                            module_group=_module_group_for_path(entry.file_path),
+                            archetype="NATIVE_SINK",
+                            file_path=entry.file_path,
+                            start_line=entry.start_line,
+                            end_line=entry.end_line,
+                            symbol=entry.symbol,
+                            auth_summary={"risk_signals": [*entry.risk_signals, "generic_native_lib_window"]},
+                            priority_score=round(min(55.0, entry.score_bonus * 0.65), 2),
+                        )
+                    )
+            if nodes:
+                self.db.upsert_surface_nodes(nodes)
+            return nodes
+
+        # Single-pass directory walk reused across SA/IPC, ServiceImpl, IDL, and Native Sink parsers!
+        file_index = RepoFileIndex.build(repo_root, subdir=target.subdir)
+
         # Layer 1-3: SA/IPC Stubs + 1-hop delegated ServiceImpl auth check resolution
-        sa_profiles = parse_sa_profiles(repo_root)
+        sa_profiles = parse_sa_profiles(repo_root, sa_profile_files=file_index.sa_profile_files)
         repo_callers: set[str] = set()
         for prof in sa_profiles:
             repo_callers.update(self.selinux.get_callers_for_sa(prof["sa_id"], prof["process"]))
@@ -149,13 +234,10 @@ class TrustSlamCartographer:
         sorted_callers = sorted(repo_callers)
         untrusted_reachable = self.selinux.has_untrusted_caller(sorted_callers)
 
-        service_index = ServiceImplIndex(repo_root)
+        service_index = ServiceImplIndex(repo_root, cpp_files=file_index.cpp_files)
         all_handlers = []
 
-        for cpp_file in repo_root.rglob("*.cpp"):
-            parts_lower = {p.lower() for p in cpp_file.parts}
-            if parts_lower & {"test", "tests", "unittest", "fuzztest", "mock"}:
-                continue
+        for cpp_file in file_index.cpp_files:
             handlers = analyze_stub_file(cpp_file, repo_root)
             for h in handlers:
                 delegates = service_index.resolve_delegates(h.method_name, h.body)
@@ -176,7 +258,7 @@ class TrustSlamCartographer:
 
         # Layer 2c: C/C++ struct IPC dispatch tables (e.g., g_cmIpcHandler[] / g_hksIpcMessageHandler[])
         existing_handler_keys = {(h.file_path, h.method_name) for h in all_handlers}
-        for ch in analyze_c_dispatch_table_handlers(repo_root):
+        for ch in analyze_c_dispatch_table_handlers(repo_root, src_files=file_index.all_c_cpp_files):
             if (ch.file_path, ch.method_name) not in existing_handler_keys:
                 existing_handler_keys.add((ch.file_path, ch.method_name))
                 all_handlers.append(ch)
@@ -241,7 +323,13 @@ class TrustSlamCartographer:
 
         # Layer 2b: OpenHarmony 6.0 / 7.0 IDL-generated SA RPC server implementations
         seen_sa_pairs = {(n.file_path, n.symbol) for n in nodes}
-        for rpc in analyze_idl_server_rpcs(repo_root, untrusted_selinux=untrusted_reachable):
+        for rpc in analyze_idl_server_rpcs(
+            repo_root,
+            untrusted_selinux=untrusted_reachable,
+            idl_files=file_index.idl_files,
+            header_files=file_index.header_files,
+            cpp_files=file_index.cpp_files,
+        ):
             sym = f"{rpc.class_name}::{rpc.method_name}"
             if (rpc.file_path, sym) in seen_sa_pairs:
                 continue
@@ -310,7 +398,7 @@ class TrustSlamCartographer:
                     )
                 )
 
-        # Layer 4: Zero-token Native API / Utility / Engine static sink coverage (eliminates non-stub blind spots)
+        # Layer 4: Zero-token Native API / Utility / Engine / Multi-language static sink coverage
         existing_pairs = {(n.file_path, n.symbol) for n in nodes}
         sink_archetype = "ENGINE_SUBDIR" if target.archetype == "ENGINE_SUBDIR" else "NATIVE_SINK"
         for entry in analyze_native_sinks(
@@ -318,6 +406,7 @@ class TrustSlamCartographer:
             subdir=target.subdir,
             archetype=sink_archetype,
             exclude_symbols=existing_pairs,
+            src_files=[*file_index.all_c_cpp_files, *file_index.header_files],
         ):
             node_id = f"{target.name}::{sink_archetype}::{entry.file_path}::{entry.symbol}:{entry.start_line}"
             nodes.append(
@@ -335,6 +424,30 @@ class TrustSlamCartographer:
                     priority_score=round(entry.score_bonus, 2),
                 )
             )
+
+        if file_index.rust_files or file_index.js_ts_files:
+            for entry in analyze_multilang_sinks(
+                repo_root,
+                rust_files=file_index.rust_files,
+                js_ts_files=file_index.js_ts_files,
+                archetype=sink_archetype,
+            ):
+                node_id = f"{target.name}::ML_SINK::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+                nodes.append(
+                    SurfaceNode(
+                        node_id=node_id,
+                        repo=target.name,
+                        module_group=_module_group_for_path(entry.file_path),
+                        archetype=sink_archetype,
+                        file_path=entry.file_path,
+                        start_line=entry.start_line,
+                        end_line=entry.end_line,
+                        symbol=entry.symbol,
+                        selinux_callers=sorted_callers,
+                        auth_summary={"risk_signals": entry.risk_signals},
+                        priority_score=round(entry.score_bonus, 2),
+                    )
+                )
 
         # Apply pre-baseline Git-Heat strictly to primary Layers 1-4 nodes before Layer 4b fallback
         # so generic fallback windows are never double-counted above primary SA_IPC / NATIVE_SINK entries.
@@ -385,6 +498,31 @@ class TrustSlamCartographer:
                             priority_score=round(min(52.0, entry.score_bonus * 0.55), 2),
                         )
                     )
+
+        # Zero-node safety net: never leave a challenge repo completely unmapped even on unusual layouts
+        if not nodes and file_index.all_c_cpp_files:
+            fallback_files = sorted(
+                file_index.all_c_cpp_files,
+                key=lambda p: p.stat().st_size if p.is_file() else 0,
+                reverse=True,
+            )[:8]
+            for entry in analyze_engine_subdir(repo_root, explicit_files=fallback_files, archetype="NATIVE_SINK"):
+                node_id = f"{target.name}::FALLBACK::{entry.file_path}::{entry.symbol}:{entry.start_line}"
+                nodes.append(
+                    SurfaceNode(
+                        node_id=node_id,
+                        repo=target.name,
+                        module_group=_module_group_for_path(entry.file_path),
+                        archetype="NATIVE_SINK",
+                        file_path=entry.file_path,
+                        start_line=entry.start_line,
+                        end_line=entry.end_line,
+                        symbol=entry.symbol,
+                        selinux_callers=sorted_callers,
+                        auth_summary={"risk_signals": [*entry.risk_signals, "zero_node_safety_window"]},
+                        priority_score=round(min(50.0, entry.score_bonus * 0.6), 2),
+                    )
+                )
 
         if nodes:
             self.db.upsert_surface_nodes(nodes)

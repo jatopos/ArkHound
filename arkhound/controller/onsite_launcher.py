@@ -310,6 +310,21 @@ class OnsiteAutoLauncher:
         sepol = target_dir / "base" / "security" / "selinux_adapter"
         if sepol.is_dir():
             self.cfg.sepolicy_root = sepol
+        else:
+            # Generically locate selinux policy directory even if top-level directories were renamed
+            from arkhound.infra.fs_walk import ALWAYS_SKIP_DIRS, TEST_SKIP_DIRS
+
+            skip = ALWAYS_SKIP_DIRS | TEST_SKIP_DIRS
+            root_depth = len(target_dir.parts)
+            for dirpath, dirnames, filenames in os.walk(target_dir):
+                cur = Path(dirpath)
+                if any("service_contexts" in fn for fn in filenames):
+                    self.cfg.sepolicy_root = cur.parent if cur.parent != target_dir else cur
+                    break
+                if len(cur.parts) - root_depth >= 5:
+                    dirnames[:] = []
+                    continue
+                dirnames[:] = [d for d in dirnames if d.lower() not in skip]
 
         result_holder: dict[str, Any] = {}
         watchdog = ZeroStrategyWatchdog(self.db, max_restarts=max_restarts)

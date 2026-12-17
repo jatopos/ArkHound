@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from arkhound.infra.fs_walk import walk_repo_files
+
 CPP_METHOD_SIG_RE = re.compile(
     r"^\s*(?:[\w:<>&*\s]+?)\s+([A-Za-z_]\w*)::([A-Za-z_]\w*)\s*\(([^;{}]*)\)\s*(?:const\s*)?\{",
     re.MULTILINE,
@@ -85,50 +87,55 @@ class StubHandlerInfo:
     weak_auth_gate: bool = False
 
 
-def parse_sa_profiles(repo_root: Path) -> list[dict[str, Any]]:
+def parse_sa_profiles(repo_root: Path, *, sa_profile_files: list[Path] | None = None) -> list[dict[str, Any]]:
     """Extract System Ability IDs and process metadata from both `sa_profile/*.json` and `sa_profile/*.xml`."""
     profiles: list[dict[str, Any]] = []
-    for json_file in repo_root.rglob("sa_profile/*.json"):
-        if not json_file.is_file():
-            continue
-        try:
-            data = json.loads(json_file.read_text(encoding="utf-8", errors="replace"))
-        except json.JSONDecodeError:
-            continue
-        process = str(data.get("process", ""))
-        for sa in data.get("systemability", []) or []:
-            sa_id = str(sa.get("name", ""))
-            if sa_id:
-                profiles.append(
-                    {
-                        "sa_id": sa_id,
-                        "process": process,
-                        "libpath": str(sa.get("libpath", "")),
-                        "distributed": bool(sa.get("distributed", False)),
-                        "source_file": json_file.relative_to(repo_root).as_posix(),
-                    }
-                )
-
-    for xml_file in repo_root.rglob("sa_profile/*.xml"):
-        if not xml_file.is_file():
-            continue
-        try:
-            root = ET.fromstring(xml_file.read_text(encoding="utf-8", errors="replace"))
-        except ET.ParseError:
-            continue
-        process = (root.findtext("process") or "").strip()
-        for sa_elem in root.findall("systemability"):
-            sa_id = (sa_elem.findtext("name") or "").strip()
-            if sa_id:
-                profiles.append(
-                    {
-                        "sa_id": sa_id,
-                        "process": process,
-                        "libpath": (sa_elem.findtext("libpath") or "").strip(),
-                        "distributed": (sa_elem.findtext("distributed") or "").strip().lower() == "true",
-                        "source_file": xml_file.relative_to(repo_root).as_posix(),
-                    }
-                )
+    if sa_profile_files is not None:
+        candidates = sa_profile_files
+    else:
+        candidates = [
+            p
+            for p in walk_repo_files(repo_root, exts={".json", ".xml"}, include_tests=False)
+            if p.parent.name.lower() == "sa_profile"
+        ]
+    for cfg_file in candidates:
+        ext = cfg_file.suffix.lower()
+        if ext == ".json":
+            try:
+                data = json.loads(cfg_file.read_text(encoding="utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                continue
+            process = str(data.get("process", ""))
+            for sa in data.get("systemability", []) or []:
+                sa_id = str(sa.get("name", ""))
+                if sa_id:
+                    profiles.append(
+                        {
+                            "sa_id": sa_id,
+                            "process": process,
+                            "libpath": str(sa.get("libpath", "")),
+                            "distributed": bool(sa.get("distributed", False)),
+                            "source_file": cfg_file.relative_to(repo_root).as_posix(),
+                        }
+                    )
+        elif ext == ".xml":
+            try:
+                root = ET.fromstring(cfg_file.read_text(encoding="utf-8", errors="replace"))
+            except ET.ParseError:
+                continue
+            process = (root.findtext("process") or "").strip()
+            for sa_elem in root.findall("systemability"):
+                sa_id = (sa_elem.findtext("name") or "").strip()
+                if sa_id:
+                    profiles.append(
+                        {
+                            "sa_id": sa_id,
+                            "process": process,
+                            "libpath": (sa_elem.findtext("libpath") or "").strip(),
+                            "distributed": (sa_elem.findtext("distributed") or "").strip().lower() == "true",
+                            "source_file": cfg_file.relative_to(repo_root).as_posix(),
+                        }
+                    )
     return profiles
 
 
@@ -299,16 +306,20 @@ def analyze_stub_file(file_path: Path, repo_root: Path) -> list[StubHandlerInfo]
     return handlers
 
 
-def analyze_c_dispatch_table_handlers(repo_root: Path) -> list[StubHandlerInfo]:
+def analyze_c_dispatch_table_handlers(
+    repo_root: Path,
+    *,
+    src_files: list[Path] | None = None,
+) -> list[StubHandlerInfo]:
     """Extract SA IPC handlers registered via C/C++ struct dispatch tables (e.g., g_cmIpcHandler[] / g_hksIpcMessageHandler[])."""
-    skip_dirs = {"test", "tests", "unittest", "fuzztest", "mock"}
     dispatch_targets: dict[str, tuple[str, str]] = {}  # func_short_name -> (ipc_code, table_owner)
+    files = (
+        src_files
+        if src_files is not None
+        else walk_repo_files(repo_root, exts={".c", ".cpp", ".cc"}, include_tests=False)
+    )
 
-    for src in repo_root.rglob("*"):
-        if not src.is_file() or src.suffix.lower() not in {".c", ".cpp", ".cc"}:
-            continue
-        if skip_dirs & {p.lower() for p in src.parts}:
-            continue
+    for src in files:
         fname = src.name.lower()
         if "proxy" in fname or "client" in fname:
             continue
@@ -338,11 +349,7 @@ def analyze_c_dispatch_table_handlers(repo_root: Path) -> list[StubHandlerInfo]:
 
     handlers: list[StubHandlerInfo] = []
     seen: set[tuple[str, str]] = set()
-    for src in repo_root.rglob("*"):
-        if not src.is_file() or src.suffix.lower() not in {".c", ".cpp", ".cc"}:
-            continue
-        if skip_dirs & {p.lower() for p in src.parts}:
-            continue
+    for src in files:
         text = src.read_text(encoding="utf-8", errors="replace")
         if not any(name in text for name in dispatch_targets):
             continue
