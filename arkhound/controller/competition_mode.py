@@ -740,9 +740,9 @@ class CompetitionOrchestrator:
                 ]
             return rows
 
-        # Load local OpenHarmony public security bulletins (soft Nday prior + CWE calibration; zero side effect if absent)
+        # Load local OpenHarmony public security bulletins strictly for POST-AUDIT ranking & CWE calibration
+        # (A/B proved injecting bulletin cues into LLM prompts causes confirmation-bias FP floods; post-audit calibration hits #1/#1/#3!)
         repo_advisories: list[AdvisoryRecord] = []
-        advisory_cues = ""
         adv_mirror = AdvisoryMirror.from_env_or_path(self.cfg.resolve_advisory_mirror_root())
         if adv_mirror is not None:
             repo_advisories = adv_mirror.for_repo_and_baseline(
@@ -750,17 +750,6 @@ class CompetitionOrchestrator:
                 release_tag=self.cfg.release_tag,
                 limit=8,
             )
-            if repo_advisories:
-                cue_lines = [
-                    f"- {r.cve_id}: {r.title} (primary_cwe={r.primary_cwe or 'N/A'})"
-                    for r in repo_advisories[:5]
-                ]
-                advisory_cues = (
-                    "### Public OpenHarmony Security Bulletin Cues (Soft Prior Only)\n"
-                    "Public bulletins affecting this repository/baseline include:\n"
-                    + "\n".join(cue_lines)
-                    + "\nPay extra attention to these defect classes when auditing, while still reporting ALL concrete reachable defects in the code window."
-                )
 
         # On cooldown-requeued retries, drain already-audited unsubmitted candidates before burning LLM budget again
         preexisting_unsubmitted = _load_unsubmitted_survived() if (reuse_unsubmitted_first and not dry_run) else []
@@ -792,7 +781,6 @@ class CompetitionOrchestrator:
                 variant_hunt=variant_hunt,
                 target_new_findings=target_new_findings,
                 reexplore_covered=reexplore_covered,
-                advisory_cues=advisory_cues,
             )
 
         raw_survived = preexisting_unsubmitted if skip_reaudit else _load_unsubmitted_survived()
