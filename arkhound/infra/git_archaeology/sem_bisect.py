@@ -147,6 +147,18 @@ class SemBisectEngine:
         self._is_partial_clone_cached = proc.returncode == 0 and "blob:none" in proc.stdout.lower()
         return self._is_partial_clone_cached
 
+    def resolve_valid_ref(self, ref: str) -> str:
+        """Verify `ref` resolves to a local commit; fall back to `HEAD` in untagged offline contest repos."""
+        cleaned = (ref or "").strip() or "HEAD"
+        chk = self._run_git(["rev-parse", "--verify", f"{cleaned}^{{commit}}"], check=False, timeout_s=5.0)
+        if chk.returncode == 0:
+            return cleaned
+        head_chk = self._run_git(["rev-parse", "--verify", "HEAD^{commit}"], check=False, timeout_s=5.0)
+        if head_chk.returncode == 0:
+            logger.warning("Ref %r not found in %s; falling back to HEAD.", cleaned, self.repo_path)
+            return "HEAD"
+        return cleaned
+
     def is_ancestor(self, commit_sha: str, target_ref: str) -> bool:
         """Deterministic `git merge-base --is-ancestor` check."""
         proc = self._run_git(
@@ -207,7 +219,7 @@ class SemBisectEngine:
         ref: str,
         file_path: str,
         *,
-        max_commits: int = 50,
+        max_commits: int = 150,
     ) -> dict[str, CommitRecord]:
         """Map commit SHA -> CommitRecord carrying the exact historical path across file renames."""
         proc = self._run_git(
@@ -374,10 +386,11 @@ class SemBisectEngine:
         end_line: int,
         *,
         symbol_hint: str | None = None,
-        max_commits: int = 40,
+        max_commits: int = 120,
     ) -> list[CommitRecord]:
         """Return oldest-to-newest non-trivial commits touching `[start_line, end_line]`, preserving renames & moves."""
-        rename_map = self._extract_rename_aware_file_history(ref, file_path, max_commits=max(max_commits, 50))
+        ref = self.resolve_valid_ref(ref)
+        rename_map = self._extract_rename_aware_file_history(ref, file_path, max_commits=max(max_commits, 150))
 
         proc = self._run_git(
             [
@@ -506,7 +519,9 @@ class SemBisectEngine:
                     if symbol_hint in txt and "(" in txt:
                         anchor_line = idx
                         break
-                    if short_sym in txt and "(" in txt and FUNC_HEADER_RE.match(txt):
+                    if short_sym in txt and "(" in txt and (
+                        FUNC_HEADER_RE.match(txt) or f"::{short_sym}(" in txt or f" {short_sym}(" in txt
+                    ):
                         anchor_line = idx
                         break
             lo = max(1, anchor_line - 15 if symbol_hint else anchor_line - radius)
@@ -564,6 +579,7 @@ class SemBisectEngine:
         include_exposure_hint: bool = False,
     ) -> BisectResult:
         """Execute O(log k) binary search to locate the exact vulnerability-introducing commit."""
+        ref = await asyncio.to_thread(self.resolve_valid_ref, ref)
         anchor = await asyncio.to_thread(self.get_blame_anchor, ref, file_path, trigger_line)
         resolved_sym = symbol_hint or await asyncio.to_thread(self.detect_enclosing_symbol, ref, file_path, trigger_line)
         start_ln = func_start or max(1, trigger_line - 25)

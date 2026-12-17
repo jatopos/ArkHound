@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -33,11 +34,20 @@ from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.scheduler import CyberneticScheduler
 from arkhound.controller.state_db import FindingRecord, StateDB
 from arkhound.harness.model_router import VOIModelRouter
+from arkhound.harness.tools import clear_code_files_cache
 from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
 from arkhound.infra.l2_l3_explorer import EXPANDED_CWE_ADJACENT, _git_merge_pair_commits
 from arkhound.infra.trust_slam import TrustSlamCartographer
 
 logger = logging.getLogger(__name__)
+
+
+class CooldownDeferredError(SubmissionGuardError):
+    """Raised when a challenge enters cooldown and should be requeued instead of stalling sibling challenges."""
+
+    def __init__(self, message: str, *, ready_at: float) -> None:
+        super().__init__(message)
+        self.ready_at = ready_at
 
 HIGH_SIGNAL_NDAY_CWES: frozenset[str] = frozenset(
     {
@@ -236,6 +246,13 @@ def _track_level_statuses(challenge_state: dict[str, Any], track_id: str) -> dic
     return {}
 
 
+def _track_attempts_used(challenge_state: dict[str, Any], track_id: str) -> int:
+    for t in challenge_state.get("tracks") or []:
+        if str(t.get("trackId")) == str(track_id):
+            return sum(int(lv.get("attemptsUsed") or 0) for lv in (t.get("levels") or []))
+    return 0
+
+
 def _count_unsolved_tracks(challenge_state: dict[str, Any]) -> int:
     unsolved = 0
     for t in challenge_state.get("tracks") or []:
@@ -325,14 +342,28 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
     else:
         archetype = "SA_IPC"
 
-    # Read exact baseline commit from `.git/HEAD` if present in baseline source tree
+    # Read exact baseline commit from local `.git` (handles both detached HEAD and symbolic `ref: refs/heads/...`)
     base_dir = oh_root / cand_rel
     baseline_ref: str | None = None
-    head_file = base_dir / ".git" / "HEAD"
-    if head_file.is_file():
-        head_txt = head_file.read_text(encoding="utf-8", errors="replace").strip()
-        if len(head_txt) == 40 and all(c in "0123456789abcdefABCDEF" for c in head_txt):
-            baseline_ref = head_txt
+    if (base_dir / ".git").exists():
+        head_file = base_dir / ".git" / "HEAD"
+        if head_file.is_file():
+            head_txt = head_file.read_text(encoding="utf-8", errors="replace").strip()
+            if len(head_txt) == 40 and all(c in "0123456789abcdefABCDEF" for c in head_txt):
+                baseline_ref = head_txt
+        if baseline_ref is None:
+            try:
+                rp = subprocess.run(
+                    ["git", "-C", str(base_dir), "rev-parse", "--verify", "HEAD^{commit}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if rp.returncode == 0 and rp.stdout.strip():
+                    baseline_ref = rp.stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                pass
 
     # Look for configured or sibling full-history `*_repo` git clone (critical for accurate L2 SemBisect-Blame)
     git_repo_path: str | None = None
@@ -499,6 +530,7 @@ class CompetitionOrchestrator:
         variant_hunt: bool = False,
         max_l1_submissions: int = 12,
         allow_cooldown: bool = False,
+        defer_on_cooldown: bool = False,
         target_new_findings: int | None = None,
         reexplore_covered: bool = False,
     ) -> dict[str, Any]:
@@ -508,21 +540,65 @@ class CompetitionOrchestrator:
         if not any(r.name == target.name and r.subdir == target.subdir for r in self.cfg.repos):
             self.cfg.repos.append(target)
 
+        try:
+            return await self._solve_challenge_impl(
+                t_start=t_start,
+                game_id=game_id,
+                challenge_id=challenge_id,
+                target=target,
+                max_nodes=max_nodes,
+                min_priority=min_priority,
+                dry_run=dry_run,
+                variant_hunt=variant_hunt,
+                max_l1_submissions=max_l1_submissions,
+                allow_cooldown=allow_cooldown,
+                defer_on_cooldown=defer_on_cooldown,
+                target_new_findings=target_new_findings,
+                reexplore_covered=reexplore_covered,
+            )
+        finally:
+            clear_code_files_cache()
+
+    async def _solve_challenge_impl(
+        self,
+        *,
+        t_start: float,
+        game_id: int,
+        challenge_id: int,
+        target: RepoTarget,
+        max_nodes: int,
+        min_priority: float,
+        dry_run: bool,
+        variant_hunt: bool,
+        max_l1_submissions: int,
+        allow_cooldown: bool,
+        defer_on_cooldown: bool,
+        target_new_findings: int | None,
+        reexplore_covered: bool,
+    ) -> dict[str, Any]:
         challenge_state: dict[str, Any] | None = None
         had_unsolved_initially = True
         eff_max_l1 = max_l1_submissions
         if not dry_run:
-            if allow_cooldown:
-                challenge_state = await self._wait_for_cooldown_if_needed(game_id, challenge_id)
-            else:
-                challenge_state = await self.platform.get_challenge_status(game_id, challenge_id)
+            challenge_state = await self.platform.get_challenge_status(game_id, challenge_id)
+            cd = challenge_state.get("cooldown") if isinstance(challenge_state.get("cooldown"), dict) else {}
+            until_ts = _parse_timestamp_epoch(cd.get("cooldownUntil"))
+            if until_ts is not None and until_ts > time.time():
+                if defer_on_cooldown:
+                    raise CooldownDeferredError(
+                        f"Challenge #{challenge_id} in cooldown until {cd.get('cooldownUntil')}",
+                        ready_at=until_ts + 2.0,
+                    )
+                if allow_cooldown:
+                    challenge_state = await self._wait_for_cooldown_if_needed(game_id, challenge_id)
             ok, reason = self.platform.check_challenge_state_guards(challenge_state, level=1)
             if not ok:
                 raise SubmissionGuardError(f"Aborted before audit: {reason}")
             tracks_list = challenge_state.get("tracks") or []
             had_unsolved_initially = _count_unsolved_tracks(challenge_state) > 0
             if tracks_list:
-                eff_max_l1 = max(max_l1_submissions, min(36, 4 * len(tracks_list)))
+                # Cap L1 candidates conservatively relative to track count and per-vuln 10-attempt limit
+                eff_max_l1 = min(max_l1_submissions, max(4, 3 * len(tracks_list)))
 
         mapped_nodes = self.cartographer.map_repository(target)
 
@@ -582,10 +658,18 @@ class CompetitionOrchestrator:
             }
             try:
                 if not dry_run:
-                    if allow_cooldown:
-                        live_ch = await self._wait_for_cooldown_if_needed(game_id, challenge_id)
-                    else:
-                        live_ch = await self.platform.get_challenge_status(game_id, challenge_id)
+                    live_ch = await self.platform.get_challenge_status(game_id, challenge_id)
+                    cd = live_ch.get("cooldown") if isinstance(live_ch.get("cooldown"), dict) else {}
+                    until_ts = _parse_timestamp_epoch(cd.get("cooldownUntil"))
+                    if until_ts is not None and until_ts > time.time():
+                        if defer_on_cooldown:
+                            raise CooldownDeferredError(
+                                f"Challenge #{challenge_id} entered cooldown until {cd.get('cooldownUntil')}",
+                                ready_at=until_ts + 2.0,
+                            )
+                        if allow_cooldown:
+                            live_ch = await self._wait_for_cooldown_if_needed(game_id, challenge_id)
+                    if not allow_cooldown:
                         cd = live_ch.get("cooldown") or {}
                         wc = int(cd.get("wrongCount") or 0)
                         wl = int(cd.get("wrongAnswerLimit") or 10)
@@ -676,7 +760,17 @@ class CompetitionOrchestrator:
                         track_report["l2"] = l2_candidates[0]
 
                     if not l2_solved and l2_candidates:
-                        for sha_cand in l2_candidates[:5]:
+                        hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+                        used_live = _track_attempts_used(ch_after_l1, track_str)
+                        used_local = self.db.count_challenge_submissions(
+                            game_id=game_id,
+                            challenge_id=challenge_id,
+                            track_id=track_str,
+                        )
+                        remaining_for_track = max(0, hard_cap - max(used_live, used_local))
+                        # Reserve at least 1 attempt for L3 when budget > 2 so L2 retries never exhaust the 10-attempt cap
+                        l2_budget = min(3, max(1, remaining_for_track - 1)) if remaining_for_track > 1 else remaining_for_track
+                        for sha_cand in l2_candidates[:l2_budget]:
                             r2 = await self._submit_with_cooldown_retry(
                                 game_id=game_id,
                                 challenge_id=challenge_id,
@@ -685,7 +779,7 @@ class CompetitionOrchestrator:
                                 answer=sha_cand,
                                 track_id_override=track_str,
                                 dry_run=False,
-                                allow_cooldown=allow_cooldown,
+                                allow_cooldown=(allow_cooldown and not defer_on_cooldown),
                             )
                             track_report["results"].append({"level": 2, "answer": sha_cand, "response": r2})
                             if r2.get("banDetected"):
@@ -698,13 +792,20 @@ class CompetitionOrchestrator:
                                 break
 
                     if l2_solved and not l3_solved and finding.get("cwe_id"):
+                        hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+                        used_local = self.db.count_challenge_submissions(
+                            game_id=game_id,
+                            challenge_id=challenge_id,
+                            track_id=track_str,
+                        )
+                        l3_budget = min(2, max(0, hard_cap - used_local))
                         primary_cwe = str(finding["cwe_id"]).strip().upper()
                         l3_candidates = [primary_cwe, *CWE_ADJACENT_FALLBACK.get(primary_cwe, ())]
                         dedup_l3: list[str] = []
                         for c in l3_candidates:
                             if c and c not in dedup_l3:
                                 dedup_l3.append(c)
-                        for cwe_cand in dedup_l3[:4]:
+                        for cwe_cand in dedup_l3[:l3_budget]:
                             r3 = await self._submit_with_cooldown_retry(
                                 game_id=game_id,
                                 challenge_id=challenge_id,
@@ -713,7 +814,7 @@ class CompetitionOrchestrator:
                                 answer=cwe_cand,
                                 track_id_override=track_str,
                                 dry_run=False,
-                                allow_cooldown=allow_cooldown,
+                                allow_cooldown=(allow_cooldown and not defer_on_cooldown),
                             )
                             track_report["results"].append({"level": 3, "answer": cwe_cand, "response": r3})
                             if r3.get("banDetected"):
@@ -751,9 +852,16 @@ class CompetitionOrchestrator:
                                 },
                             }
                         )
+            except CooldownDeferredError:
+                raise
             except SubmissionGuardError as exc:
                 logger.warning("Submission guard halted track %s: %s", fid, exc)
                 err_low = str(exc).lower()
+                if not dry_run and defer_on_cooldown and "cooldown" in err_low:
+                    live_cd = await self.platform.get_challenge_status(game_id, challenge_id)
+                    cd_obj = live_cd.get("cooldown") if isinstance(live_cd.get("cooldown"), dict) else {}
+                    until_ts = _parse_timestamp_epoch(cd_obj.get("cooldownUntil")) or (time.time() + 60.0)
+                    raise CooldownDeferredError(str(exc), ready_at=until_ts + 2.0) from exc
                 if not dry_run and allow_cooldown and "cooldown" in err_low and "exceeds safety cap" not in err_low:
                     await self._wait_for_cooldown_if_needed(game_id, challenge_id)
                     track_report["blocked_reason"] = f"Cooldown encountered (waited & continued): {exc}"
@@ -794,88 +902,169 @@ class CompetitionOrchestrator:
         include_solved: bool = False,
         max_challenges: int | None = None,
         allow_cooldown: bool = False,
+        max_waves: int = 1,
     ) -> dict[str, Any]:
-        """Zero-human full-contest onsite runner: pulls all challenges, sorts fastest-first, skips cooldowns."""
+        """Zero-human full-contest onsite runner: pulls all challenges, sorts fastest-first, requeues cooldowns."""
         t0 = time.perf_counter()
-        details = await self.platform.get_game_details(game_id)
-        raw_challenges = details.get("challenges") or []
-        if isinstance(raw_challenges, dict):
-            challenges = [c for lst in raw_challenges.values() if isinstance(lst, list) for c in lst if isinstance(c, dict)]
-        else:
-            challenges = [c for c in raw_challenges if isinstance(c, dict)]
-
-        queue: list[tuple[float, int, int, dict[str, Any], RepoTarget]] = []
-        skipped: list[dict[str, Any]] = []
-
-        for ch in challenges:
-            cid = int(ch.get("id") or 0)
-            if not cid:
-                continue
-            target = _infer_repo_target(self.cfg, ch)
-            if target is None:
-                skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": "Local source repo not found"})
-                continue
-
-            unsolved_tracks = max(1, int(ch.get("score") or 10) // 10)
-            if not include_solved:
-                try:
-                    st = await self.platform.get_challenge_status(game_id, cid)
-                except Exception as exc:  # noqa: BLE001
-                    skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": f"Status fetch failed: {exc}"})
-                    continue
-                unsolved_tracks = _count_unsolved_tracks(st)
-                if unsolved_tracks == 0 and len(st.get("tracks") or []) > 0:
-                    skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": "All tracks already solved"})
-                    continue
-                ok, reason = self.platform.check_challenge_state_guards(st, level=1)
-                if not ok:
-                    if allow_cooldown and "cooldown" in reason.lower() and "locked" not in reason.lower() and "ban" not in reason.lower():
-                        # Queue cooling-down challenges after ready challenges so cooldown elapses naturally
-                        pass
-                    else:
-                        skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": reason})
-                        continue
-
-            size_est = _estimate_target_size(self.cfg, target)
-            # Highest Unsolved-Tracks-Per-File ROI first -> maximizes points per minute & minimizes tie-breaker elapsed time!
-            roi = unsolved_tracks / max(8.0, float(size_est))
-            queue.append((-roi, size_est, cid, ch, target))
-
-        queue.sort(key=lambda item: (item[0], item[1], item[2]))
-        if max_challenges is not None and max_challenges > 0:
-            queue = queue[:max_challenges]
-
         results: list[dict[str, Any]] = []
-        for neg_roi, size_est, cid, ch, target in queue:
-            logger.info(
-                "[compete-all] Starting challenge #%d %s (%s, files=%d, roi=%.3f)",
-                cid,
-                ch.get("title"),
-                target.archetype,
-                size_est,
-                -neg_roi,
-            )
-            try:
-                res = await self.solve_challenge(
-                    game_id=game_id,
-                    challenge_id=cid,
-                    target=target,
-                    max_nodes=max_nodes_per_challenge,
-                    min_priority=min_priority,
-                    dry_run=dry_run,
-                    variant_hunt=variant_hunt,
-                    allow_cooldown=allow_cooldown,
+        skipped: list[dict[str, Any]] = []
+        total_waves = max(1, int(max_waves))
+
+        for wave in range(1, total_waves + 1):
+            details = await self.platform.get_game_details(game_id)
+            raw_challenges = details.get("challenges") or []
+            if isinstance(raw_challenges, dict):
+                challenges = [
+                    c for lst in raw_challenges.values() if isinstance(lst, list) for c in lst if isinstance(c, dict)
+                ]
+            else:
+                challenges = [c for c in raw_challenges if isinstance(c, dict)]
+
+            # (ready_at, -roi, size_est, cid, ch, target)
+            pending: list[tuple[float, float, int, int, dict[str, Any], RepoTarget]] = []
+            wave_skipped: list[dict[str, Any]] = []
+
+            for ch in challenges:
+                cid = int(ch.get("id") or 0)
+                if not cid:
+                    continue
+                target = _infer_repo_target(self.cfg, ch)
+                if target is None:
+                    wave_skipped.append(
+                        {"challenge_id": cid, "title": ch.get("title"), "reason": "Local source repo not found"}
+                    )
+                    continue
+
+                ready_at = 0.0
+                unsolved_tracks = max(1, int(ch.get("score") or 10) // 10)
+                if not include_solved:
+                    try:
+                        st = await self.platform.get_challenge_status(game_id, cid)
+                    except Exception as exc:  # noqa: BLE001
+                        wave_skipped.append(
+                            {"challenge_id": cid, "title": ch.get("title"), "reason": f"Status fetch failed: {exc}"}
+                        )
+                        continue
+                    unsolved_tracks = _count_unsolved_tracks(st)
+                    if unsolved_tracks == 0 and len(st.get("tracks") or []) > 0:
+                        wave_skipped.append(
+                            {"challenge_id": cid, "title": ch.get("title"), "reason": "All tracks already solved"}
+                        )
+                        continue
+                    ok, reason = self.platform.check_challenge_state_guards(st, level=1)
+                    if not ok:
+                        if (
+                            allow_cooldown
+                            and "cooldown" in reason.lower()
+                            and "locked" not in reason.lower()
+                            and "ban" not in reason.lower()
+                        ):
+                            cd_obj = st.get("cooldown") if isinstance(st.get("cooldown"), dict) else {}
+                            until_ts = _parse_timestamp_epoch(cd_obj.get("cooldownUntil"))
+                            ready_at = (until_ts + 2.0) if until_ts else (time.time() + 60.0)
+                        else:
+                            wave_skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": reason})
+                            continue
+
+                size_est = _estimate_target_size(self.cfg, target)
+                # Highest Unsolved-Tracks-Per-File ROI first -> maximizes points per minute!
+                roi = unsolved_tracks / max(8.0, float(size_est))
+                pending.append((ready_at, -roi, size_est, cid, ch, target))
+
+            if wave == 1:
+                skipped.extend(wave_skipped)
+
+            pending.sort(key=lambda item: (item[0] > time.time(), item[1], item[2], item[3]))
+            if max_challenges is not None and max_challenges > 0:
+                pending = pending[:max_challenges]
+            if not pending:
+                break
+
+            deferred_retries: dict[int, int] = {}
+            wave_nodes = max_nodes_per_challenge if wave == 1 else max(25, max_nodes_per_challenge)
+            wave_min_prio = min_priority if wave == 1 else max(5.0, min_priority - 10.0 * (wave - 1))
+
+            while pending:
+                now = time.time()
+                ready_idx = next((i for i, item in enumerate(pending) if item[0] <= now), None)
+                if ready_idx is None:
+                    if not allow_cooldown:
+                        for _, _, _, cid, ch, _ in pending:
+                            skipped.append(
+                                {"challenge_id": cid, "title": ch.get("title"), "reason": "Cooldown active"}
+                            )
+                        break
+                    # Only sleep when ALL remaining challenges are cooling down; pick the earliest ready one
+                    pending.sort(key=lambda item: item[0])
+                    wait_s = max(1.0, pending[0][0] - now)
+                    if wait_s > 1800.0:
+                        for _, _, _, cid, ch, _ in pending:
+                            skipped.append(
+                                {
+                                    "challenge_id": cid,
+                                    "title": ch.get("title"),
+                                    "reason": f"Cooldown {int(wait_s)}s exceeds safety cap (1800s)",
+                                }
+                            )
+                        break
+                    logger.info(
+                        "[compete-all] All %d remaining challenge(s) cooling down; sleeping %.0fs for #%d...",
+                        len(pending),
+                        wait_s,
+                        pending[0][3],
+                    )
+                    await asyncio.sleep(min(30.0, wait_s))
+                    continue
+
+                _, neg_roi, size_est, cid, ch, target = pending.pop(ready_idx)
+                logger.info(
+                    "[compete-all][wave %d/%d] Starting challenge #%d %s (%s, files=%d, roi=%.3f)",
+                    wave,
+                    total_waves,
+                    cid,
+                    ch.get("title"),
+                    target.archetype,
+                    size_est,
+                    -neg_roi,
                 )
-                results.append(res)
-            except SubmissionGuardError as exc:
-                skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": str(exc)})
-            except Exception as exc:  # noqa: BLE001
-                logger.error("[compete-all] Error on challenge #%d: %s", cid, exc)
-                skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": f"Runtime error: {exc}"})
+                try:
+                    res = await self.solve_challenge(
+                        game_id=game_id,
+                        challenge_id=cid,
+                        target=target,
+                        max_nodes=wave_nodes,
+                        min_priority=wave_min_prio,
+                        dry_run=dry_run,
+                        variant_hunt=variant_hunt or (wave >= 2),
+                        allow_cooldown=allow_cooldown,
+                        defer_on_cooldown=allow_cooldown,
+                        reexplore_covered=(wave >= 2),
+                    )
+                    res["wave"] = wave
+                    results.append(res)
+                except CooldownDeferredError as cde:
+                    retries = deferred_retries.get(cid, 0) + 1
+                    deferred_retries[cid] = retries
+                    if allow_cooldown and retries <= 3:
+                        logger.info(
+                            "[compete-all] Requeuing cooling-down challenge #%d (retry %d/3, ready in %.0fs)",
+                            cid,
+                            retries,
+                            max(0.0, cde.ready_at - time.time()),
+                        )
+                        pending.append((cde.ready_at, neg_roi, size_est, cid, ch, target))
+                    else:
+                        skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": str(cde)})
+                except SubmissionGuardError as exc:
+                    skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": str(exc)})
+                except Exception as exc:  # noqa: BLE001
+                    logger.error("[compete-all] Error on challenge #%d: %s", cid, exc)
+                    skipped.append({"challenge_id": cid, "title": ch.get("title"), "reason": f"Runtime error: {exc}"})
 
         return {
             "game_id": game_id,
             "dry_run": dry_run,
+            "waves_configured": total_waves,
             "total_elapsed_seconds": round(time.perf_counter() - t0, 2),
             "challenges_processed": len(results),
             "challenges_skipped": len(skipped),

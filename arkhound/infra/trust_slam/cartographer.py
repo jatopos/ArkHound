@@ -200,6 +200,9 @@ class TrustSlamCartographer:
                 score -= 5.0
             if h.sensitive_sinks:
                 score += 15.0
+            if h.weak_auth_gate:
+                # SystemApp-only or legacy API-version compat gates can be bypassed by native callers or crafted targetAPIVersion
+                score += 14.0
             # Downweight client-side CallbackStub / frameworks stubs so privileged SA server stubs under services/ rank first
             cls_low = h.class_name.lower()
             path_low = h.file_path.lower()
@@ -228,6 +231,7 @@ class TrustSlamCartographer:
                         "parcel_reads": [{"line": ln, "fn": fn} for ln, fn in h.parcel_reads[:20]],
                         "sensitive_sinks": [{"line": ln, "fn": fn} for ln, fn in h.sensitive_sinks[:15]],
                         "untrusted_selinux_reachable": untrusted_reachable,
+                        "weak_or_compat_auth_gate": h.weak_auth_gate,
                     },
                     pre_auth_reads=h.pre_auth_reads,
                     privilege_delta=h.privilege_delta,

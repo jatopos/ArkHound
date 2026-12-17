@@ -1,0 +1,23 @@
+[Unit]
+Description=ArkHound Unattended Onsite CTF Runner (16 GB RAM guarded)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ArkHound
+Environment=PYTHONUNBUFFERED=1
+Environment=ARKHOUND_OFFLINE_MODE=1
+Environment=ARKHOUND_DISABLE_AUTO_GIT_HYDRATE=1
+EnvironmentFile=-%h/ArkHound/.env
+ExecStart=%h/ArkHound/.venv/bin/arkhound -c %h/ArkHound/config.onsite.yaml onsite-run --archive %h/target.tar.zst.enc --sha256-file %h/target.tar.zst.enc.sha256 --output-dir %h/openharmony_target --concurrency 4 --max-waves 3 --allow-cooldown --live
+Restart=always
+RestartSec=10
+# Leave >= 3 GB headroom on 16 GB onsite machines for OS + streaming decrypt buffers
+MemoryHigh=11G
+MemoryMax=13G
+StandardOutput=append:%h/ArkHound/runs/onsite_finals/logs/service_stdout.log
+StandardError=append:%h/ArkHound/runs/onsite_finals/logs/service_stderr.log
+
+[Install]
+WantedBy=default.target

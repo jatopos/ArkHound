@@ -14,6 +14,26 @@ from pathlib import Path
 from .ipc_stub_parser import _find_matching_brace, _offset_to_line
 from .net_media_parser import GenericEntryInfo, _iter_source_files
 
+HEADER_EXTS = {".h", ".hpp", ".hh"}
+INLINE_HEADER_FUNC_RE = re.compile(
+    r"^[ \t]{2,8}(?:(?:static|inline|virtual|constexpr)\s+)*"
+    r"(?:[\w:<>&*,]+[ \t]+)+?"
+    r"([A-Za-z_]\w*)[ \t]*"
+    r"\(([^;{}]{0,600})\)[ \t]*(?:const[ \t]*)?(?:override[ \t]*)?(?:\r?\n[ \t]*)?\{",
+    re.MULTILINE,
+)
+
+# nlohmann::json unchecked `.at(...)` / `.get<T>()` under `-fno-exceptions` -> std::abort() DoS
+NLOHMANN_JSON_HINT_RE = re.compile(r"\b(?:nlohmann::json|jsonObject|jsonBuf|jsonData|\.contains\s*\()")
+NLOHMANN_JSON_ACCESS_RE = re.compile(r"(?:\.at\s*\(\s*[^)\n]{1,80}\)|\.get\s*<\s*(?:std::)?(?:string|int\w*|uint\w*|bool|double|float)\s*>\s*\(\s*\))")
+NLOHMANN_TYPE_CHECK_RE = re.compile(r"\.is_(?:string|number|number_integer|number_unsigned|boolean|array|object|primitive)\s*\(")
+
+# Untrusted integer/JSON field passed directly as a POSIX file descriptor into lseek/read/pread/fstat
+FD_CONSUME_RE = re.compile(r"\b(?:lseek|lseek64|pread|pread64|fstat|read)\s*\(")
+UNTRUSTED_INT_SOURCE_RE = re.compile(
+    r"(?:\bRead(?:Int32|Uint32|Int64)\s*\(|\bcJSON_GetObjectItem\b|\.get\s*<\s*int|\.at\s*\(|\bstoi\s*\(|\batoi\s*\()"
+)
+
 CPP_KEYWORDS = frozenset(
     {
         "if",
@@ -193,6 +213,19 @@ def _find_unchecked_alloc_deref(body: str) -> list[str]:
     return sorted(set(hits))
 
 
+def _iter_sink_files(scan_root: Path) -> list[Path]:
+    """Iterate C/C++ implementation sources AND implementation headers containing inline function bodies."""
+    files = list(_iter_source_files(scan_root))
+    skip_dirs = {"test", "tests", "unittest", "fuzztest", "mock", "mocks", "benchmark"}
+    for p in scan_root.rglob("*"):
+        if not p.is_file() or p.suffix.lower() not in HEADER_EXTS:
+            continue
+        if {part.lower() for part in p.parts} & skip_dirs:
+            continue
+        files.append(p)
+    return files
+
+
 def analyze_native_sinks(
     repo_root: Path,
     *,
@@ -200,7 +233,7 @@ def analyze_native_sinks(
     archetype: str = "NATIVE_SINK",
     exclude_symbols: set[tuple[str, str]] | None = None,
 ) -> list[GenericEntryInfo]:
-    """Scan C/C++ functions for concrete memory/pointer/lifecycle risk signals at zero LLM cost."""
+    """Scan C/C++ functions (including inline header implementations) for concrete memory/pointer/lifecycle risk signals."""
     scan_root = (repo_root / subdir) if subdir else repo_root
     if not scan_root.exists():
         return []
@@ -208,8 +241,11 @@ def analyze_native_sinks(
     excluded = exclude_symbols or set()
     entries: list[GenericEntryInfo] = []
 
-    for src_file in _iter_source_files(scan_root):
+    for src_file in _iter_sink_files(scan_root):
         text = src_file.read_text(encoding="utf-8", errors="replace")
+        is_header = src_file.suffix.lower() in HEADER_EXTS
+        if is_header and "{" not in text:
+            continue
         rel_path = src_file.relative_to(repo_root).as_posix()
         smart_ptr_vars = set(SMART_PTR_VAR_RE.findall(text))
         atomic_vars = _collect_atomic_vars(repo_root, src_file)
@@ -221,8 +257,13 @@ def analyze_native_sinks(
         var_locked_funcs: dict[str, set[str]] = {}
         var_locked_count: dict[str, int] = {}
         var_unlocked_count: dict[str, int] = {}
+        seen_starts: set[int] = set()
 
-        for m in FUNC_DEF_RE.finditer(text):
+        func_matches = list(FUNC_DEF_RE.finditer(text))
+        if is_header:
+            func_matches.extend(INLINE_HEADER_FUNC_RE.finditer(text))
+
+        for m in func_matches:
             symbol = m.group(1)
             short_name = symbol.split("::")[-1]
             if short_name in CPP_KEYWORDS:
@@ -230,9 +271,12 @@ def analyze_native_sinks(
             open_brace = m.end() - 1
             close_brace = _find_matching_brace(text, open_brace)
             start_line = _offset_to_line(text, m.start())
+            if start_line in seen_starts:
+                continue
             end_line = _offset_to_line(text, close_brace)
             if end_line - start_line < 3:
                 continue
+            seen_starts.add(start_line)
             body = text[open_brace : close_brace + 1]
             held_locks = _extract_held_locks(body)
             mutated = _extract_mutated_members(body) - atomic_vars
@@ -376,6 +420,25 @@ def analyze_native_sinks(
             if ASYNC_RAW_THIS_RE.search(body) and "weak_from_this" not in body and "wptr<" not in body:
                 signals.append("async_raw_this_capture")
                 bonus += 35.0
+
+            # nlohmann::json unchecked `.at()` / `.get<T>()` without type check -> std::abort() under -fno-exceptions
+            if (
+                NLOHMANN_JSON_HINT_RE.search(body)
+                and NLOHMANN_JSON_ACCESS_RE.search(body)
+                and not NLOHMANN_TYPE_CHECK_RE.search(body)
+                and "try {" not in body
+            ):
+                signals.append("nlohmann_json_unchecked_type_abort")
+                bonus += 38.0
+
+            # Untrusted integer/JSON field passed directly as a POSIX fd (arbitrary fd read/lseek confused deputy)
+            if (
+                FD_CONSUME_RE.search(body)
+                and UNTRUSTED_INT_SOURCE_RE.search(body)
+                and "ReadFileDescriptor" not in body
+            ):
+                signals.append("untrusted_int_as_fd")
+                bonus += 36.0
 
             if not signals:
                 # For ENGINE_SUBDIR, keep non-trivial parser/builtin/runtime functions with safe-copy ops

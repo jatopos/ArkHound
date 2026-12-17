@@ -335,7 +335,11 @@ def ensure_git_repo_ready(
     existing, _ = resolve_existing_git_repo(cfg, repo_name)
     if existing is not None:
         return existing
-    if not auto_hydrate or os.environ.get("ARKHOUND_DISABLE_AUTO_GIT_HYDRATE", "").strip() == "1":
+    if (
+        not auto_hydrate
+        or cfg.is_offline_mode()
+        or os.environ.get("ARKHOUND_DISABLE_AUTO_GIT_HYDRATE", "").strip() == "1"
+    ):
         return None
     res = hydrate_repo_git(cfg, repo_name, rel_path=rel_path, remote_url=remote_url)
     if res.ok and res.git_repo_path:

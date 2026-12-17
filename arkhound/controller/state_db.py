@@ -108,6 +108,23 @@ CREATE TABLE IF NOT EXISTS run_checkpoints (
     value_json       TEXT NOT NULL,
     updated_at       REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS submission_ledger (
+    submission_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id          INTEGER NOT NULL,
+    challenge_id     INTEGER NOT NULL,
+    track_id         TEXT NOT NULL DEFAULT '',
+    finding_id       TEXT NOT NULL,
+    level            INTEGER NOT NULL,
+    answer_norm      TEXT NOT NULL,
+    status_label     TEXT NOT NULL DEFAULT '',
+    accepted         INTEGER NOT NULL DEFAULT 0,
+    response_json    TEXT NOT NULL DEFAULT '{}',
+    created_at       REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_submission_scope
+    ON submission_ledger (game_id, challenge_id, track_id, level);
 """
 
 
@@ -549,6 +566,108 @@ class StateDB:
                 (finding_id,),
             ).fetchone()
             return int(row["submit_attempts"]) if row else 0
+
+    @staticmethod
+    def _normalize_submission_answer(level: int, answer: str) -> str:
+        cleaned = answer.strip()
+        if level == 2:
+            return cleaned.lower()
+        if level == 3:
+            return cleaned.upper()
+        return cleaned.replace("\\", "/").lstrip("/")
+
+    def record_submission(
+        self,
+        *,
+        game_id: int,
+        challenge_id: int,
+        finding_id: str,
+        level: int,
+        answer: str,
+        track_id: str | None = None,
+        status_label: str = "",
+        accepted: bool = False,
+        response: dict[str, Any] | None = None,
+    ) -> int:
+        norm = self._normalize_submission_answer(level, answer)
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO submission_ledger (
+                    game_id, challenge_id, track_id, finding_id, level,
+                    answer_norm, status_label, accepted, response_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(game_id),
+                    int(challenge_id),
+                    str(track_id or ""),
+                    finding_id,
+                    int(level),
+                    norm,
+                    status_label,
+                    1 if accepted else 0,
+                    json.dumps(response or {}, ensure_ascii=False),
+                    time.time(),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def has_submitted_answer(
+        self,
+        *,
+        game_id: int,
+        challenge_id: int,
+        level: int,
+        answer: str,
+        track_id: str | None = None,
+    ) -> bool:
+        norm = self._normalize_submission_answer(level, answer)
+        with self._lock:
+            if level == 1:
+                row = self._conn.execute(
+                    """
+                    SELECT 1 FROM submission_ledger
+                    WHERE game_id = ? AND challenge_id = ? AND level = 1 AND answer_norm = ?
+                    LIMIT 1
+                    """,
+                    (int(game_id), int(challenge_id), norm),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    """
+                    SELECT 1 FROM submission_ledger
+                    WHERE game_id = ? AND challenge_id = ? AND track_id = ? AND level = ? AND answer_norm = ?
+                    LIMIT 1
+                    """,
+                    (int(game_id), int(challenge_id), str(track_id or ""), int(level), norm),
+                ).fetchone()
+            return row is not None
+
+    def count_challenge_submissions(
+        self,
+        *,
+        game_id: int,
+        challenge_id: int,
+        track_id: str | None = None,
+        level: int | None = None,
+    ) -> int:
+        clauses = ["game_id = ?", "challenge_id = ?"]
+        params: list[Any] = [int(game_id), int(challenge_id)]
+        if track_id is not None:
+            clauses.append("track_id = ?")
+            params.append(str(track_id))
+        if level is not None:
+            clauses.append("level = ?")
+            params.append(int(level))
+        where = " AND ".join(clauses)
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM submission_ledger WHERE {where}",
+                params,
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
 
     # ------------------------------------------------------------------
     # Telemetry (Meter) & Checkpoints

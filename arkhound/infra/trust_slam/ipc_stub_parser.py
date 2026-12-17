@@ -44,6 +44,14 @@ AUTH_CHECK_RE = re.compile(
     r"JudgeCallerIsAllowedToUseSystemAPI|IsSystemCalling)\s*\("
 )
 
+# Patterns indicating potentially bypassable / legacy-compat or SystemApp-only auth gates
+STRONG_PERM_CHECK_RE = re.compile(
+    r"\b(VerifyCallingPermission|VerifyPermission|VerifyAccessToken|CheckCallerPermission|"
+    r"CheckPermission|Check[A-Za-z0-9_]*Permission|Has[A-Za-z0-9_]*Permission|PermissionCheck|"
+    r"VerifyCallingOrSelfPermission|VerifyNativeToken)\s*\("
+)
+COMPAT_API_BYPASS_RE = re.compile(r"\b(?:targetAPIVersion|apiVersion|BASE_API_VERSION|compatibleVersion)\b")
+
 STRUCT_DISPATCH_ENTRY_RE = re.compile(
     r"\{\s*([A-Z][A-Z0-9_]{3,})\s*,\s*&?([A-Za-z_]\w*(?:::[A-Za-z_]\w*)?)\s*(?:,|\})"
 )
@@ -74,6 +82,7 @@ class StubHandlerInfo:
     sensitive_sinks: list[tuple[int, str]] = field(default_factory=list)
     pre_auth_reads: int = 0
     privilege_delta: bool = False
+    weak_auth_gate: bool = False
 
 
 def parse_sa_profiles(repo_root: Path) -> list[dict[str, Any]]:
@@ -264,6 +273,11 @@ def analyze_stub_file(file_path: Path, repo_root: Path) -> list[StubHandlerInfo]
 
         first_auth_line = min((ln for ln, _ in auth_checks), default=10**9)
         pre_auth_reads = sum(1 for ln, _ in parcel_reads if ln < first_auth_line)
+        has_strong_perm = bool(STRONG_PERM_CHECK_RE.search(body))
+        weak_auth = bool(
+            (auth_checks and not has_strong_perm and any("SystemApp" in fn for _, fn in auth_checks))
+            or (auth_checks and COMPAT_API_BYPASS_RE.search(body))
+        )
 
         handlers.append(
             StubHandlerInfo(
@@ -278,6 +292,7 @@ def analyze_stub_file(file_path: Path, repo_root: Path) -> list[StubHandlerInfo]
                 auth_checks=auth_checks,
                 sensitive_sinks=sensitive_sinks,
                 pre_auth_reads=pre_auth_reads,
+                weak_auth_gate=weak_auth,
             )
         )
 

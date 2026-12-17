@@ -25,6 +25,9 @@ layers (`frameworks/`), utilities (`utils/`), and runtime/VM engines (`ecmascrip
    - Pinpoint the exact unlocked mutation line as `trigger_line`.
 8. **Async Raw `this` Capture UAF (`CWE-416`) & Parcel Unchecked Index/Size (`CWE-129`/`CWE-787`/`CWE-190`)**:
    - Capturing raw `[this]` in `PostTask`/`std::thread`/callback lambdas without holding `shared_from_this()`/`wptr` when object destruction can race with callback execution.
-   - Using `MessageParcel::ReadInt32/ReadUint32` values directly in `vector::resize`/`malloc`/`memcpy`/`array[idx]` without upper/lower bound checks.
+   - Using `MessageParcel::ReadInt32/ReadUint32` or `Unmarshalling` length values directly in `vector::resize`/`malloc`/`memcpy`/`array[idx]` without upper/lower bound checks (including inline implementations in `.h` headers).
+9. **Unchecked `nlohmann::json` Type Access (`CWE-755` / `CWE-617`) & Untrusted Integer-as-FD (`CWE-284` / `CWE-20`)**:
+   - Under OpenHarmony `-fno-exceptions`, calling `json.at("k")` or `json.get<std::string>()` after only `contains("k")` without `is_string()` / `is_number()` triggers `std::abort()` and crashes critical SA processes (`foundation`, etc.).
+   - Passing an attacker-controlled JSON or Parcel integer directly into `lseek`/`read`/`pread`/`fstat` instead of validating a real IPC `ReadFileDescriptor()` exposes process-local descriptors.
 
 

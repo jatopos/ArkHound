@@ -16,6 +16,7 @@ __all__ = [
     "EvidenceRecord",
     "FindingRecord",
     "Observer",
+    "OnsiteAutoLauncher",
     "PortfolioOptimizer",
     "RepoPortfolio",
     "StateDB",
@@ -36,4 +37,8 @@ def __getattr__(name: str) -> Any:
         from .competition_mode import CompetitionOrchestrator
 
         return CompetitionOrchestrator
+    if name == "OnsiteAutoLauncher":
+        from .onsite_launcher import OnsiteAutoLauncher
+
+        return OnsiteAutoLauncher
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

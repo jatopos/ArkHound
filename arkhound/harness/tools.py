@@ -23,7 +23,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "file_path": {"type": "string", "description": "Repository-relative file path"},
                     "start_line": {"type": "integer", "description": "1-based start line"},
-                    "end_line": {"type": "integer", "description": "1-based inclusive end line (max 220 lines)"},
+                    "end_line": {"type": "integer", "description": "1-based inclusive end line (max 300 lines)"},
                 },
                 "required": ["file_path", "start_line", "end_line"],
             },
@@ -54,6 +54,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string", "description": "Symbol name or Class::Method"},
+                    "subdir": {"type": "string", "description": "Optional subdirectory to restrict search"},
                     "max_hits": {"type": "integer", "description": "Max matches (default 15)"},
                 },
                 "required": ["symbol"],
@@ -69,6 +70,7 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "symbol": {"type": "string", "description": "Method or function name"},
+                    "subdir": {"type": "string", "description": "Optional subdirectory to restrict search"},
                     "max_hits": {"type": "integer", "description": "Max matches (default 25)"},
                 },
                 "required": ["symbol"],
@@ -108,6 +110,21 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "git_log_file",
+            "description": "Inspect pre-baseline git commit subjects touching a file (strictly <= baseline ref).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {"type": "string", "description": "Repository-relative file path"},
+                    "max_commits": {"type": "integer", "description": "Max commits (default 12, cap 25)"},
+                },
+                "required": ["file_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "read_skill_card",
             "description": "Read a distilled OpenHarmony audit skill card (pass 'list' to see available cards).",
             "parameters": {
@@ -136,6 +153,12 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 _CODE_FILES_CACHE: dict[Path, list[Path]] = {}
+_MAX_CODE_FILES_CACHE_ENTRIES = 8
+
+
+def clear_code_files_cache() -> None:
+    """Release cached file lists to keep RSS bounded on 16 GB onsite machines."""
+    _CODE_FILES_CACHE.clear()
 
 
 class RepoReadOnlyTools:
@@ -167,13 +190,23 @@ class RepoReadOnlyTools:
                 max_hits=int(args.get("max_hits", 30)),
             )
         if name == "find_definition":
-            return self.find_definition(str(args.get("symbol", "")), max_hits=int(args.get("max_hits", 15)))
+            return self.find_definition(
+                str(args.get("symbol", "")),
+                subdir=str(args.get("subdir", "")),
+                max_hits=int(args.get("max_hits", 15)),
+            )
         if name == "find_callers":
-            return self.find_callers(str(args.get("symbol", "")), max_hits=int(args.get("max_hits", 25)))
+            return self.find_callers(
+                str(args.get("symbol", "")),
+                subdir=str(args.get("subdir", "")),
+                max_hits=int(args.get("max_hits", 25)),
+            )
         if name == "find_files":
             return self.find_files(str(args.get("pattern", "*")), max_results=int(args.get("max_results", 40)))
         if name == "git_blame_line":
             return self.git_blame_line(str(args.get("file_path", "")), int(args.get("line_no", 1)))
+        if name == "git_log_file":
+            return self.git_log_file(str(args.get("file_path", "")), max_commits=int(args.get("max_commits", 12)))
         if name == "read_skill_card":
             return self.read_skill_card(str(args.get("card_name", "")))
         return f"[ERROR] Unknown tool: {name}"
@@ -191,6 +224,8 @@ class RepoReadOnlyTools:
             if parts_lower & {"test", "tests", "unittest", "fuzztest", "mock", "mocks"}:
                 continue
             out.append(path)
+        if len(_CODE_FILES_CACHE) >= _MAX_CODE_FILES_CACHE_ENTRIES:
+            _CODE_FILES_CACHE.clear()
         _CODE_FILES_CACHE[resolved] = out
         return out
 
@@ -202,7 +237,7 @@ class RepoReadOnlyTools:
         if not target.is_file():
             return f"[ERROR] File not found: {file_path}"
         start = max(1, start_line)
-        end = min(start + 220, max(start, end_line))
+        end = min(start + 300, max(start, end_line))
         lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
         if start > len(lines):
             return f"[ERROR] start_line {start} exceeds file length ({len(lines)})"
@@ -225,6 +260,8 @@ class RepoReadOnlyTools:
             proc = subprocess.run(
                 [
                     "rg",
+                    "--threads",
+                    "2",
                     "--line-number",
                     "--no-heading",
                     "--color",
@@ -241,6 +278,7 @@ class RepoReadOnlyTools:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                timeout=15,
                 check=False,
             )
             lines = proc.stdout.splitlines()[:max_hits]
@@ -297,11 +335,73 @@ class RepoReadOnlyTools:
             return False
         return semi_pos == -1 or brace_pos < semi_pos
 
-    def find_definition(self, symbol: str, *, max_hits: int = 15) -> str:
+    def _rg_candidate_files(self, literal_or_regex: str, search_root: Path, *, fixed: bool = True) -> list[Path] | None:
+        """Use ripgrep (`--threads 2`) to pre-filter candidate C/C++ files instead of scanning all files in Python."""
+        if not self._has_rg:
+            return None
+        cmd = [
+            "rg",
+            "--threads",
+            "2",
+            "--files-with-matches",
+            "--color",
+            "never",
+            "-g",
+            "!*test*",
+            "-g",
+            "!*mock*",
+            "-g",
+            "*.c",
+            "-g",
+            "*.cc",
+            "-g",
+            "*.cpp",
+            "-g",
+            "*.cxx",
+            "-g",
+            "*.h",
+            "-g",
+            "*.hpp",
+            "-g",
+            "*.hh",
+            "-g",
+            "*.idl",
+        ]
+        if fixed:
+            cmd.append("--fixed-strings")
+        cmd.extend(["--", literal_or_regex, str(search_root)])
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if proc.returncode not in (0, 1):
+            return None
+        out: list[Path] = []
+        for ln in proc.stdout.splitlines():
+            p = Path(ln.strip())
+            if p.is_file():
+                out.append(p)
+        return out
+
+    def find_definition(self, symbol: str, *, subdir: str = "", max_hits: int = 15) -> str:
         """Locate C/C++ function, inline class method, class, struct, or enum definitions with concise peek bodies."""
         sym = symbol.strip()
         if not sym:
             return "[ERROR] Empty symbol."
+        try:
+            search_root = self._safe_resolve(subdir) if subdir else self.repo_root
+        except ValueError as exc:
+            return f"[ERROR] {exc}"
+        if not search_root.exists():
+            return f"[ERROR] Directory not found: {subdir}"
         esc = re.escape(sym)
         has_scope = "::" in sym
         if has_scope:
@@ -316,7 +416,8 @@ class RepoReadOnlyTools:
         def_re = re.compile(
             rf"(?:{qual_pat}\s*\([^;]*\)\s*(?:const\s*)?(?:\{{|$)|\b(?:class|struct|enum(?:\s+class)?)\s+{esc}\b)"
         )
-        code_files = self._iter_code_files(self.repo_root)
+        rg_files = self._rg_candidate_files(meth_part, search_root, fixed=True)
+        code_files = rg_files if rg_files is not None else self._iter_code_files(search_root)
         matches: list[tuple[str, int, list[str]]] = []
 
         # Pass 1: exact out-of-line method / top-level function / class / struct / enum definitions
@@ -372,15 +473,23 @@ class RepoReadOnlyTools:
                 chunks.append(f"{rel}:{idx_0 + 1}: {lines[idx_0].strip()[:200]}")
         return "\n".join(chunks)[:5000]
 
-    def find_callers(self, symbol: str, *, max_hits: int = 25) -> str:
+    def find_callers(self, symbol: str, *, subdir: str = "", max_hits: int = 25) -> str:
         """Locate non-test call sites invoking `symbol(...)` (excluding obvious function definitions)."""
         sym = symbol.strip().split("::")[-1]
         if not sym:
             return "[ERROR] Empty symbol."
+        try:
+            search_root = self._safe_resolve(subdir) if subdir else self.repo_root
+        except ValueError as exc:
+            return f"[ERROR] {exc}"
+        if not search_root.exists():
+            return f"[ERROR] Directory not found: {subdir}"
         call_re = re.compile(rf"\b{re.escape(sym)}\s*\(")
         def_filter_re = re.compile(rf"::{re.escape(sym)}\s*\([^;]*\)\s*(?:const\s*)?\{{")
         hits: list[str] = []
-        for path in self._iter_code_files(self.repo_root):
+        rg_files = self._rg_candidate_files(sym, search_root, fixed=True)
+        code_files = rg_files if rg_files is not None else self._iter_code_files(search_root)
+        for path in code_files:
             rel = path.relative_to(self.repo_root).as_posix()
             for idx, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
                 stripped = line.strip()
@@ -404,11 +513,23 @@ class RepoReadOnlyTools:
                     break
         return "\n".join(matches) if matches else f"[NO FILES] pattern={pattern}"
 
+    def _resolve_valid_git_ref(self) -> str:
+        """Return `self.release_tag` if valid in `repo_root`, otherwise fall back cleanly to `HEAD`."""
+        chk = subprocess.run(
+            ["git", "-C", str(self.repo_root), "rev-parse", "--verify", f"{self.release_tag}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return self.release_tag if chk.returncode == 0 else "HEAD"
+
     def git_blame_line(self, file_path: str, line_no: int) -> str:
         try:
             self._safe_resolve(file_path)
         except ValueError as exc:
             return f"[ERROR] {exc}"
+        ref = self._resolve_valid_git_ref()
         proc = subprocess.run(
             [
                 "git",
@@ -417,11 +538,9 @@ class RepoReadOnlyTools:
                 "blame",
                 "-w",
                 "-M",
-                "-C",
-                "-C",
                 "-L",
                 f"{line_no},{line_no}",
-                self.release_tag,
+                ref,
                 "--",
                 file_path,
             ],
@@ -429,9 +548,40 @@ class RepoReadOnlyTools:
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=10,
             check=False,
         )
         return proc.stdout.strip() or proc.stderr.strip() or "[NO BLAME DATA]"
+
+    def git_log_file(self, file_path: str, *, max_commits: int = 12) -> str:
+        try:
+            self._safe_resolve(file_path)
+        except ValueError as exc:
+            return f"[ERROR] {exc}"
+        ref = self._resolve_valid_git_ref()
+        cap = max(1, min(max_commits, 25))
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.repo_root),
+                "log",
+                "--no-merges",
+                f"--max-count={cap}",
+                "--format=%H %ad %s",
+                "--date=short",
+                ref,
+                "--",
+                file_path,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+        return proc.stdout.strip() or proc.stderr.strip() or "[NO GIT LOG]"
 
     @staticmethod
     def read_skill_card(card_name: str) -> str:

@@ -40,6 +40,7 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
         "find_callers",
         "find_files",
         "git_blame_line",
+        "git_log_file",
         "read_skill_card",
         "prune_context",
     }
@@ -118,6 +119,7 @@ Available tools (emit one or more `<tool_call>{"name": "...", "args": {...}}</to
 - find_callers: {"symbol": "MethodName"}
 - find_files: {"pattern": "*stub*.cpp"}
 - git_blame_line: {"file_path": "rel/path.cpp", "line_no": 42}
+- git_log_file: {"file_path": "rel/path.cpp", "max_commits": 12}
 - read_skill_card: {"card_name": "sa_ipc_audit.md"}  (use "list" to inspect available reference cards)
 - prune_context: {"keep_summary": "concise factual state with exact file:line refs to retain"}
 
@@ -176,9 +178,10 @@ class WorkerRunner:
         total_spent = self.db.get_total_spend_usd()
         budget_max = self.cfg.budget.max_total_usd
         ctx_limit = self.cfg.budget.max_context_chars
+        cur_sym = "¥" if self.cfg.budget.budget_currency == "CNY" else "$"
         meter = (
             f"[METER] tier={tier} | turn={turn}/{max_turns} | "
-            f"session_cost=${session_cost:.4f} | total_spend=${total_spent:.2f}/${budget_max:.2f} | "
+            f"session_cost={cur_sym}{session_cost:.4f} | total_spend={cur_sym}{total_spent:.2f}/{cur_sym}{budget_max:.2f} | "
             f"ctx_chars={context_chars}/{ctx_limit}"
         )
         return f"{meter} | {extra}" if extra else meter
@@ -248,7 +251,12 @@ class WorkerRunner:
             if use_native_tools and turn < turn_cap:
                 active_tools: list[dict[str, Any]] | None = OPENAI_TOOL_SCHEMAS
                 active_tool_choice: str | None = None
-            elif use_native_tools and tier_cfg.provider == "anthropic" and tool_calls_count > 0:
+            elif (
+                use_native_tools
+                and tier_cfg.provider == "anthropic"
+                and tier_cfg.supports_tool_choice_none
+                and tool_calls_count > 0
+            ):
                 active_tools = OPENAI_TOOL_SCHEMAS
                 active_tool_choice = "none"
             else:
@@ -310,14 +318,14 @@ class WorkerRunner:
                             "turn": turn,
                             "tool": tc["name"],
                             "args": tc["args"],
-                            "result_preview": result_str[:2500],
+                            "result_preview": result_str[:8000],
                         },
                     )
                     messages.append(
                         {
                             "role": "tool",
                             "tool_call_id": tc["id"],
-                            "content": result_str[:6000],
+                            "content": result_str[:9000],
                         }
                     )
                 if pruned_summary:
@@ -329,11 +337,12 @@ class WorkerRunner:
                     ]
                 ctx_chars = sum(len(str(m.get("content") or "")) for m in messages)
                 if ctx_chars > self.cfg.budget.max_context_chars and len(messages) > 6:
-                    # Preserve user task + recent tool interaction window cleanly without orphaning role="tool" messages
-                    tail_start = max(1, len(messages) - 5)
+                    # Preserve user task + recent complete interaction turns without orphaning tool_calls/tool pairs
+                    tail_start = max(1, len(messages) - 6)
                     while tail_start < len(messages) and messages[tail_start].get("role") == "tool":
                         tail_start += 1
-                    messages = [messages[0], *messages[tail_start:]]
+                    if tail_start < len(messages):
+                        messages = [messages[0], *messages[tail_start:]]
                     ctx_chars = sum(len(str(m.get("content") or "")) for m in messages)
                 if turn == turn_cap - 1:
                     messages.append(
@@ -383,10 +392,10 @@ class WorkerRunner:
                         "turn": turn,
                         "tool": t_name,
                         "args": t_args,
-                        "result_preview": result_str[:2500],
+                        "result_preview": result_str[:8000],
                     },
                 )
-                tool_outputs.append(f"<tool_result name=\"{t_name}\">\n{result_str[:6000]}\n</tool_result>")
+                tool_outputs.append(f"<tool_result name=\"{t_name}\">\n{result_str[:9000]}\n</tool_result>")
 
             if pruned_summary:
                 messages = [
@@ -449,7 +458,16 @@ class WorkerRunner:
                 "worker_session": session_id,
                 "pattern": pattern,
                 "repo": repo,
-                "tools": OPENAI_TOOL_SCHEMAS if (use_native_tools and tier_cfg.provider == "anthropic" and tool_calls_count > 0) else None,
+                "tools": (
+                    OPENAI_TOOL_SCHEMAS
+                    if (
+                        use_native_tools
+                        and tier_cfg.provider == "anthropic"
+                        and tier_cfg.supports_tool_choice_none
+                        and tool_calls_count > 0
+                    )
+                    else None
+                ),
             }
             if rec_kwargs["tools"] is not None:
                 rec_kwargs["tool_choice"] = "none"
