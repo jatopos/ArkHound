@@ -11,7 +11,8 @@ Environment=ARKHOUND_OFFLINE_MODE=1
 Environment=ARKHOUND_DISABLE_AUTO_GIT_HYDRATE=1
 EnvironmentFile=-%h/ArkHound/.env
 ExecStartPre=/bin/mkdir -p %h/ArkHound/runs/onsite_finals/logs
-ExecStart=%h/ArkHound/.venv/bin/arkhound -c %h/ArkHound/config.onsite.yaml onsite-run --archive %h/target.tar.zst.enc --sha256-file %h/target.tar.zst.enc.sha256 --output-dir %h/openharmony_target --concurrency 4 --max-waves 3 --allow-cooldown --live
+# Ensure `platform.game_id` is configured in config.onsite.yaml (or append `--game-id <ID>` below) before enabling!
+ExecStart=%h/ArkHound/.venv/bin/arkhound -c %h/ArkHound/config.onsite.yaml onsite-run --archive %h/target.tar.zst.enc --sha256-file %h/target.tar.zst.enc.sha256 --output-dir %h/openharmony_target --zstd-threads 0 --concurrency 6 --max-waves 3 --allow-cooldown --live
 Restart=always
 RestartSec=10
 # Leave >= 3 GB headroom on 16 GB onsite machines for OS + streaming decrypt buffers

@@ -25,6 +25,7 @@ __all__ = [
     "TrustChainAnalyzer",
     "ZeroStrategyWatchdog",
     "find_variant_nodes",
+    "run_onsite_selftest",
 ]
 
 
@@ -41,4 +42,8 @@ def __getattr__(name: str) -> Any:
         from .onsite_launcher import OnsiteAutoLauncher
 
         return OnsiteAutoLauncher
+    if name == "run_onsite_selftest":
+        from .onsite_launcher import run_onsite_selftest
+
+        return run_onsite_selftest
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

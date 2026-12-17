@@ -224,7 +224,10 @@ class WorkerRunner:
                 "repo": repo,
                 "pattern": pattern,
                 "tier": tier,
+                "model": tier_cfg.model,
                 "native_tools": use_native_tools,
+                "system_prompt_preview": sys_prompt[:2000],
+                "task_prompt": task_prompt[:16000],
             },
         )
 
@@ -294,6 +297,8 @@ class WorkerRunner:
                     "output_tokens": resp.output_tokens,
                     "cost_usd": resp.cost_usd,
                     "native_tool_calls": len(resp.tool_calls),
+                    "tool_calls": [{"name": tc.get("name"), "args": tc.get("args")} for tc in resp.tool_calls],
+                    "reasoning_content": resp.reasoning_text[:16000] if resp.reasoning_text else "",
                     "content": resp.text,
                 },
             )

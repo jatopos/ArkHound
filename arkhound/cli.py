@@ -19,6 +19,7 @@ from arkhound.controller import (
     StateDB,
     TrustChainAnalyzer,
     ZeroStrategyWatchdog,
+    run_onsite_selftest,
 )
 from arkhound.controller.observer import extract_json_payload
 from arkhound.eval import evaluate_nday_benchmark, render_stats_html, render_stats_markdown
@@ -303,6 +304,31 @@ def _cmd_onsite_run(args: argparse.Namespace) -> int:
     except SubmissionGuardError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    finally:
+        db.close()
+
+
+def _cmd_onsite_selftest(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    cfg.offline_mode = True
+    db = StateDB(cfg.db_path)
+    try:
+        report = asyncio.run(
+            run_onsite_selftest(
+                cfg,
+                db,
+                demo_archive=Path(args.demo_archive) if args.demo_archive else None,
+                demo_passphrase=args.demo_passphrase,
+                test_repo_dir=Path(args.test_repo_dir) if args.test_repo_dir else None,
+                game_id=args.game_id,
+                skip_llm=bool(args.skip_llm),
+                skip_demo=bool(args.skip_demo),
+                skip_test_repo=bool(args.skip_test_repo),
+                skip_platform=bool(args.skip_platform),
+            )
+        )
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report.get("overall_ok") else 1
     finally:
         db.close()
 
@@ -647,8 +673,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ons.add_argument("--skip-decrypt", action="store_true", help="Skip archive decryption (e.g. testing against ~/openharmony_target_test)")
     p_ons.add_argument("--key-regex", default=None, help="Optional custom regex with 1 capture group to parse passphrase from notices")
     p_ons.add_argument("--poll-interval", type=float, default=10.0, help="Notice polling interval in seconds (default: 10)")
-    p_ons.add_argument("--zstd-threads", type=int, default=2, help="zstd decompression threads (default: 2 for 16 GB RAM)")
-    p_ons.add_argument("--concurrency", type=int, default=4, help="Max concurrent async workers (default: 4)")
+    p_ons.add_argument("--zstd-threads", type=int, default=0, help="zstd decompression threads (default: 0 = auto all cores, matching zstd -d -T0)")
+    p_ons.add_argument("--concurrency", type=int, default=6, help="Max concurrent async workers (default: 6)")
     p_ons.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes per challenge per wave")
     p_ons.add_argument("--min-priority", type=float, default=25.0, help="Minimum static priority threshold")
     p_ons.add_argument("--max-waves", type=int, default=3, help="Number of progressive contest waves (default: 3)")
@@ -667,6 +693,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_ons.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
     p_ons.add_argument("--max-restarts", type=int, default=20, help="Zero-strategy watchdog max restarts")
     p_ons.set_defaults(func=_cmd_onsite_run)
+
+    p_st = sub.add_parser(
+        "onsite-selftest",
+        help="Run the 4-item official pre-contest sign-off checklist (dual-model LLM gateway, demo decrypt, offline test repo, platform auth)",
+    )
+    p_st.add_argument("--game-id", type=int, default=None, help="Platform game ID to probe (defaults to config.platform.game_id)")
+    p_st.add_argument("--demo-archive", default="~/demo.tar.zst.enc", help="Path to demo encrypted archive (default: ~/demo.tar.zst.enc)")
+    p_st.add_argument("--demo-passphrase", default="demo123", help="Demo archive passphrase (default: demo123)")
+    p_st.add_argument("--test-repo-dir", default="~/openharmony_target_test", help="Offline test source directory (default: ~/openharmony_target_test)")
+    p_st.add_argument("--skip-llm", action="store_true", help="Skip LLM gateway dual-model connectivity check")
+    p_st.add_argument("--skip-demo", action="store_true", help="Skip ~/demo.tar.zst.enc streaming decrypt check")
+    p_st.add_argument("--skip-test-repo", action="store_true", help="Skip ~/openharmony_target_test offline git archaeology check")
+    p_st.add_argument("--skip-platform", action="store_true", help="Skip platform cookie auth and notice check")
+    p_st.set_defaults(func=_cmd_onsite_selftest)
 
     p_plat = sub.add_parser("platform", help="Interact with the official OpenHarmony CTF backend (cookie auth)")
     plat_sub = p_plat.add_subparsers(dest="platform_action", required=True)

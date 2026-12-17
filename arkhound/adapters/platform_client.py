@@ -576,6 +576,13 @@ class CompetitionPlatformClient:
                 f"Blocked submission for {finding_id}: falsify_verdict={finding['falsify_verdict']} (must be SURVIVED)."
             )
         if not ignore_attempt_cap:
+            if level == 1:
+                min_conf = float(self.cfg.platform.min_submit_confidence or 0.0)
+                f_conf = float(finding.get("confidence") or 0.0)
+                if min_conf > 0.0 and f_conf < min_conf:
+                    raise SubmissionGuardError(
+                        f"Blocked Level 1 submission for {finding_id}: confidence {f_conf:.2f} below min_submit_confidence ({min_conf:.2f})."
+                    )
             hard_cap = (
                 self.cfg.platform.max_attempts_per_vuln
                 if level == 3
@@ -675,6 +682,25 @@ class CompetitionPlatformClient:
 
         # Mandatory live preflight check before burning an attempt
         ch_state = await self.get_challenge_status(gid, challenge_id)
+        if not ignore_attempt_cap and level == 1:
+            num_tracks = max(1, len(ch_state.get("tracks") or []))
+            if num_tracks == 1:
+                l1_challenge_cap = min(
+                    self.cfg.platform.safe_attempt_cap,
+                    max(1, self.cfg.platform.max_attempts_per_vuln - 3),
+                )
+            else:
+                l1_challenge_cap = min(36, max(7, 7 * num_tracks))
+            local_l1_cnt = self.db.count_challenge_submissions(
+                game_id=gid,
+                challenge_id=challenge_id,
+                level=1,
+            )
+            if local_l1_cnt >= l1_challenge_cap:
+                raise SubmissionGuardError(
+                    f"Blocked Level 1 submission on challenge #{challenge_id}: local L1 cap reached "
+                    f"({local_l1_cnt}/{l1_challenge_cap}, preserving remaining attempts for L2/L3)."
+                )
         allowed, reason = self.check_challenge_state_guards(
             ch_state,
             level=level,
@@ -777,9 +803,11 @@ class CompetitionPlatformClient:
                             "challenge_id": challenge_id,
                             "finding_id": finding_id,
                             "level": level,
+                            "answer": clean_answer,
                             "track_id": str(returned_track) if returned_track else track_id,
                             "status": st_lbl,
                             "accepted": accepted,
+                            "counted": counted,
                             "response": redacted_result,
                         },
                         ensure_ascii=False,

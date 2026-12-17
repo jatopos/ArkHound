@@ -19,19 +19,23 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from arkhound.adapters.platform_client import CompetitionPlatformClient, _parse_timestamp_epoch
-from arkhound.config import AppConfig
+from arkhound.config import AppConfig, validate_offline_gateway_allowlist
 from arkhound.controller.competition_mode import CompetitionOrchestrator, clear_repo_index_cache
 from arkhound.controller.state_db import StateDB
 from arkhound.controller.watchdog import ZeroStrategyWatchdog
 from arkhound.harness.model_router import VOIModelRouter
-from arkhound.harness.tools import clear_code_files_cache
+from arkhound.harness.tools import RepoReadOnlyTools, clear_code_files_cache
+from arkhound.infra.fs_walk import ALL_CODE_EXTS, walk_repo_files
+from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
 
 logger = logging.getLogger(__name__)
 
@@ -150,10 +154,10 @@ def decrypt_and_extract_archive(
     passphrase: str,
     *,
     sha256_path: Path | None = None,
-    zstd_threads: int = 2,
+    zstd_threads: int = 0,
     force: bool = False,
 ) -> Path:
-    """Stream-decrypt `target.tar.zst.enc` -> `zstd -d` -> `tar -xf` into `output_dir`."""
+    """Stream-decrypt `target.tar.zst.enc` -> `zstd -d -T<N>` -> `tar -xf` into `output_dir`."""
     archive = archive_path.expanduser().resolve()
     out_dir = output_dir.expanduser().resolve()
 
@@ -176,11 +180,25 @@ def decrypt_and_extract_archive(
             logger.warning("[ONSITE] SHA-256 file %s not found; skipping checksum verification.", sha_p)
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        disk_free_gib = shutil.disk_usage(out_dir).free / (1024**3)
+        archive_size_mib = archive.stat().st_size / (1024**2)
+        if archive_size_mib > 100.0 and disk_free_gib < 65.0:
+            logger.warning(
+                "[ONSITE][DISK_LOW] Only %.1f GiB free on %s before extracting %.1f MiB archive "
+                "(official 58 GB source tree needs >= 65 GiB headroom).",
+                disk_free_gib,
+                out_dir,
+                archive_size_mib,
+            )
+    except OSError:
+        pass
     env = dict(os.environ)
     env["ARKHOUND_DEC_KEY"] = passphrase
 
     t0 = time.perf_counter()
-    logger.info("[ONSITE] Streaming decrypt & extract %s -> %s ...", archive, out_dir)
+    zstd_t_arg = f"-T{max(0, int(zstd_threads))}"
+    logger.info("[ONSITE] Streaming decrypt & extract %s -> %s (zstd %s) ...", archive, out_dir, zstd_t_arg)
 
     # Route each stage's stderr to a dedicated temporary file instead of PIPE so >64 KiB warnings/progress
     # from openssl/zstd can NEVER deadlock the 3-stage pipeline while extracting 58 GB archives.
@@ -222,7 +240,7 @@ def decrypt_and_extract_archive(
             procs.append(p_openssl)
             assert p_openssl.stdout is not None
             p_zstd = subprocess.Popen(
-                ["zstd", "-d", f"-T{max(1, int(zstd_threads))}"],
+                ["zstd", "-d", zstd_t_arg],
                 stdin=p_openssl.stdout,
                 stdout=subprocess.PIPE,
                 stderr=zstd_err_f,
@@ -308,7 +326,19 @@ class OnsiteAutoLauncher:
                         )
                         return key
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("[ONSITE] Notice poll #%d failed: %s", attempt, exc)
+                    resp_obj = getattr(exc, "response", None)
+                    status_code = int(getattr(resp_obj, "status_code", 0) or 0)
+                    err_str = str(exc)
+                    if status_code in {401, 403} or "401" in err_str or "403" in err_str:
+                        logger.error(
+                            "[ONSITE][AUTH_ERROR] Notice poll #%d rejected (HTTP %s): cookie session may be expired! "
+                            "Re-authenticate before contest start. Detail: %s",
+                            attempt,
+                            status_code or "401/403",
+                            exc,
+                        )
+                    else:
+                        logger.warning("[ONSITE] Notice poll #%d failed: %s", attempt, exc)
 
                 if time.time() >= deadline:
                     raise TimeoutError(f"Timed out after {int(max_wait_s)}s waiting for decrypt key in notices.")
@@ -340,8 +370,10 @@ class OnsiteAutoLauncher:
         dry_run: bool = True,
         allow_cooldown: bool = True,
         variant_hunt: bool = True,
-        zstd_threads: int = 2,
+        zstd_threads: int = 0,
     ) -> dict[str, Any]:
+        # Enforce strict onsite gateway allowlist before decrypting or auditing so no tier leaks to external APIs
+        validate_offline_gateway_allowlist(self.cfg, strict_onsite=True)
         target_dir = (output_dir or self.cfg.ohos_source_root).expanduser().resolve()
         if not skip_decrypt and archive_path is not None:
             if not is_already_decrypted(target_dir):
@@ -405,3 +437,235 @@ class OnsiteAutoLauncher:
 
         await watchdog.supervise(f"onsite_game_{game_id}", _contest_task)
         return result_holder
+
+
+async def run_onsite_selftest(
+    cfg: AppConfig,
+    db: StateDB,
+    *,
+    demo_archive: Path | None = Path("~/demo.tar.zst.enc"),
+    demo_passphrase: str = "demo123",
+    test_repo_dir: Path | None = Path("~/openharmony_target_test"),
+    game_id: int | None = None,
+    skip_llm: bool = False,
+    skip_demo: bool = False,
+    skip_test_repo: bool = False,
+    skip_platform: bool = False,
+) -> dict[str, Any]:
+    """Run the 4-item official pre-contest sign-off checklist (LLM gateway, demo decrypt, offline git repo, platform)."""
+    checks: dict[str, dict[str, Any]] = {}
+
+    # 1. Dual-model Unified LLM Gateway connectivity + offline allowlist check
+    if skip_llm:
+        checks["llm_gateway"] = {"status": "SKIPPED", "detail": "skipped via --skip-llm"}
+    else:
+        try:
+            validate_offline_gateway_allowlist(cfg, strict_onsite=True)
+            import httpx
+
+            api_keys = cfg.tier1.resolve_api_keys() or cfg.tier2.resolve_api_keys() or cfg.tier3.resolve_api_keys()
+            if not api_keys:
+                raise RuntimeError(
+                    f"No gateway API key found in env vars: {sorted(set(cfg.tier1.api_key_envs + cfg.tier3.api_key_envs))}"
+                )
+            api_key = api_keys[0]
+            parsed = urlparse(cfg.tier1.base_url.strip())
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            models_to_probe = list(dict.fromkeys([cfg.tier1.model, cfg.tier3.model, "glm-5.3", "deepseek-v4-pro"]))
+            probe_results: list[dict[str, Any]] = []
+            all_llm_ok = True
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                for model_id in models_to_probe:
+                    for proto, path, headers, payload in (
+                        (
+                            "openai",
+                            f"{origin}/v1/chat/completions",
+                            {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                            {
+                                "model": model_id,
+                                "messages": [{"role": "user", "content": "ping"}],
+                                "max_tokens": 16,
+                            },
+                        ),
+                        (
+                            "anthropic",
+                            f"{origin}/v1/messages",
+                            {
+                                "x-api-key": api_key,
+                                "anthropic-version": "2023-06-01",
+                                "content-type": "application/json",
+                            },
+                            {
+                                "model": model_id,
+                                "max_tokens": 16,
+                                "messages": [{"role": "user", "content": "ping"}],
+                            },
+                        ),
+                    ):
+                        t0 = time.perf_counter()
+                        try:
+                            resp = await client.post(path, headers=headers, json=payload)
+                            ok = resp.status_code == 200
+                            probe_results.append(
+                                {
+                                    "model": model_id,
+                                    "protocol": proto,
+                                    "status_code": resp.status_code,
+                                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                                    "ok": ok,
+                                }
+                            )
+                            if not ok:
+                                all_llm_ok = False
+                        except Exception as exc:  # noqa: BLE001
+                            all_llm_ok = False
+                            probe_results.append(
+                                {"model": model_id, "protocol": proto, "ok": False, "error": str(exc)}
+                            )
+            checks["llm_gateway"] = {
+                "status": "PASS" if all_llm_ok else "FAIL",
+                "origin": origin,
+                "probes": probe_results,
+            }
+        except Exception as exc:  # noqa: BLE001
+            checks["llm_gateway"] = {"status": "FAIL", "error": str(exc)}
+
+    # 2. Streaming decrypt pipeline round-trip on ~/demo.tar.zst.enc (passphrase demo123)
+    if skip_demo:
+        checks["demo_decrypt"] = {"status": "SKIPPED", "detail": "skipped via --skip-demo"}
+    else:
+        try:
+            arc = (demo_archive or Path("~/demo.tar.zst.enc")).expanduser().resolve()
+            if not arc.is_file():
+                raise FileNotFoundError(f"Demo archive not found: {arc}")
+            with tempfile.TemporaryDirectory(prefix="arkhound_demo_selftest_") as tmp_dir:
+                out_dir = Path(tmp_dir) / "demo_check"
+                decrypt_and_extract_archive(arc, out_dir, demo_passphrase, zstd_threads=0, force=True)
+                git_repos = [
+                    p.parent
+                    for p in out_dir.rglob(".git")
+                    if p.is_dir() or p.is_file()
+                ]
+                git_log_line = ""
+                if git_repos:
+                    gp = subprocess.run(
+                        ["git", "-C", str(git_repos[0]), "log", "-1", "--oneline"],
+                        capture_output=True,
+                        text=True,
+                        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                        timeout=10,
+                        check=False,
+                    )
+                    if gp.returncode != 0:
+                        raise RuntimeError(f"git log -1 failed on {git_repos[0]}: {gp.stderr.strip()}")
+                    git_log_line = gp.stdout.strip()
+                checks["demo_decrypt"] = {
+                    "status": "PASS",
+                    "archive": str(arc),
+                    "git_repos_found": len(git_repos),
+                    "sample_commit": git_log_line,
+                }
+        except Exception as exc:  # noqa: BLE001
+            checks["demo_decrypt"] = {"status": "FAIL", "error": str(exc)}
+
+    # 3. Offline source search + git log/blame/show verification on ~/openharmony_target_test/
+    if skip_test_repo:
+        checks["offline_test_repo"] = {"status": "SKIPPED", "detail": "skipped via --skip-test-repo"}
+    else:
+        try:
+            t_root = (test_repo_dir or Path("~/openharmony_target_test")).expanduser().resolve()
+            if not t_root.is_dir():
+                raise FileNotFoundError(f"Test repo directory not found: {t_root}")
+            git_repos: list[Path] = []
+            for dirpath, dirnames, _ in os.walk(t_root):
+                cur = Path(dirpath)
+                if ".git" in dirnames or (cur / ".git").exists():
+                    git_repos.append(cur)
+                    dirnames[:] = []
+                    continue
+                if len(cur.parts) - len(t_root.parts) >= 6:
+                    dirnames[:] = []
+            if not git_repos:
+                raise RuntimeError(f"No .git repository found under {t_root}")
+            sample_repo = git_repos[0]
+            code_files = walk_repo_files(sample_repo, exts=ALL_CODE_EXTS, include_tests=False, max_files=20)
+            if not code_files:
+                code_files = walk_repo_files(sample_repo, include_tests=True, max_files=20)
+            if not code_files:
+                raise RuntimeError(f"No files found inside test repo {sample_repo}")
+            rel_sample = code_files[0].relative_to(sample_repo).as_posix()
+            tools = RepoReadOnlyTools(sample_repo, release_tag="HEAD")
+            log_out = tools.git_log_file(rel_sample, max_commits=3)
+            blame_out = tools.git_blame_line(rel_sample, 1)
+            eng = SemBisectEngine(sample_repo)
+            resolved_ref = eng.resolve_valid_ref("HEAD")
+            rp = subprocess.run(
+                ["git", "-C", str(sample_repo), "rev-parse", "--verify", f"{resolved_ref}^{{commit}}"],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                timeout=5,
+                check=False,
+            )
+            head_sha = rp.stdout.strip() if rp.returncode == 0 else ""
+            show_out = tools.git_show_commit(head_sha, file_path=rel_sample) if head_sha else "[ERROR] cannot resolve HEAD"
+            clear_code_files_cache()
+            ok_repo = (
+                bool(head_sha)
+                and bool(log_out)
+                and not log_out.startswith("[ERROR]")
+                and bool(blame_out)
+                and not blame_out.startswith("[ERROR]")
+                and bool(show_out)
+                and not show_out.startswith("[ERROR]")
+            )
+            checks["offline_test_repo"] = {
+                "status": "PASS" if ok_repo else "FAIL",
+                "root": str(t_root),
+                "git_repos_found": len(git_repos),
+                "sample_repo": sample_repo.name,
+                "sample_file": rel_sample,
+                "resolved_ref": head_sha or resolved_ref,
+                "has_rg": tools._has_rg,
+            }
+        except Exception as exc:  # noqa: BLE001
+            checks["offline_test_repo"] = {"status": "FAIL", "error": str(exc)}
+
+    # 4. Competition platform connectivity, cookie auth & game_id notice probe
+    if skip_platform:
+        checks["platform_auth"] = {"status": "SKIPPED", "detail": "skipped via --skip-platform"}
+    else:
+        eff_gid = game_id if game_id is not None else cfg.platform.game_id
+        client = CompetitionPlatformClient(cfg, db)
+        try:
+            jar_exists = client.cookie_jar_path.is_file()
+            who = await client.whoami()
+            notices_cnt: int | None = None
+            game_title: str | None = None
+            if eff_gid is not None:
+                game_meta = await client.get_game(eff_gid)
+                game_title = str(game_meta.get("title") or "")
+                notices = await client.get_notices(eff_gid)
+                notices_cnt = len(notices)
+            checks["platform_auth"] = {
+                "status": "PASS" if (jar_exists and eff_gid is not None) else "WARN",
+                "cookie_jar": str(client.cookie_jar_path),
+                "cookie_jar_exists": jar_exists,
+                "user": who.get("userName") or who.get("name") or who.get("id"),
+                "game_id": eff_gid,
+                "game_title": game_title,
+                "notices_count": notices_cnt,
+                "warning": None if eff_gid is not None else "platform.game_id is not set yet; set before onsite-run!",
+            }
+        except Exception as exc:  # noqa: BLE001
+            checks["platform_auth"] = {"status": "FAIL", "error": str(exc)}
+        finally:
+            await client.aclose()
+
+    overall_ok = all(item.get("status") in {"PASS", "SKIPPED", "WARN"} for item in checks.values())
+    return {
+        "overall_ok": overall_ok,
+        "offline_mode": cfg.is_offline_mode(),
+        "ohos_source_root": str(cfg.ohos_source_root),
+        "checks": checks,
+    }

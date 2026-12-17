@@ -16,7 +16,15 @@ from unittest.mock import AsyncMock, patch
 
 from arkhound.adapters.platform_client import CompetitionPlatformClient, SubmissionGuardError
 from arkhound.cli import build_parser
-from arkhound.config import AppConfig, BudgetConfig, ModelTierConfig, PlatformConfig, RepoTarget, load_config
+from arkhound.config import (
+    AppConfig,
+    BudgetConfig,
+    ModelTierConfig,
+    PlatformConfig,
+    RepoTarget,
+    load_config,
+    validate_offline_gateway_allowlist,
+)
 from arkhound.controller.competition_mode import (
     CompetitionOrchestrator,
     CooldownDeferredError,
@@ -27,6 +35,7 @@ from arkhound.controller.onsite_launcher import (
     decrypt_and_extract_archive,
     extract_passphrase_from_notices,
     is_already_decrypted,
+    run_onsite_selftest,
     verify_sha256_file,
 )
 from arkhound.controller.scheduler import CyberneticScheduler
@@ -1169,6 +1178,8 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
         args_default = parser.parse_args(["onsite-run", "--game-id", "2"])
         self.assertTrue(args_default.variant_hunt)
         self.assertTrue(args_default.allow_cooldown)
+        self.assertEqual(args_default.zstd_threads, 0)
+        self.assertEqual(args_default.concurrency, 6)
 
         args_disabled = parser.parse_args(
             ["onsite-run", "--game-id", "2", "--no-variant-hunt", "--no-allow-cooldown"]
@@ -1176,11 +1187,327 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
         self.assertFalse(args_disabled.variant_hunt)
         self.assertFalse(args_disabled.allow_cooldown)
 
+        args_selftest = parser.parse_args(["onsite-selftest", "--game-id", "2", "--skip-llm"])
+        self.assertEqual(args_selftest.command, "onsite-selftest")
+        self.assertEqual(args_selftest.game_id, 2)
+        self.assertTrue(args_selftest.skip_llm)
+
         example_cfg_path = Path(__file__).resolve().parent.parent / "config.onsite.example.yaml"
         cfg = load_config(example_cfg_path)
         self.assertTrue(cfg.offline_mode)
         self.assertEqual(cfg.budget.budget_currency, "CNY")
-        self.assertEqual(cfg.tier3.model, "glm-5.3")
+        self.assertEqual(cfg.budget.max_concurrency, 6)
+        self.assertEqual(cfg.tier1.model, "glm-5.3")
+        self.assertEqual(cfg.tier3.model, "deepseek-v4-pro")
+        self.assertAlmostEqual(cfg.platform.min_submit_confidence, 0.65)
+        # Tilde paths in example YAML must be expanded to real home paths
+        self.assertFalse(str(cfg.ohos_source_root).startswith("~"))
+        self.assertFalse(str(cfg.sepolicy_root).startswith("~"))
+        validate_offline_gateway_allowlist(cfg, strict_onsite=True)
+
+    def test_config_tilde_expansion_and_offline_gateway_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_file = Path(tmp) / "onsite.json"
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "workspace_root": "~/arkhound_ws_test",
+                        "ohos_source_root": "~/openharmony_target",
+                        "sepolicy_root": "~/openharmony_target/base/security/selinux_adapter",
+                        "offline_mode": True,
+                        "repos": [{"name": "demo", "rel_path": "demo", "git_repo_path": "~/git_demo"}],
+                        "models": {
+                            "tier1": {"base_url": "http://openharmonyctf.tsinghua.edu.cn/v1", "model": "glm-5.3"},
+                            "tier2": {"base_url": "http://openharmonyctf.tsinghua.edu.cn/v1", "model": "glm-5.3"},
+                            "tier3": {"base_url": "http://openharmonyctf.tsinghua.edu.cn/v1", "model": "deepseek-v4-pro"},
+                        },
+                        "platform": {"min_submit_confidence": 0.72},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = load_config(cfg_file)
+            home_str = str(Path.home())
+            self.assertTrue(str(cfg.workspace_root).startswith(home_str))
+            self.assertTrue(str(cfg.ohos_source_root).startswith(home_str))
+            self.assertTrue(str(cfg.sepolicy_root).startswith(home_str))
+            self.assertTrue((cfg.repos[0].git_repo_path or "").startswith(home_str))
+            self.assertAlmostEqual(cfg.platform.min_submit_confidence, 0.72)
+            validate_offline_gateway_allowlist(cfg, strict_onsite=True)
+
+            # External public LLM APIs must be rejected in offline/onsite mode
+            cfg.tier3.base_url = "https://api.deepseek.com/v1"
+            with self.assertRaises(RuntimeError):
+                validate_offline_gateway_allowlist(cfg, strict_onsite=False)
+
+            # Arbitrary unapproved host must be rejected in strict onsite mode
+            cfg.tier3.base_url = "https://unapproved.example.com/v1"
+            with self.assertRaises(RuntimeError):
+                validate_offline_gateway_allowlist(cfg, strict_onsite=True)
+
+    def test_audit_logs_capture_reasoning_and_submission_answers_and_l1_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "src" / "demo_repo"
+            repo.mkdir(parents=True)
+            (repo / "svc.cpp").write_text("\n".join(f"int v_{i} = {i};" for i in range(1, 30)) + "\n", encoding="utf-8")
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root / "src",
+                repos=[RepoTarget("demo_repo", "demo_repo", "NATIVE_LIB")],
+                tier1=ModelTierConfig(
+                    provider="openai_compat",
+                    model="glm-5.3",
+                    base_url="http://openharmonyctf.tsinghua.edu.cn/v1",
+                    api_key_envs=["TEST_KEY_ENV"],
+                ),
+                platform=PlatformConfig(
+                    game_id=5,
+                    max_attempts_per_vuln=10,
+                    safe_attempt_cap=8,
+                    min_submit_confidence=0.65,
+                    auto_submit=True,
+                ),
+            )
+            db = StateDB(cfg.db_path)
+            router = VOIModelRouter(cfg, db)
+
+            class _ReasonClient:
+                async def post(self, url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float):
+                    return _FakeHTTPResponse(
+                        200,
+                        {
+                            "choices": [
+                                {
+                                    "message": {
+                                        "content": "",
+                                        "reasoning_content": "Checked bounds on line 10; calling search_code next.",
+                                        "tool_calls": [
+                                            {
+                                                "id": "call_r1",
+                                                "type": "function",
+                                                "function": {"name": "search_code", "arguments": '{"pattern": "v_10"}'},
+                                            }
+                                        ],
+                                    }
+                                }
+                            ],
+                            "usage": {"prompt_tokens": 50, "completion_tokens": 25},
+                        },
+                    )
+
+                async def aclose(self) -> None:
+                    pass
+
+            router._client = _ReasonClient()
+            router._key_cycles[1] = iter(["k1", "k1"]).__iter__()  # type: ignore[assignment]
+            try:
+                resp = asyncio.run(
+                    router.complete(
+                        tier=1,
+                        system_prompt="Audit system instructions",
+                        cached_prefix="",
+                        messages=[{"role": "user", "content": "Inspect svc.cpp"}],
+                        worker_session="sess-audit",
+                        pattern="deep_audit",
+                        repo="demo_repo",
+                    )
+                )
+                # Tool-call turn keeps resp.text clean while persisting reasoning_text for post-contest audit
+                self.assertEqual(resp.text, "")
+                self.assertIn("Checked bounds on line 10", resp.reasoning_text)
+                llm_rows = [
+                    json.loads(ln)
+                    for ln in (cfg.logs_dir / "llm_audit.jsonl").read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                ]
+                self.assertEqual(len(llm_rows), 1)
+                self.assertIn("Audit system instructions", llm_rows[0]["system_prompt_preview"])
+                self.assertIn("Checked bounds on line 10", llm_rows[0]["reasoning_text"])
+                self.assertEqual(llm_rows[0]["request_messages_tail"][-1]["content"], "Inspect svc.cpp")
+
+                # Confidence gate blocks low-confidence L1 submission
+                f_low = FindingRecord(
+                    finding_id="FND-LOW-CONF",
+                    node_id="NL",
+                    repo="demo_repo",
+                    file_path="svc.cpp",
+                    trigger_line=5,
+                    title="Weak guess",
+                    root_cause="Weak",
+                    root_predicate="Weak",
+                    cwe_id="CWE-787",
+                    falsify_verdict="SURVIVED",
+                    confidence=0.55,
+                )
+                f_hi = FindingRecord(
+                    finding_id="FND-HI-CONF",
+                    node_id="NH",
+                    repo="demo_repo",
+                    file_path="svc.cpp",
+                    trigger_line=10,
+                    title="Strong bug",
+                    root_cause="Strong",
+                    root_predicate="Strong",
+                    cwe_id="CWE-787",
+                    falsify_verdict="SURVIVED",
+                    confidence=0.90,
+                )
+                db.upsert_finding(f_low)
+                db.upsert_finding(f_hi)
+
+                client = CompetitionPlatformClient(cfg, db)
+                client.get_config = AsyncMock(return_value={})  # type: ignore[method-assign]
+                client.get_challenge_status = AsyncMock(  # type: ignore[method-assign]
+                    return_value={"tracks": [{"trackId": "t1", "levels": [{"level": 1, "status": "Available"}]}]}
+                )
+                client._request_json = AsyncMock(return_value={"status": "WrongAnswer"})  # type: ignore[method-assign]
+
+                with self.assertRaises(SubmissionGuardError) as ctx_conf:
+                    asyncio.run(
+                        client.submit_level(
+                            game_id=5,
+                            challenge_id=88,
+                            finding_id="FND-LOW-CONF",
+                            level=1,
+                            answer="svc.cpp:5",
+                            dry_run=False,
+                            poll=False,
+                        )
+                    )
+                self.assertIn("min_submit_confidence", str(ctx_conf.exception))
+
+                # Valid high-conf L1 submission writes exact `answer` + `counted` to platform_submissions.jsonl
+                asyncio.run(
+                    client.submit_level(
+                        game_id=5,
+                        challenge_id=88,
+                        finding_id="FND-HI-CONF",
+                        level=1,
+                        answer="svc.cpp:10",
+                        dry_run=False,
+                        poll=False,
+                    )
+                )
+                sub_rows = [
+                    json.loads(ln)
+                    for ln in (cfg.logs_dir / "platform_submissions.jsonl").read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                ]
+                self.assertEqual(sub_rows[-1]["answer"], "svc.cpp:10")
+                self.assertTrue(sub_rows[-1]["counted"])
+
+                # Record 6 more counted L1 submissions on single-track challenge #88 (total = 7 = max 10 - 3)
+                for idx in range(2, 8):
+                    db.record_submission(
+                        game_id=5,
+                        challenge_id=88,
+                        finding_id=f"FND-EXTRA-{idx}",
+                        level=1,
+                        answer=f"svc.cpp:{10 + idx}",
+                        track_id=None,
+                        status_label="WrongAnswer",
+                        accepted=False,
+                        counted=True,
+                    )
+                f_8th = FindingRecord(
+                    finding_id="FND-8TH",
+                    node_id="N8",
+                    repo="demo_repo",
+                    file_path="svc.cpp",
+                    trigger_line=25,
+                    title="8th candidate",
+                    root_cause="Cause",
+                    root_predicate="Pred",
+                    cwe_id="CWE-787",
+                    falsify_verdict="SURVIVED",
+                    confidence=0.92,
+                )
+                db.upsert_finding(f_8th)
+                with self.assertRaises(SubmissionGuardError) as ctx_cap:
+                    asyncio.run(
+                        client.submit_level(
+                            game_id=5,
+                            challenge_id=88,
+                            finding_id="FND-8TH",
+                            level=1,
+                            answer="svc.cpp:25",
+                            dry_run=False,
+                            poll=False,
+                        )
+                    )
+                self.assertIn("local L1 cap reached", str(ctx_cap.exception))
+            finally:
+                db.close()
+
+    def test_zstd_t0_passthrough_deep_repo_discovery_and_onsite_selftest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Verify zstd_threads=0 passes `-T0` (not `-T1`)
+            arc = root / "demo.tar.zst.enc"
+            arc.write_bytes(b"payload")
+            out_dir = root / "out"
+            seen_zstd_cmds: list[list[str]] = []
+            real_popen = subprocess.Popen
+
+            def _mock_t0_popen(cmd: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+                if cmd[0] == "zstd":
+                    seen_zstd_cmds.append(list(cmd))
+                    return real_popen([sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"], **kwargs)
+                if cmd[0] == "openssl":
+                    return real_popen([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'OK')"], **kwargs)
+                if cmd[0] == "tar":
+                    dest = cmd[-1]
+                    return real_popen(
+                        [sys.executable, "-c", f"import pathlib, sys; sys.stdin.buffer.read(); pathlib.Path({dest!r}, 'a.txt').write_text('ok')"],
+                        **kwargs,
+                    )
+                return real_popen(cmd, **kwargs)
+
+            with patch("arkhound.controller.onsite_launcher.subprocess.Popen", side_effect=_mock_t0_popen):
+                decrypt_and_extract_archive(arc, out_dir, "demo123", zstd_threads=0)
+            self.assertEqual(seen_zstd_cmds, [["zstd", "-d", "-T0"]])
+
+            # 2. Deep 5-level nested repo under an extra wrapper folder is discovered by _infer_repo_target (max_depth=6)
+            oh_root = root / "openharmony_target"
+            deep_repo = oh_root / "bundle_wrap" / "base" / "security" / "subsys" / "custom_sa"
+            (deep_repo / "src").mkdir(parents=True)
+            _git(deep_repo, "init")
+            _git(deep_repo, "config", "user.email", "t@example.com")
+            _git(deep_repo, "config", "user.name", "T")
+            (deep_repo / "src" / "main.cpp").write_text("int HandleIpc() { return 0; }\n", encoding="utf-8")
+            _git(deep_repo, "add", ".")
+            _git(deep_repo, "commit", "-m", "initial commit")
+
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=oh_root,
+                offline_mode=True,
+                repos=[],
+            )
+            tgt = _infer_repo_target(cfg, {"title": "subsys_custom_sa", "repository": "subsys_custom_sa"})
+            self.assertIsNotNone(tgt)
+            assert tgt is not None
+            self.assertEqual(tgt.rel_path, "bundle_wrap/base/security/subsys/custom_sa")
+
+            # 3. run_onsite_selftest offline_test_repo check passes on local offline git repo
+            db = StateDB(cfg.db_path)
+            try:
+                report = asyncio.run(
+                    run_onsite_selftest(
+                        cfg,
+                        db,
+                        test_repo_dir=oh_root,
+                        skip_llm=True,
+                        skip_demo=True,
+                        skip_platform=True,
+                    )
+                )
+                self.assertTrue(report["overall_ok"])
+                self.assertEqual(report["checks"]["offline_test_repo"]["status"], "PASS")
+                self.assertEqual(report["checks"]["offline_test_repo"]["git_repos_found"], 1)
+            finally:
+                db.close()
 
 
 if __name__ == "__main__":

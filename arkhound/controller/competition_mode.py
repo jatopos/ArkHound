@@ -301,7 +301,7 @@ def _manifest_repo_map(oh_root: Path) -> dict[str, str]:
     return mapping
 
 
-def _discover_candidate_dirs(oh_root: Path, *, max_depth: int = 4) -> list[tuple[str, bool]]:
+def _discover_candidate_dirs(oh_root: Path, *, max_depth: int = 6) -> list[tuple[str, bool]]:
     """Dynamically index all repo/component directories under `oh_root` without hardcoded top-level names."""
     resolved = oh_root.resolve()
     cached = _REPO_INDEX_CACHE.get(resolved)
@@ -395,7 +395,7 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
         best_score = 0.0
         best_rel: str | None = None
 
-        for rel, has_git in _discover_candidate_dirs(oh_root, max_depth=4):
+        for rel, has_git in _discover_candidate_dirs(oh_root, max_depth=6):
             rel_low = rel.lower()
             parts = rel_low.split("/")
             leaf = parts[-1]
@@ -692,9 +692,16 @@ class CompetitionOrchestrator:
             tracks_list = challenge_state.get("tracks") or []
             had_unsolved_initially = _count_unsolved_tracks(challenge_state) > 0
             if tracks_list:
-                # Preserve at least `max_l1_submissions` for single-track challenges (e.g. rank #6 hits),
-                # while scaling up smoothly for multi-track challenges.
-                eff_max_l1 = max(max_l1_submissions, min(36, 4 * len(tracks_list)))
+                # Single-track challenges strictly preserve >= 3 attempts for L2 (4pts) + L3 (1pt)
+                # below the 10-attempt per-vuln freeze ceiling, while multi-track scales up proportionally.
+                if len(tracks_list) == 1:
+                    eff_max_l1 = min(
+                        max_l1_submissions,
+                        self.cfg.platform.safe_attempt_cap,
+                        max(1, self.cfg.platform.max_attempts_per_vuln - 3),
+                    )
+                else:
+                    eff_max_l1 = max(max_l1_submissions, min(36, 6 * len(tracks_list)))
 
         def _load_unsubmitted_survived() -> list[dict[str, Any]]:
             rows = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
@@ -702,6 +709,9 @@ class CompetitionOrchestrator:
                 prefix = target.subdir.replace("\\", "/").strip("/") + "/"
                 rows = [f for f in rows if str(f["file_path"]).startswith(prefix)]
             if not dry_run:
+                min_conf = float(self.cfg.platform.min_submit_confidence or 0.0)
+                if min_conf > 0.0:
+                    rows = [f for f in rows if float(f.get("confidence") or 0.0) >= min_conf]
                 rows = filter_unsubmitted_locations(rows, line_tolerance=3)
                 rows = [
                     f

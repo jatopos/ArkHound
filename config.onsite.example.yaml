@@ -2,8 +2,8 @@
 # Aligned with official onsite technical manual:
 # - Strict offline network whitelist (no external LLM APIs, no git fetch/clone)
 # - Unified Tsinghua LLM Gateway: http://openharmonyctf.tsinghua.edu.cn/
-# - Allowed models: glm-5.3, deepseek-v4-pro
-# - 16 GB RAM budget: conservative concurrency (4 workers)
+# - Allowed official models: glm-5.3, deepseek-v4-pro (gateway has no concurrency cap)
+# - 16 GB RAM budget: balanced concurrency (6 async workers, systemd capped at 13G)
 # - 5,000 CNY team quota (set conservative local ceiling e.g. 4800 CNY)
 #
 # Store your team gateway key in `.env` as `ONSITE_LLM_API_KEY=<team_key>` (never commit keys!).
@@ -50,8 +50,8 @@ models:
     supports_tool_choice_none: false
   tier3:
     provider: "openai_compat"
-    # Default to glm-5.3 across all tiers; switch to deepseek-v4-pro only if cross-model falsification is desired
-    model: "glm-5.3"
+    # Heterogeneous cross-model Cold-Start Falsifier using official deepseek-v4-pro to cut single-model false positives
+    model: "deepseek-v4-pro"
     base_url: "http://openharmonyctf.tsinghua.edu.cn/v1"
     api_key_envs: ["ONSITE_LLM_API_KEY", "LLM_GATEWAY_API_KEY", "OPENAI_API_KEY"]
     input_cost_per_1m: 4.0
@@ -67,7 +67,7 @@ models:
 budget:
   budget_currency: "CNY"
   max_total_budget: 4800.0
-  max_concurrency: 4
+  max_concurrency: 6
   max_worker_turns: 10
   max_context_chars: 120000
   escalate_confidence_min: 0.45
@@ -77,9 +77,11 @@ budget:
 platform:
   base_url: "https://thuctf.tsinghua.edu.cn/harmonyctf/"
   cookie_jar: "~/.cache/harmony_ctf_platform/agent.cookies"
+  # REQUIRED before starting systemd/onsite-run: set to the live finals gameId (verify via `arkhound onsite-selftest`)
   game_id: null
   max_attempts_per_vuln: 10
   safe_attempt_cap: 8
+  min_submit_confidence: 0.65
   auto_submit: false
   timeout_s: 20.0
 

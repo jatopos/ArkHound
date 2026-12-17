@@ -8,8 +8,32 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 _BASELINE_REF_CACHE: dict[tuple[str, str], str] = {}
+
+BLOCKED_OFFLINE_LLM_HOSTS: frozenset[str] = frozenset(
+    {
+        "api.deepseek.com",
+        "api.openai.com",
+        "api.anthropic.com",
+        "generativelanguage.googleapis.com",
+        "open.bigmodel.cn",
+        "openrouter.ai",
+        "api.siliconflow.cn",
+        "dashscope.aliyuncs.com",
+        "api.moonshot.cn",
+        "ark.cn-beijing.volces.com",
+    }
+)
+
+DEFAULT_ONSITE_LLM_HOSTS: frozenset[str] = frozenset(
+    {
+        "openharmonyctf.tsinghua.edu.cn",
+        "127.0.0.1",
+        "localhost",
+    }
+)
 
 
 def clear_baseline_ref_cache() -> None:
@@ -75,6 +99,7 @@ class PlatformConfig:
     game_id: int | None = None
     max_attempts_per_vuln: int = 10
     safe_attempt_cap: int = 8
+    min_submit_confidence: float = 0.65
     auto_submit: bool = False
     timeout_s: float = 20.0
 
@@ -141,18 +166,19 @@ class AppConfig:
         return self.tier3
 
     def resolve_repo_path(self, repo_name: str) -> Path:
+        root = self.ohos_source_root.expanduser()
         for repo in self.repos:
             if repo.name == repo_name:
-                direct = self.ohos_source_root / repo.name
+                direct = root / repo.name
                 if direct.exists():
                     return direct
-                return self.ohos_source_root / repo.rel_path
-        return self.ohos_source_root / repo_name
+                return root / repo.rel_path
+        return root / repo_name
 
     def resolve_git_repo_path(self, repo_name: str) -> Path:
         for repo in self.repos:
             if repo.name == repo_name and repo.git_repo_path:
-                return Path(repo.git_repo_path)
+                return Path(repo.git_repo_path).expanduser()
         src_path = self.resolve_repo_path(repo_name)
         if (src_path / ".git").exists():
             return src_path
@@ -161,7 +187,7 @@ class AppConfig:
         if env_cache:
             cache_root = Path(env_cache).expanduser().resolve()
         else:
-            ws = self.workspace_root.resolve()
+            ws = self.workspace_root.expanduser().resolve()
             cache_root = (ws.parent.parent / ".arkhound_git_cache") if ws.parent.name == "runs" else (ws / ".arkhound_git_cache")
         cached = cache_root / repo_name
         if (cached / ".git").exists():
@@ -227,6 +253,34 @@ class AppConfig:
         return Path(env_dir).expanduser() if env_dir else None
 
 
+def validate_offline_gateway_allowlist(cfg: AppConfig, *, strict_onsite: bool = False) -> None:
+    """Enforce onsite network isolation rules so no tier leaks source code to external LLM APIs."""
+    if not cfg.is_offline_mode() and not strict_onsite:
+        return
+    extra_env = os.environ.get("ARKHOUND_ALLOWED_LLM_HOSTS", "").strip()
+    allowed_hosts = set(DEFAULT_ONSITE_LLM_HOSTS)
+    if extra_env:
+        allowed_hosts.update(h.strip().lower() for h in extra_env.split(",") if h.strip())
+
+    violations: list[str] = []
+    for tier_idx in (1, 2, 3):
+        tcfg = cfg.get_tier_config(tier_idx)
+        parsed = urlparse(tcfg.base_url.strip())
+        host = (parsed.hostname or "").lower()
+        if not host:
+            violations.append(f"tier{tier_idx}: missing/invalid base_url {tcfg.base_url!r}")
+            continue
+        if host in BLOCKED_OFFLINE_LLM_HOSTS:
+            violations.append(f"tier{tier_idx}: external LLM host {host!r} is forbidden in offline/onsite mode")
+            continue
+        if strict_onsite and host not in allowed_hosts:
+            violations.append(
+                f"tier{tier_idx}: host {host!r} not in onsite gateway allowlist ({sorted(allowed_hosts)})"
+            )
+    if violations:
+        raise RuntimeError("Offline/onsite LLM gateway policy violation: " + "; ".join(violations))
+
+
 def _parse_tier(raw: dict[str, Any] | None, fallback: ModelTierConfig) -> ModelTierConfig:
     if not raw:
         return fallback
@@ -286,11 +340,11 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         except ModuleNotFoundError as exc:
             raise RuntimeError("Loading YAML config requires PyYAML (`pip install pyyaml`) or a .json config file.") from exc
         data = yaml.safe_load(raw_text) or {}
-    cfg.workspace_root = Path(data.get("workspace_root", cfg.workspace_root))
-    cfg.ohos_source_root = Path(data.get("ohos_source_root", cfg.ohos_source_root))
-    cfg.sepolicy_root = Path(data.get("sepolicy_root", cfg.sepolicy_root))
+    cfg.workspace_root = Path(data.get("workspace_root", cfg.workspace_root)).expanduser()
+    cfg.ohos_source_root = Path(data.get("ohos_source_root", cfg.ohos_source_root)).expanduser()
+    cfg.sepolicy_root = Path(data.get("sepolicy_root", cfg.sepolicy_root)).expanduser()
     if data.get("advisory_mirror_root"):
-        cfg.advisory_mirror_root = Path(data["advisory_mirror_root"])
+        cfg.advisory_mirror_root = Path(data["advisory_mirror_root"]).expanduser()
     cfg.release_tag = str(data.get("release_tag", cfg.release_tag))
     cfg.upstream_ref = str(data.get("upstream_ref", cfg.upstream_ref))
     cfg.offline_mode = bool(data.get("offline_mode", cfg.offline_mode))
@@ -301,7 +355,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
                 name=str(r["name"]),
                 rel_path=str(r.get("rel_path", r["name"])),
                 archetype=str(r.get("archetype", "SA_IPC")),
-                git_repo_path=str(r["git_repo_path"]) if r.get("git_repo_path") else None,
+                git_repo_path=str(Path(r["git_repo_path"]).expanduser()) if r.get("git_repo_path") else None,
                 subdir=str(r["subdir"]) if r.get("subdir") else None,
                 l1_path_prefix=str(r.get("l1_path_prefix", "")),
                 baseline_ref=str(r["baseline_ref"]) if r.get("baseline_ref") else None,
@@ -336,6 +390,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
             game_id=int(raw_game_id) if raw_game_id not in (None, "") else None,
             max_attempts_per_vuln=int(p.get("max_attempts_per_vuln", cfg.platform.max_attempts_per_vuln)),
             safe_attempt_cap=int(p.get("safe_attempt_cap", cfg.platform.safe_attempt_cap)),
+            min_submit_confidence=float(p.get("min_submit_confidence", cfg.platform.min_submit_confidence)),
             auto_submit=bool(p.get("auto_submit", cfg.platform.auto_submit)),
             timeout_s=float(p.get("timeout_s", cfg.platform.timeout_s)),
         )

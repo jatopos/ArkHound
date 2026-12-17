@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
-from arkhound.config import AppConfig, BudgetConfig, ModelTierConfig
+from arkhound.config import AppConfig, BudgetConfig, ModelTierConfig, validate_offline_gateway_allowlist
 from arkhound.controller.state_db import StateDB
 
 
@@ -36,6 +36,7 @@ class LLMResponse:
     cost_usd: float
     latency_ms: int
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    reasoning_text: str = ""
 
 
 class BudgetExceededError(RuntimeError):
@@ -175,6 +176,7 @@ class VOIModelRouter:
                 f"Configured budget ceiling ({self.cfg.budget.max_total_usd:.2f} {cur}) reached."
             )
 
+        validate_offline_gateway_allowlist(self.cfg, strict_onsite=False)
         tier_cfg = self.cfg.get_tier_config(tier)
         last_exc: Exception | None = None
         rate_limit_hits = 0
@@ -188,8 +190,9 @@ class VOIModelRouter:
                     api_key = self._next_api_key(tier, tier_cfg)
                     t0 = time.perf_counter()
                     parsed_tools: list[dict[str, Any]] = []
+                    reasoning_text = ""
                     if tier_cfg.provider == "anthropic":
-                        text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_anthropic(
+                        text, in_tok, cache_tok, out_tok, parsed_tools, reasoning_text = await self._call_anthropic(
                             tier_cfg,
                             api_key,
                             system_prompt,
@@ -203,7 +206,7 @@ class VOIModelRouter:
                             tier_cfg, api_key, system_prompt, cached_prefix, messages
                         )
                     else:
-                        text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_openai_compat(
+                        text, in_tok, cache_tok, out_tok, parsed_tools, reasoning_text = await self._call_openai_compat(
                             tier_cfg,
                             api_key,
                             system_prompt,
@@ -226,6 +229,13 @@ class VOIModelRouter:
                     cost_usd=cost,
                     latency_ms=latency_ms,
                 )
+                req_tail = [
+                    {
+                        "role": str(m.get("role") or ""),
+                        "content": str(m.get("content") or "")[:4000],
+                    }
+                    for m in messages[-2:]
+                ]
                 self._append_llm_audit_log(
                     {
                         "ts": time.time(),
@@ -242,8 +252,11 @@ class VOIModelRouter:
                         "currency": self.cfg.budget.budget_currency,
                         "latency_ms": latency_ms,
                         "messages_count": len(messages),
-                        "last_user_preview": str(messages[-1].get("content") or "")[:1500] if messages else "",
-                        "response_text": text,
+                        "system_prompt_preview": system_prompt[:2000],
+                        "request_messages_tail": req_tail,
+                        "last_user_preview": str(messages[-1].get("content") or "")[:4000] if messages else "",
+                        "response_text": text[:16000],
+                        "reasoning_text": reasoning_text[:16000],
                         "tool_calls": [{"name": tc.get("name"), "args": tc.get("args")} for tc in parsed_tools],
                     }
                 )
@@ -257,6 +270,7 @@ class VOIModelRouter:
                     cost_usd=cost,
                     latency_ms=latency_ms,
                     tool_calls=parsed_tools,
+                    reasoning_text=reasoning_text,
                 )
             except (BudgetExceededError, RuntimeError):
                 raise
@@ -299,7 +313,7 @@ class VOIModelRouter:
         *,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | None = None,
-    ) -> tuple[str, int, int, int, list[dict[str, Any]]]:
+    ) -> tuple[str, int, int, int, list[dict[str, Any]], str]:
         base = tier_cfg.base_url.rstrip("/")
         parsed_url = urlparse(base)
         if base.endswith("/chat/completions"):
@@ -328,9 +342,10 @@ class VOIModelRouter:
         data = resp.json()
         msg = data["choices"][0]["message"]
         raw_tcs = msg.get("tool_calls") or []
+        reasoning_text = str(msg.get("reasoning_content") or "")
         text = str(msg.get("content") or "")
-        if not text and not raw_tcs and msg.get("reasoning_content"):
-            text = str(msg.get("reasoning_content") or "")
+        if not text and not raw_tcs and reasoning_text:
+            text = reasoning_text
         parsed_tools: list[dict[str, Any]] = []
         for tc in raw_tcs:
             fn = tc.get("function") or {}
@@ -358,7 +373,7 @@ class VOIModelRouter:
         out_tok = int(usage.get("completion_tokens", 0))
         details = usage.get("prompt_tokens_details") or {}
         cache_tok = int(details.get("cached_tokens", usage.get("prompt_cache_hit_tokens", 0)))
-        return text, in_tok, cache_tok, out_tok, parsed_tools
+        return text, in_tok, cache_tok, out_tok, parsed_tools, reasoning_text
 
     @staticmethod
     def _to_anthropic_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -468,7 +483,7 @@ class VOIModelRouter:
         *,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | None = None,
-    ) -> tuple[str, int, int, int, list[dict[str, Any]]]:
+    ) -> tuple[str, int, int, int, list[dict[str, Any]], str]:
         base = tier_cfg.base_url.rstrip("/")
         if base.endswith("/messages"):
             url = base
@@ -565,6 +580,8 @@ class VOIModelRouter:
         data = resp.json()
         blocks = data.get("content") or []
         parts = [str(b.get("text") or "") for b in blocks if b.get("type") == "text"]
+        thinking_parts = [str(b.get("thinking") or "") for b in blocks if b.get("type") == "thinking"]
+        reasoning_text = "\n".join(p for p in thinking_parts if p)
         text = "\n".join(p for p in parts if p)
         parsed_tools: list[dict[str, Any]] = []
         for b in blocks:
@@ -592,7 +609,7 @@ class VOIModelRouter:
         cache_tok = int(usage.get("cache_read_input_tokens", 0))
         in_tok = int(usage.get("input_tokens", 0)) + cache_tok + int(usage.get("cache_creation_input_tokens", 0))
         out_tok = int(usage.get("output_tokens", 0))
-        return text, in_tok, cache_tok, out_tok, parsed_tools
+        return text, in_tok, cache_tok, out_tok, parsed_tools, reasoning_text
 
     async def _call_gemini(
         self,
