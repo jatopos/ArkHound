@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -623,6 +624,7 @@ class CyberneticScheduler:
         variant_hunt: bool = False,
         target_new_findings: int | None = None,
         reexplore_covered: bool = False,
+        deadline_monotonic: float | None = None,
     ) -> dict[str, Any]:
         """Drive the Active SLAM frontier via a continuous asyncio.Queue worker pool (zero batch barriers)."""
         fetch_limit = (max_nodes * 3) if (max_nodes is not None and mode == "onsite") else max_nodes
@@ -734,10 +736,12 @@ class CyberneticScheduler:
 
             async def _screen_pack(pack: list[SurfaceNode]) -> None:
                 nonlocal batch_cleaned, processed
-                if stop_event.is_set():
+                if stop_event.is_set() or (deadline_monotonic is not None and time.monotonic() >= deadline_monotonic):
+                    stop_event.set()
                     return
                 async with sem_bt:
-                    if stop_event.is_set():
+                    if stop_event.is_set() or (deadline_monotonic is not None and time.monotonic() >= deadline_monotonic):
+                        stop_event.set()
                         return
                     pfx = cluster_prefixes[(pack[0].repo, pack[0].module_group)]
                     try:
@@ -771,6 +775,11 @@ class CyberneticScheduler:
                     return
                 node, skip_triage = item
                 if stop_event.is_set():
+                    queue.task_done()
+                    continue
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    logger.info("[TIMEOUT] Reached soft challenge audit time budget; stopping cleanly to submit findings.")
+                    stop_event.set()
                     queue.task_done()
                     continue
                 pfx = cluster_prefixes[(node.repo, node.module_group)]

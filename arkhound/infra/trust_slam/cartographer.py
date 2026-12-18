@@ -474,7 +474,7 @@ class TrustSlamCartographer:
 
         # Layer 4b: Disciplined Hot-Service Window Fallback for top unmapped pre-baseline Git-Heat OS files
         primary_count = len(nodes)
-        max_hot_files = 10 if primary_count < 12 else (3 if primary_count < 30 else 6)
+        max_hot_files = 12 if primary_count < 12 else (6 if primary_count < 30 else 12)
         if heat_map and max_hot_files > 0:
             mapped_files = {n.file_path for n in nodes}
             skip_toks = ("test/", "unittest/", "fuzztest/", "mock/", "benchmark/", "liteos/", "liteos_m/", "mini/")

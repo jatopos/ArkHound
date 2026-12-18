@@ -954,6 +954,59 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                 sigs_by_sym = {e.symbol.split("::")[-1]: e.risk_signals for e in comp_entries}
                 self.assertIn("reentrant_callback_in_container_loop", sigs_by_sym.get("Dispatch", []))
                 self.assertIn("widening_ptr_cast_unit_mismatch_risk", sigs_by_sym.get("Ingest", []))
+
+                # 9. SemBisect ignores unrelated banner/constant commit & promotes earlier blame anchor
+                _git(repo, "init")
+                _git(repo, "config", "user.email", "t@example.com")
+                _git(repo, "config", "user.name", "T")
+                (repo / "src" / "pipe.cpp").write_text(
+                    "int SafeBase() { return 0; }\n", encoding="utf-8"
+                )
+                _git(repo, "add", "src/pipe.cpp")
+                _git(repo, "commit", "-m", "init")
+                (repo / "src" / "pipe.cpp").write_text(
+                    "int SafeBase() { return 0; }\n"
+                    "void BuggyIngest(uint8_t *dst, const uint8_t *src, uint32_t n) {\n"
+                    "    memcpy(dst, src, n * 4);\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                _git(repo, "add", "src/pipe.cpp")
+                _git(repo, "commit", "-m", "feat: add BuggyIngest")
+                true_intro = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+                # Add a top-of-file constant banner commit that does NOT touch BuggyIngest
+                orig_pipe = (repo / "src" / "pipe.cpp").read_text(encoding="utf-8")
+                (repo / "src" / "pipe.cpp").write_text(
+                    "/* banner */\nstatic constexpr int VER = 1;\n" + orig_pipe, encoding="utf-8"
+                )
+                _git(repo, "add", "src/pipe.cpp")
+                _git(repo, "commit", "-m", "chore: add version constant banner")
+
+                from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
+
+                eng = SemBisectEngine(repo)
+                # Even if an imperfect oracle returns False once on mid=0, anchor rescue promotes `true_intro`!
+                call_idx = {"n": 0}
+
+                async def _noisy_eval(snap: str, diff: str, pred: str) -> tuple[bool, str]:
+                    call_idx["n"] += 1
+                    if call_idx["n"] == 1:
+                        return False, "noisy first eval"
+                    return ("n * 4" in snap), "flaw present"
+
+                bres = asyncio.run(
+                    eng.semantic_bisect(
+                        ref="HEAD",
+                        file_path="src/pipe.cpp",
+                        trigger_line=5,
+                        predicate="n * 4 overflows dst",
+                        evaluator=_noisy_eval,
+                        func_start=1,
+                        func_end=20,
+                        symbol_hint="BuggyIngest",
+                    )
+                )
+                self.assertEqual(bres.introducing_commit, true_intro)
             finally:
                 db.close()
 

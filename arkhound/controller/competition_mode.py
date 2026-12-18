@@ -876,6 +876,7 @@ class CompetitionOrchestrator:
         target_new_findings: int | None = None,
         reexplore_covered: bool = False,
         skip_audit_if_pending: bool = False,
+        max_challenge_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Run end-to-end Preflight -> Map -> Audit/Falsify -> Ranked L1 -> Lazy L2/L3."""
         t_start = time.perf_counter()
@@ -899,6 +900,7 @@ class CompetitionOrchestrator:
                 target_new_findings=target_new_findings,
                 reexplore_covered=reexplore_covered,
                 skip_audit_if_pending=skip_audit_if_pending,
+                max_challenge_seconds=max_challenge_seconds,
             )
         finally:
             clear_code_files_cache()
@@ -920,6 +922,7 @@ class CompetitionOrchestrator:
         target_new_findings: int | None,
         reexplore_covered: bool,
         skip_audit_if_pending: bool = False,
+        max_challenge_seconds: float | None = None,
     ) -> dict[str, Any]:
         challenge_state: dict[str, Any] | None = None
         had_unsolved_initially = True
@@ -1047,6 +1050,11 @@ class CompetitionOrchestrator:
                 "coverage": self.db.get_coverage_summary(),
             }
         else:
+            audit_deadline = (
+                (time.monotonic() + float(max_challenge_seconds))
+                if (max_challenge_seconds is not None and max_challenge_seconds > 0)
+                else None
+            )
             audit_summary = await self.scheduler.run_audit_loop(
                 repo_filter=target.name,
                 max_nodes=eff_max_nodes,
@@ -1058,6 +1066,7 @@ class CompetitionOrchestrator:
                 variant_hunt=variant_hunt,
                 target_new_findings=target_new_findings,
                 reexplore_covered=reexplore_covered,
+                deadline_monotonic=audit_deadline,
             )
 
         raw_survived = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
@@ -1383,15 +1392,16 @@ class CompetitionOrchestrator:
                         defer_on_cooldown=allow_cooldown,
                         reexplore_covered=(wave >= 2),
                         skip_audit_if_pending=(deferred_retries.get(cid, 0) > 0),
+                        max_challenge_seconds=900.0 if wave == 1 else 600.0,
                     )
                     res["wave"] = wave
                     results.append(res)
                 except CooldownDeferredError as cde:
                     retries = deferred_retries.get(cid, 0) + 1
                     deferred_retries[cid] = retries
-                    if allow_cooldown and retries <= 3:
+                    if allow_cooldown and retries <= 8:
                         logger.info(
-                            "[compete-all] Requeuing cooling-down challenge #%d (retry %d/3, ready in %.0fs)",
+                            "[compete-all] Requeuing cooling-down challenge #%d (retry %d/8, ready in %.0fs)",
                             cid,
                             retries,
                             max(0.0, cde.ready_at - time.time()),

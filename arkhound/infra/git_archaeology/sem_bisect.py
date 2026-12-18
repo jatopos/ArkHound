@@ -565,6 +565,30 @@ class SemBisectEngine:
                 return sha
         return None
 
+    @staticmethod
+    def _diff_touches_symbol(diff_text: str, symbol_hint: str | None) -> bool:
+        """Return True if a commit diff actually modifies executable code inside/affecting `symbol_hint`."""
+        if not diff_text:
+            return False
+        changed_code = [
+            ln[1:].strip()
+            for ln in diff_text.splitlines()
+            if (ln.startswith("+") or ln.startswith("-"))
+            and not ln.startswith(("+++", "---"))
+            and ln[1:].strip()
+            and not ln[1:].strip().startswith(("//", "/*", "*"))
+        ]
+        if not changed_code:
+            return False
+        if not symbol_hint:
+            return True
+        short_sym = symbol_hint.split("::")[-1]
+        # Check hunk headers (`@@ ... @@ RetType Func(...)`) or diff body referencing the target symbol
+        for ln in diff_text.splitlines():
+            if ln.startswith("@@") and short_sym in ln:
+                return True
+        return any(short_sym in c for c in changed_code)
+
     async def semantic_bisect(
         self,
         *,
@@ -582,8 +606,14 @@ class SemBisectEngine:
         ref = await asyncio.to_thread(self.resolve_valid_ref, ref)
         anchor = await asyncio.to_thread(self.get_blame_anchor, ref, file_path, trigger_line)
         resolved_sym = symbol_hint or await asyncio.to_thread(self.detect_enclosing_symbol, ref, file_path, trigger_line)
-        start_ln = func_start or max(1, trigger_line - 25)
-        end_ln = func_end or (trigger_line + 25)
+        # Clamp `git log -L` tightly around `trigger_line` so wide multi-function windows do not drag in top-of-file banner commits
+        raw_start = func_start if func_start is not None else max(1, trigger_line - 25)
+        raw_end = func_end if func_end is not None else (trigger_line + 25)
+        start_ln = max(raw_start, max(1, trigger_line - 35))
+        end_ln = min(raw_end, trigger_line + 35)
+        if end_ln < start_ln:
+            start_ln = max(1, trigger_line - 20)
+            end_ln = trigger_line + 20
         history = await asyncio.to_thread(
             self.extract_semantic_history, ref, file_path, start_ln, end_ln, symbol_hint=resolved_sym
         )
@@ -667,6 +697,38 @@ class SemBisectEngine:
                 "boundary_check": True,
             }
         )
+
+        # If converged commit does not actually touch the target function (e.g. a banner/constant shift commit)
+        # and the deterministic `git blame -w -M` anchor lies earlier in `history`, verify and prefer the anchor!
+        if anchor and anchor != chosen.sha and lo > 0:
+            anchor_idx = next((idx for idx, rec in enumerate(history[:lo]) if rec.sha == anchor), None)
+            if anchor_idx is not None and (not confirmed or not self._diff_touches_symbol(diff_text, resolved_sym)):
+                anc_rec = history[anchor_idx]
+                anc_snap, anc_diff = await asyncio.to_thread(
+                    self.get_snapshot_and_diff,
+                    anc_rec.sha,
+                    anc_rec.file_path,
+                    trigger_line,
+                    symbol_hint=resolved_sym,
+                )
+                anc_flaw, anc_rat = await evaluator(anc_snap, anc_diff, predicate)
+                steps += 1
+                trace.append(
+                    {
+                        "index": anchor_idx,
+                        "sha": anc_rec.sha,
+                        "file_path": anc_rec.file_path,
+                        "subject": anc_rec.subject,
+                        "has_flaw": anc_flaw,
+                        "rationale": anc_rat,
+                        "anchor_rescue": True,
+                    }
+                )
+                if anc_flaw:
+                    chosen = anc_rec
+                    lo = anchor_idx
+                    confirmed = True
+                    final_rationale = f"Promoted earlier git-blame anchor over non-functional commit: {anc_rat}"
 
         exposure_hint = (
             await asyncio.to_thread(self.trace_exposure_commit, ref, resolved_sym, file_path)
