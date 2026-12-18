@@ -1007,6 +1007,28 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                     )
                 )
                 self.assertEqual(bres.introducing_commit, true_intro)
+
+                # 9b. File-creation commit (`A`) + later unrelated banner commit must NOT invert history order!
+                (repo / "src" / "fresh_bug.cpp").write_text(
+                    "void FreshBug(uint8_t *dst, const uint8_t *src, uint32_t n) {\n"
+                    "    memcpy(dst, src, n * 4);\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                _git(repo, "add", "src/fresh_bug.cpp")
+                _git(repo, "commit", "-m", "feat: create fresh_bug.cpp")
+                fresh_intro = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+                (repo / "src" / "fresh_bug.cpp").write_text(
+                    "/* banner */\nstatic constexpr int FRESH_VER = 1;\n\n"
+                    "void FreshBug(uint8_t *dst, const uint8_t *src, uint32_t n) {\n"
+                    "    memcpy(dst, src, n * 4);\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                _git(repo, "add", "src/fresh_bug.cpp")
+                _git(repo, "commit", "-m", "chore: add fresh version banner")
+                fresh_hist = eng.extract_semantic_history("HEAD", "src/fresh_bug.cpp", 4, 6, symbol_hint="FreshBug")
+                self.assertEqual([r.sha for r in fresh_hist], [fresh_intro])
             finally:
                 db.close()
 

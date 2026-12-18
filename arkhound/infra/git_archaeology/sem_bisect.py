@@ -440,7 +440,13 @@ class SemBisectEngine:
                         is_rename_boundary = True
                         break
             if (is_rename_boundary or not records) and len(rename_map) > len(records):
-                for rec in list(rename_map.values())[:25]:
+                # `rename_map` is ordered newest-first from `git log --follow`.
+                # Only pull commits OLDER than `earliest_hit` (across a rename/copy boundary); never re-inject newer
+                # commits that `git log -L` already excluded for not touching the target line range!
+                rename_shas = list(rename_map.keys())
+                cut_idx = (rename_shas.index(earliest_hit) + 1) if (earliest_hit and earliest_hit in rename_map) else 0
+                for sha_older in rename_shas[cut_idx : cut_idx + 25]:
+                    rec = rename_map[sha_older]
                     if rec.sha in seen:
                         continue
                     seen.add(rec.sha)
@@ -470,6 +476,12 @@ class SemBisectEngine:
                 records.sort(key=lambda r: r.author_date)
             return records
 
+        # Guarantee oldest-to-newest chronological order even when records combined `-L` and `--follow`
+        if rename_map:
+            oldest_first = {sha: idx for idx, sha in enumerate(reversed(list(rename_map.keys())))}
+            if all(r.sha in oldest_first for r in records):
+                records.sort(key=lambda r: oldest_first[r.sha])
+                return records
         records.reverse()
         return records
 
