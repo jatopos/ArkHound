@@ -20,11 +20,12 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
-from arkhound.adapters.platform_client import CompetitionPlatformClient
+from arkhound.adapters.platform_client import CompetitionPlatformClient, _parse_timestamp_epoch
 from arkhound.config import AppConfig
 from arkhound.controller.competition_mode import CompetitionOrchestrator
 from arkhound.controller.state_db import StateDB
@@ -100,9 +101,18 @@ def extract_passphrase_from_notices(
         patterns.append(re.compile(custom_pattern))
     patterns.extend(DEFAULT_PASSPHRASE_PATTERNS)
 
+    def _notice_sort_key(notice: dict[str, Any]) -> tuple[float, float]:
+        ts = _parse_timestamp_epoch(notice.get("time"))
+        raw_id = notice.get("id")
+        try:
+            nid = float(raw_id) if raw_id is not None else 0.0
+        except (TypeError, ValueError):
+            nid = 0.0
+        return (ts if ts is not None else 0.0, nid)
+
     ordered = sorted(
         [n for n in notices if isinstance(n, dict)],
-        key=lambda n: float(n.get("time") or n.get("id") or 0),
+        key=_notice_sort_key,
         reverse=True,
     )
     for notice in ordered:
@@ -162,52 +172,59 @@ def decrypt_and_extract_archive(
     t0 = time.perf_counter()
     logger.info("[ONSITE] Streaming decrypt & extract %s -> %s ...", archive, out_dir)
 
-    p_openssl = subprocess.Popen(
-        [
-            "openssl",
-            "enc",
-            "-d",
-            "-aes-256-cbc",
-            "-pbkdf2",
-            "-iter",
-            "600000",
-            "-pass",
-            "env:ARKHOUND_DEC_KEY",
-            "-in",
-            str(archive),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-    )
-    assert p_openssl.stdout is not None
-    p_zstd = subprocess.Popen(
-        ["zstd", "-d", f"-T{max(1, int(zstd_threads))}"],
-        stdin=p_openssl.stdout,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    p_openssl.stdout.close()
-    assert p_zstd.stdout is not None
-    p_tar = subprocess.Popen(
-        ["tar", "-xf", "-", "-C", str(out_dir)],
-        stdin=p_zstd.stdout,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    p_zstd.stdout.close()
-
-    _, tar_err = p_tar.communicate()
-    _, zstd_err = p_zstd.communicate()
-    _, ssl_err = p_openssl.communicate()
-
-    if p_openssl.returncode != 0 or p_zstd.returncode != 0 or p_tar.returncode != 0:
-        raise RuntimeError(
-            "Streaming decrypt/extract failed "
-            f"(openssl={p_openssl.returncode}: {ssl_err.decode('utf-8', 'replace')[:200]!r}; "
-            f"zstd={p_zstd.returncode}: {zstd_err.decode('utf-8', 'replace')[:200]!r}; "
-            f"tar={p_tar.returncode}: {tar_err.decode('utf-8', 'replace')[:200]!r})"
+    # Capture openssl & zstd stderr into temporary files instead of PIPE to eliminate 64KB pipe deadlocks
+    with tempfile.TemporaryFile() as ssl_err_fh, tempfile.TemporaryFile() as zstd_err_fh:
+        p_openssl = subprocess.Popen(
+            [
+                "openssl",
+                "enc",
+                "-d",
+                "-aes-256-cbc",
+                "-pbkdf2",
+                "-iter",
+                "600000",
+                "-pass",
+                "env:ARKHOUND_DEC_KEY",
+                "-in",
+                str(archive),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=ssl_err_fh,
+            env=env,
         )
+        assert p_openssl.stdout is not None
+        p_zstd = subprocess.Popen(
+            ["zstd", "-d", f"-T{max(1, int(zstd_threads))}"],
+            stdin=p_openssl.stdout,
+            stdout=subprocess.PIPE,
+            stderr=zstd_err_fh,
+        )
+        p_openssl.stdout.close()
+        assert p_zstd.stdout is not None
+        p_tar = subprocess.Popen(
+            ["tar", "-xf", "-", "-C", str(out_dir)],
+            stdin=p_zstd.stdout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        p_zstd.stdout.close()
+
+        _, tar_err = p_tar.communicate()
+        p_zstd.wait()
+        p_openssl.wait()
+
+        ssl_err_fh.seek(0)
+        zstd_err_fh.seek(0)
+        ssl_err = ssl_err_fh.read(2048)
+        zstd_err = zstd_err_fh.read(2048)
+
+        if p_openssl.returncode != 0 or p_zstd.returncode != 0 or p_tar.returncode != 0:
+            raise RuntimeError(
+                "Streaming decrypt/extract failed "
+                f"(openssl={p_openssl.returncode}: {ssl_err.decode('utf-8', 'replace')[:200]!r}; "
+                f"zstd={p_zstd.returncode}: {zstd_err.decode('utf-8', 'replace')[:200]!r}; "
+                f"tar={p_tar.returncode}: {tar_err.decode('utf-8', 'replace')[:200]!r})"
+            )
 
     elapsed = round(time.perf_counter() - t0, 2)
     marker = out_dir / DECRYPT_MARKER_NAME
@@ -306,6 +323,14 @@ class OnsiteAutoLauncher:
             else:
                 logger.info("[ONSITE] Using already-decrypted source directory %s.", target_dir)
 
+        # If archive unpacked into a single non-git wrapper folder (e.g. `target/`), unwrap automatically
+        if target_dir.is_dir():
+            visible_children = [
+                p for p in target_dir.iterdir() if p.name != DECRYPT_MARKER_NAME and not p.name.startswith(".")
+            ]
+            if len(visible_children) == 1 and visible_children[0].is_dir() and not (visible_children[0] / ".git").exists():
+                target_dir = visible_children[0]
+
         self.cfg.ohos_source_root = target_dir
         sepol = target_dir / "base" / "security" / "selinux_adapter"
         if sepol.is_dir():
@@ -321,7 +346,9 @@ class OnsiteAutoLauncher:
                 if any("service_contexts" in fn for fn in filenames):
                     self.cfg.sepolicy_root = cur.parent if cur.parent != target_dir else cur
                     break
-                if len(cur.parts) - root_depth >= 5:
+                # Avoid descending into unrelated git repos except selinux-like ones
+                has_git = ".git" in dirnames or (cur / ".git").exists()
+                if (has_git and "selinux" not in cur.name.lower()) or (len(cur.parts) - root_depth >= 5):
                     dirnames[:] = []
                     continue
                 dirnames[:] = [d for d in dirnames if d.lower() not in skip]

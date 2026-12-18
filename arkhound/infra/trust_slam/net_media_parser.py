@@ -60,10 +60,11 @@ def _iter_source_files(repo_root: Path) -> list[Path]:
     return walk_repo_files(repo_root, exts=CPP_SRC_EXTS, include_tests=False)
 
 
-def analyze_dsoftbus_repo(repo_root: Path) -> list[GenericEntryInfo]:
+def analyze_dsoftbus_repo(repo_root: Path, *, src_files: list[Path] | None = None) -> list[GenericEntryInfo]:
     """Locate network/session receive & protocol parser handlers in distributed repos."""
     entries: list[GenericEntryInfo] = []
-    for src_file in _iter_source_files(repo_root):
+    files = src_files if src_files is not None else _iter_source_files(repo_root)
+    for src_file in files:
         text = src_file.read_text(encoding="utf-8", errors="replace")
         rel_path = src_file.relative_to(repo_root).as_posix()
         for m in CPP_FUNC_DEF_RE.finditer(text):
@@ -80,17 +81,22 @@ def analyze_dsoftbus_repo(repo_root: Path) -> list[GenericEntryInfo]:
             body = text[open_brace : close_brace + 1]
 
             signals: list[str] = []
-            bonus = 20.0
+            bonus = 35.0
             if DSOFTBUS_PREAUTH_HINT_RE.search(symbol) or DSOFTBUS_PREAUTH_HINT_RE.search(rel_path):
                 signals.append("pre_auth_or_discovery_path")
-                bonus += 30.0
+                bonus += 35.0
             mem_hits = set(MEM_COPY_ALLOC_RE.findall(body))
             if mem_hits:
                 signals.append(f"mem_ops:{','.join(sorted(mem_hits)[:4])}")
-                bonus += 20.0
+                bonus += 25.0
             if ARITH_OVERFLOW_HINT_RE.search(body):
                 signals.append("length_arithmetic_before_alloc")
-                bonus += 15.0
+                bonus += 20.0
+            rel_low = rel_path.lower()
+            if rel_low.startswith(("core/", "services/")) or "/core/" in rel_low:
+                bonus += 20.0
+            elif rel_low.startswith("sdk/") or "/sdk/" in rel_low:
+                bonus -= 25.0
 
             entries.append(
                 GenericEntryInfo(
@@ -100,16 +106,17 @@ def analyze_dsoftbus_repo(repo_root: Path) -> list[GenericEntryInfo]:
                     end_line=end_line,
                     archetype="DSOFTBUS_NET",
                     risk_signals=signals,
-                    score_bonus=bonus,
+                    score_bonus=max(10.0, bonus),
                 )
             )
     return entries
 
 
-def analyze_media_repo(repo_root: Path) -> list[GenericEntryInfo]:
+def analyze_media_repo(repo_root: Path, *, src_files: list[Path] | None = None) -> list[GenericEntryInfo]:
     """Locate container/codec/image parser entry points with arithmetic/buffer risk signals."""
     entries: list[GenericEntryInfo] = []
-    for src_file in _iter_source_files(repo_root):
+    files = src_files if src_files is not None else _iter_source_files(repo_root)
+    for src_file in files:
         text = src_file.read_text(encoding="utf-8", errors="replace")
         rel_path = src_file.relative_to(repo_root).as_posix()
         for m in CPP_FUNC_DEF_RE.finditer(text):

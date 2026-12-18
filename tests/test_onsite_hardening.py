@@ -653,6 +653,102 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
         self.assertIn("services/module_profile.cpp", files)
         self.assertIn("include/string_raw_data.h", files)
 
+    def test_runtime_hardening_iso_notices_async_poll_and_sdk_proxy_demotion(self) -> None:
+        from arkhound.controller.competition_mode import _extract_status_label, _extract_track_id
+        from arkhound.infra.trust_slam.net_media_parser import analyze_dsoftbus_repo
+
+        # 1. ISO-8601 notice timestamps must not raise ValueError and must sort newest-first
+        iso_notices = [
+            {"id": 1, "time": "2026-12-20T08:00:00Z", "content": "占位：密钥为 <开赛公告公布的密钥>"},
+            {"id": 2, "time": "2026-12-20T09:00:00+08:00", "content": "正式密钥：RealISOKey#2026"},
+        ]
+        self.assertEqual(extract_passphrase_from_notices(iso_notices), "RealISOKey#2026")
+
+        # 2. Wrapped notices response (`{"data": [...]}`) and async Pending->Accepted polling
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "src" / "demo_repo"
+            (repo / "core" / "auth").mkdir(parents=True)
+            (repo / "sdk" / "bus_center" / "ipc" / "standard" / "src").mkdir(parents=True)
+            (repo / "core" / "auth" / "auth_parser.c").write_text(
+                "int32_t ProcessAuthData(const uint8_t *buf, uint32_t len) {\n"
+                "    uint32_t total = len * 2;\n"
+                "    uint8_t *dst = (uint8_t *)SoftBusMalloc(total);\n"
+                "    if (dst == NULL) { return -1; }\n"
+                "    memcpy_s(dst, total, buf, total);\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "sdk" / "bus_center" / "ipc" / "standard" / "src" / "bus_center_server_proxy_standard.cpp").write_text(
+                "int32_t BusCenterServerProxy::ReadReply(MessageParcel &reply, uint8_t *out) {\n"
+                "    uint32_t len = reply.ReadUint32();\n"
+                "    memcpy_s(out, len, reply.ReadRawData(len), len);\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # Verify core/ network parser ranks above sdk/ proxy_standard
+            net_entries = analyze_dsoftbus_repo(repo)
+            sink_entries = analyze_native_sinks(repo)
+            core_score = max(e.score_bonus for e in net_entries if "core/auth" in e.file_path)
+            sdk_proxy_scores = [e.score_bonus for e in sink_entries if "proxy_standard" in e.file_path]
+            self.assertTrue(sdk_proxy_scores)
+            self.assertGreater(core_score, sdk_proxy_scores[0])
+
+            # Verify wrapped notices + async Pending->Accepted poll loop + trackId extraction from polledStatus
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root / "src",
+                repos=[RepoTarget("demo_repo", "demo_repo", "DSOFTBUS_NET")],
+            )
+            db = StateDB(cfg.db_path)
+            client = CompetitionPlatformClient(cfg, db)
+            try:
+                client._request_json = AsyncMock(  # type: ignore[method-assign]
+                    return_value={"data": iso_notices}
+                )
+                fetched = asyncio.run(client.get_notices(7))
+                self.assertEqual(len(fetched), 2)
+                self.assertEqual(extract_passphrase_from_notices(fetched), "RealISOKey#2026")
+
+                db.upsert_finding(
+                    FindingRecord(
+                        finding_id="FND-poll-1",
+                        node_id="n1",
+                        repo="demo_repo",
+                        file_path="core/auth/auth_parser.c",
+                        trigger_line=5,
+                        title="t",
+                        root_cause="rc",
+                        falsify_verdict="SURVIVED",
+                    )
+                )
+                client.get_challenge_status = AsyncMock(  # type: ignore[method-assign]
+                    return_value={"tracks": [{"trackId": "tr-9", "levels": [{"level": 1, "status": "Unsolved", "attemptsUsed": 0}]}]}
+                )
+                client.get_config = AsyncMock(return_value={"apiPublicKey": None})  # type: ignore[method-assign]
+                client._request_json = AsyncMock(return_value={"id": 501, "status": "Pending"})  # type: ignore[method-assign]
+                client.poll_submission_status = AsyncMock(  # type: ignore[method-assign]
+                    side_effect=[{"status": "Pending"}, {"status": "Accepted", "trackId": "tr-9"}]
+                )
+                res = asyncio.run(
+                    client.submit_level(
+                        game_id=7,
+                        challenge_id=1,
+                        finding_id="FND-poll-1",
+                        level=1,
+                        answer="core/auth/auth_parser.c:5",
+                        dry_run=False,
+                    )
+                )
+                self.assertEqual(_extract_status_label(res), "Accepted")
+                self.assertEqual(_extract_track_id(res), "tr-9")
+                self.assertEqual(_extract_status_label({"status": "Accepted"}), "Accepted")
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

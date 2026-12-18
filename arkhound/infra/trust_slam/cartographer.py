@@ -52,21 +52,20 @@ class TrustSlamCartographer:
         self.db = db
         self.selinux = SelinuxPolicyIndex.from_sepolicy_dir(cfg.sepolicy_root)
 
-    def _apply_git_heat(self, target: RepoTarget, nodes: list[SurfaceNode]) -> None:
+    def _apply_git_heat(self, target: RepoTarget, nodes: list[SurfaceNode]) -> dict[str, float]:
         """Fold zero-token Pre-Baseline Git Churn & Bugfix-Density Prior (<= baseline_ref ONLY) into priorities."""
-        if not nodes:
-            return
         git_root = self.cfg.resolve_git_repo_path(target.name)
         baseline_ref = self.cfg.resolve_baseline_ref(target.name)
-        heat_map = compute_pre_baseline_git_heat(git_root, baseline_ref)
-        if not heat_map:
-            return
+        heat_map = compute_pre_baseline_git_heat(git_root, baseline_ref) if baseline_ref else {}
+        if not nodes or not heat_map:
+            return heat_map
         for n in nodes:
             h = heat_map.get(n.file_path, 0.0)
             if h > 0.0:
                 n.priority_score = round(n.priority_score + h, 2)
                 if isinstance(n.auth_summary, dict):
                     n.auth_summary["pre_baseline_git_heat"] = h
+        return heat_map
 
     def map_repository(self, target: RepoTarget) -> list[SurfaceNode]:
         repo_root = self.cfg.resolve_repo_path(target.name)
@@ -285,13 +284,19 @@ class TrustSlamCartographer:
             if h.weak_auth_gate:
                 # SystemApp-only or legacy API-version compat gates can be bypassed by native callers or crafted targetAPIVersion
                 score += 14.0
-            # Downweight client-side CallbackStub / frameworks stubs so privileged SA server stubs under services/ rank first
+            # Downweight client-side CallbackStub / ClientStub / sdk / frameworks stubs so privileged server stubs rank first
             cls_low = h.class_name.lower()
             path_low = h.file_path.lower()
-            if "callback" in cls_low or "callback_stub" in path_low or "listener_stub" in path_low:
+            if (
+                "callback" in cls_low
+                or "clientstub" in cls_low
+                or "callback_stub" in path_low
+                or "listener_stub" in path_low
+                or "client_stub" in path_low
+            ):
                 score -= 35.0
-            elif path_low.startswith("frameworks/") and not path_low.startswith("services/"):
-                score -= 20.0
+            elif path_low.startswith(("frameworks/", "sdk/")) and not path_low.startswith(("services/", "core/")):
+                score -= 22.0
 
             node_id = f"{target.name}::{h.class_name}::{h.method_name}::{h.ipc_code or h.start_line}"
             nodes.append(
@@ -364,7 +369,7 @@ class TrustSlamCartographer:
             )
 
         if target.archetype == "DSOFTBUS_NET":
-            for entry in analyze_dsoftbus_repo(repo_root):
+            for entry in analyze_dsoftbus_repo(repo_root, src_files=file_index.all_c_cpp_files):
                 node_id = f"{target.name}::NET::{entry.file_path}::{entry.symbol}:{entry.start_line}"
                 nodes.append(
                     SurfaceNode(
@@ -381,7 +386,7 @@ class TrustSlamCartographer:
                     )
                 )
         elif target.archetype == "MEDIA_PARSER":
-            for entry in analyze_media_repo(repo_root):
+            for entry in analyze_media_repo(repo_root, src_files=file_index.all_c_cpp_files):
                 node_id = f"{target.name}::MEDIA::{entry.file_path}::{entry.symbol}:{entry.start_line}"
                 nodes.append(
                     SurfaceNode(
@@ -451,15 +456,11 @@ class TrustSlamCartographer:
 
         # Apply pre-baseline Git-Heat strictly to primary Layers 1-4 nodes before Layer 4b fallback
         # so generic fallback windows are never double-counted above primary SA_IPC / NATIVE_SINK entries.
-        if nodes:
-            self._apply_git_heat(target, nodes)
+        heat_map = self._apply_git_heat(target, nodes)
 
         # Layer 4b: Disciplined Hot-Service Window Fallback for top unmapped pre-baseline Git-Heat OS files
         primary_count = len(nodes)
         max_hot_files = 10 if primary_count < 12 else (3 if primary_count < 30 else 6)
-        git_root = self.cfg.resolve_git_repo_path(target.name)
-        baseline_ref = self.cfg.resolve_baseline_ref(target.name)
-        heat_map = compute_pre_baseline_git_heat(git_root, baseline_ref) if baseline_ref else {}
         if heat_map and max_hot_files > 0:
             mapped_files = {n.file_path for n in nodes}
             skip_toks = ("test/", "unittest/", "fuzztest/", "mock/", "benchmark/", "liteos/", "liteos_m/", "mini/")

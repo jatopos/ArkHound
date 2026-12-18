@@ -134,7 +134,13 @@ PARCEL_INT_READ_RE = re.compile(
     r"|\.(?:read|ReadBuffer|ReadRawData)\s*\([^;\n]*&\s*([A-Za-z_]\w*)\b"
     r"|\b(?:memcpy|memcpy_s)\s*\(\s*&\s*([A-Za-z_]\w*)\s*,)"
 )
-PROXY_OR_CLIENT_FILE_RE = re.compile(r"(?:^|/)(?:[^/]*_proxy\.(?:c|cc|cpp|cxx|h|hpp)|[^/]*proxy\.cpp|[^/]*_client\.(?:c|cc|cpp|cxx|h|hpp))$", re.IGNORECASE)
+PROXY_OR_CLIENT_FILE_RE = re.compile(
+    r"(?:^|/)(?:[^/]*_proxy(?:_[a-z0-9]+)*\.(?:c|cc|cpp|cxx|h|hpp)|[^/]*proxy\.cpp|"
+    r"[^/]*_client(?:_stub|_proxy)?(?:_[a-z0-9]+)*\.(?:c|cc|cpp|cxx|h|hpp)|"
+    r"[^/]*client_stub\.(?:c|cc|cpp|cxx|h|hpp))$",
+    re.IGNORECASE,
+)
+SDK_CLIENT_PATH_RE = re.compile(r"(?:^|/)(?:sdk|client)(?:/|$)", re.IGNORECASE)
 ASYNC_RAW_THIS_RE = re.compile(
     r"\b(?:PostTask|PostDelayTask|PostSyncTask|std::thread|Submit|Async|AddDeathRecipient|SetCallback|RegisterCallback)\b"
     r"[^;]{0,180}\[(?:=|&|[^\]\n]*,)?\s*this\b"
@@ -489,13 +495,15 @@ def analyze_native_sinks(
                 else:
                     continue
 
-            # Prioritize standard-system services over LiteOS-M/mini adaptation layers & client-side IPC proxies
+            # Prioritize standard-system services/daemons over LiteOS-M/mini layers & client-side SDK/IPC proxies
             if PROXY_OR_CLIENT_FILE_RE.search(rel_path):
-                bonus -= 20.0
-            elif rel_path.startswith("services/") or "/services/" in rel_path:
+                bonus -= 35.0 if SDK_CLIENT_PATH_RE.search(rel_path) else 22.0
+            elif rel_path.startswith(("services/", "core/")) or "/services/" in rel_path or "/core/" in rel_path:
                 bonus += 10.0
             elif rel_path.startswith(("interfaces/", "frameworks/")) or "/frameworks/" in rel_path:
                 bonus += 4.0
+            elif SDK_CLIENT_PATH_RE.search(rel_path):
+                bonus -= 12.0
             if LITEOS_PATH_RE.search(rel_path):
                 bonus -= 25.0
             if bonus < 15.0:

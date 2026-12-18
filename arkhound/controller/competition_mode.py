@@ -241,13 +241,28 @@ def _format_l1_path(target: RepoTarget, rel_file: str, line_no: int) -> str:
 
 def _extract_status_label(resp: dict[str, Any]) -> str:
     polled = resp.get("polledStatus")
-    if isinstance(polled, str):
-        return polled
+    if isinstance(polled, str) and polled.strip():
+        return polled.strip()
     if isinstance(polled, dict):
-        for k in ("status", "message"):
+        for k in ("status", "state", "message"):
+            if polled.get(k):
+                return str(polled[k]).strip()
+    for k in ("status", "message"):
+        if resp.get(k):
+            return str(resp[k]).strip()
+    return ""
+
+
+def _extract_track_id(resp: dict[str, Any]) -> str | None:
+    for k in ("trackId", "activeTrackId", "resolvedTrackId"):
+        if resp.get(k):
+            return str(resp[k])
+    polled = resp.get("polledStatus")
+    if isinstance(polled, dict):
+        for k in ("trackId", "activeTrackId"):
             if polled.get(k):
                 return str(polled[k])
-    return str(resp.get("message") or "")
+    return None
 
 
 def _track_level_statuses(challenge_state: dict[str, Any], track_id: str) -> dict[int, str]:
@@ -397,7 +412,7 @@ def _infer_repo_target(cfg: AppConfig, ch_meta: dict[str, Any]) -> RepoTarget | 
         best_score = 0.0
         best_rel: str | None = None
 
-        for rel, has_git in _discover_candidate_dirs(oh_root, max_depth=4):
+        for rel, has_git in _discover_candidate_dirs(oh_root, max_depth=5):
             rel_low = rel.lower()
             parts = rel_low.split("/")
             leaf = parts[-1]
@@ -626,6 +641,7 @@ class CompetitionOrchestrator:
         defer_on_cooldown: bool = False,
         target_new_findings: int | None = None,
         reexplore_covered: bool = False,
+        skip_audit_if_pending: bool = False,
     ) -> dict[str, Any]:
         """Run end-to-end Preflight -> Map -> Audit/Falsify -> Ranked L1 -> Lazy L2/L3."""
         t_start = time.perf_counter()
@@ -648,6 +664,7 @@ class CompetitionOrchestrator:
                 defer_on_cooldown=defer_on_cooldown,
                 target_new_findings=target_new_findings,
                 reexplore_covered=reexplore_covered,
+                skip_audit_if_pending=skip_audit_if_pending,
             )
         finally:
             clear_code_files_cache()
@@ -668,6 +685,7 @@ class CompetitionOrchestrator:
         defer_on_cooldown: bool,
         target_new_findings: int | None,
         reexplore_covered: bool,
+        skip_audit_if_pending: bool = False,
     ) -> dict[str, Any]:
         challenge_state: dict[str, Any] | None = None
         had_unsolved_initially = True
@@ -693,10 +711,31 @@ class CompetitionOrchestrator:
                 # Cap L1 candidates conservatively relative to track count and per-vuln 10-attempt limit
                 eff_max_l1 = min(max_l1_submissions, max(4, 3 * len(tracks_list)))
 
-        mapped_nodes = self.cartographer.map_repository(target)
+        # On cooldown resume, drain already-survived unsubmitted findings first instead of re-mapping & re-auditing!
+        eff_max_nodes = max_nodes
+        if skip_audit_if_pending:
+            existing_surv = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
+            if target.subdir:
+                pfx_sub = target.subdir.replace("\\", "/").strip("/") + "/"
+                existing_surv = [f for f in existing_surv if str(f["file_path"]).startswith(pfx_sub)]
+            if not dry_run:
+                existing_surv = filter_unsubmitted_locations(existing_surv, line_tolerance=3)
+            if existing_surv:
+                logger.info(
+                    "[COOLDOWN-RESUME] Draining %d already-survived unsubmitted finding(s) for #%d before auditing more.",
+                    len(existing_surv),
+                    challenge_id,
+                )
+                eff_max_nodes = 0
+
+        existing_nodes = self.db.fetch_frontier_queue(status="UNVISITED", repo=target.name, limit=1)
+        if eff_max_nodes == 0 and (existing_nodes or self.db.list_findings(repo=target.name)):
+            mapped_nodes = []
+        else:
+            mapped_nodes = self.cartographer.map_repository(target)
 
         # Fast onsite mode with LAZY L2 bisect: skip expensive git bisect until a finding's L1 hits a real Track!
-        if max_nodes == 0:
+        if eff_max_nodes == 0:
             audit_summary = {
                 "mode": "onsite",
                 "processed_nodes": 0,
@@ -710,7 +749,7 @@ class CompetitionOrchestrator:
         else:
             audit_summary = await self.scheduler.run_audit_loop(
                 repo_filter=target.name,
-                max_nodes=max_nodes,
+                max_nodes=eff_max_nodes,
                 min_priority=min_priority,
                 mode="onsite",
                 run_bisect=False,
@@ -778,7 +817,7 @@ class CompetitionOrchestrator:
                     level=1,
                     answer=l1_answer,
                     dry_run=dry_run,
-                    allow_cooldown=allow_cooldown,
+                    allow_cooldown=(allow_cooldown and not defer_on_cooldown),
                 )
                 track_report["results"].append({"level": 1, "response": r1})
 
@@ -788,7 +827,7 @@ class CompetitionOrchestrator:
                         submissions.append(track_report)
                         break
                     st1 = _extract_status_label(r1)
-                    active_track = r1.get("trackId") or r1.get("activeTrackId")
+                    active_track = _extract_track_id(r1)
                     if st1 not in {"Accepted", "FlagSubmitted"} or not active_track:
                         track_report["halted_after_l1"] = f"L1 status={st1!r}, trackId={active_track!r}"
                         submissions.append(track_report)
@@ -864,16 +903,22 @@ class CompetitionOrchestrator:
                         # Reserve at least 1 attempt for L3 when budget > 2 so L2 retries never exhaust the 10-attempt cap
                         l2_budget = min(3, max(1, remaining_for_track - 1)) if remaining_for_track > 1 else remaining_for_track
                         for sha_cand in l2_candidates[:l2_budget]:
-                            r2 = await self._submit_with_cooldown_retry(
-                                game_id=game_id,
-                                challenge_id=challenge_id,
-                                finding_id=fid,
-                                level=2,
-                                answer=sha_cand,
-                                track_id_override=track_str,
-                                dry_run=False,
-                                allow_cooldown=(allow_cooldown and not defer_on_cooldown),
-                            )
+                            try:
+                                r2 = await self._submit_with_cooldown_retry(
+                                    game_id=game_id,
+                                    challenge_id=challenge_id,
+                                    finding_id=fid,
+                                    level=2,
+                                    answer=sha_cand,
+                                    track_id_override=track_str,
+                                    dry_run=False,
+                                    allow_cooldown=(allow_cooldown and not defer_on_cooldown),
+                                )
+                            except SubmissionGuardError as l2_exc:
+                                if "duplicate" in str(l2_exc).lower():
+                                    logger.info("Skipping already-submitted L2 candidate %s on %s", sha_cand[:12], track_str)
+                                    continue
+                                raise
                             track_report["results"].append({"level": 2, "answer": sha_cand, "response": r2})
                             if r2.get("banDetected"):
                                 track_report["blocked_reason"] = "Ban indicator detected on Level 2; halting track."
@@ -899,16 +944,22 @@ class CompetitionOrchestrator:
                             if c and c not in dedup_l3:
                                 dedup_l3.append(c)
                         for cwe_cand in dedup_l3[:l3_budget]:
-                            r3 = await self._submit_with_cooldown_retry(
-                                game_id=game_id,
-                                challenge_id=challenge_id,
-                                finding_id=fid,
-                                level=3,
-                                answer=cwe_cand,
-                                track_id_override=track_str,
-                                dry_run=False,
-                                allow_cooldown=(allow_cooldown and not defer_on_cooldown),
-                            )
+                            try:
+                                r3 = await self._submit_with_cooldown_retry(
+                                    game_id=game_id,
+                                    challenge_id=challenge_id,
+                                    finding_id=fid,
+                                    level=3,
+                                    answer=cwe_cand,
+                                    track_id_override=track_str,
+                                    dry_run=False,
+                                    allow_cooldown=(allow_cooldown and not defer_on_cooldown),
+                                )
+                            except SubmissionGuardError as l3_exc:
+                                if "duplicate" in str(l3_exc).lower():
+                                    logger.info("Skipping already-submitted L3 candidate %s on %s", cwe_cand, track_str)
+                                    continue
+                                raise
                             track_report["results"].append({"level": 3, "answer": cwe_cand, "response": r3})
                             if r3.get("banDetected"):
                                 track_report["blocked_reason"] = "Ban indicator detected on Level 3; halting track."
@@ -926,12 +977,18 @@ class CompetitionOrchestrator:
                             break
                 else:
                     if finding.get("intro_commit"):
+                        git_root = self.cfg.resolve_git_repo_path(str(finding["repo"]))
+                        bref = self.cfg.resolve_baseline_ref(str(finding["repo"]))
                         track_report["results"].append(
                             {
                                 "level": 2,
                                 "response": {
                                     "dry_run": True,
-                                    "validated_commit": self.platform.validate_level2(str(finding["intro_commit"])),
+                                    "validated_commit": self.platform.validate_level2(
+                                        str(finding["intro_commit"]),
+                                        git_repo_root=git_root if (git_root / ".git").exists() else None,
+                                        baseline_ref=bref,
+                                    ),
                                 },
                             }
                         )
@@ -1132,6 +1189,7 @@ class CompetitionOrchestrator:
                         allow_cooldown=allow_cooldown,
                         defer_on_cooldown=allow_cooldown,
                         reexplore_covered=(wave >= 2),
+                        skip_audit_if_pending=(deferred_retries.get(cid, 0) > 0),
                     )
                     res["wave"] = wave
                     results.append(res)

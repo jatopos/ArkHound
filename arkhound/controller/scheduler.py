@@ -376,6 +376,23 @@ class CyberneticScheduler:
         async def _falsify_one(finding: FindingRecord) -> FindingRecord | None:
             nonlocal git_root, git_engine
             async with falsify_sem:
+                try:
+                    return await _falsify_one_inner(finding)
+                except BudgetExceededError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[FALSIFY] Transient error on %s (%s:%d): %s",
+                        finding.finding_id,
+                        Path(finding.file_path).name,
+                        finding.trigger_line,
+                        exc,
+                    )
+                    return None
+
+        async def _falsify_one_inner(finding: FindingRecord) -> FindingRecord | None:
+            nonlocal git_root, git_engine
+            if True:
                 falsify_slice = self._read_source_slice(
                     repo_root,
                     finding.file_path,
@@ -563,7 +580,7 @@ class CyberneticScheduler:
             exclude_locs = [(str(f["file_path"]), int(f["trigger_line"])) for f in existing_survived]
             re_limit = max_nodes if (max_nodes is not None and max_nodes > 0) else 15
             cand_nodes: list[SurfaceNode] = []
-            for st_name in ("AUDITED_CLEAN", "FALSIFIED", "CONFIRMED"):
+            for st_name in ("ERROR", "AUDITED_CLEAN", "FALSIFIED", "CONFIRMED"):
                 cand_nodes.extend(
                     self.db.fetch_frontier_queue(
                         status=st_name,
