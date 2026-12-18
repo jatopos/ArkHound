@@ -87,12 +87,15 @@ HIGH_SIGNAL_NDAY_CWES: frozenset[str] = frozenset(
 LOW_SIGNAL_SMELL_CWES: frozenset[str] = frozenset(
     {
         "CWE-248",
+        "CWE-252",
+        "CWE-253",
         "CWE-401",
         "CWE-457",
         "CWE-561",
         "CWE-664",
         "CWE-668",
         "CWE-697",
+        "CWE-704",
         "CWE-710",
         "CWE-762",
         "CWE-770",
@@ -126,7 +129,9 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
     elif cwe in LOW_SIGNAL_SMELL_CWES:
         score -= 0.25
 
-    # General trust-boundary prior: privileged server/service code slightly ahead of client-side or mini/debug paths
+    # General trust-boundary prior: privileged server/service code ahead of /client/ and IPC *_proxy.cpp wrappers
+    is_ipc_proxy = fp_lower.endswith(("_proxy.cpp", "_proxy.h", "proxy.cpp"))
+    is_client_path = "/client/" in fp_lower or fp_lower.endswith(("_client.cpp", "_client.h"))
     if (
         (
             fp_lower.startswith("services/")
@@ -134,9 +139,12 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
             or "/server/" in fp_lower
             or fp_lower.endswith(("_service.cpp", "_server.cpp"))
         )
-        and "/client/" not in fp_lower
+        and not is_client_path
+        and not is_ipc_proxy
     ):
         score += 0.08
+    if is_ipc_proxy:
+        score -= 0.24
     if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/", "_debug.")):
         score -= 0.22
     if "::HOT_SVC::" in str(finding.get("node_id") or ""):

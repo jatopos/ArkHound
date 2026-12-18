@@ -374,16 +374,42 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             (repo / "include").mkdir(parents=True)
             (repo / "services").mkdir(parents=True)
 
-            # 1. Inline header Unmarshalling (OH_0day_10 pattern)
+            # 1. Inline header Unmarshalling (OH_0day_10 pattern: both Parcel ReadUint32 and stringstream::read(&length) + if (length > 0))
             (repo / "include" / "string_raw_data.h").write_text(
                 "class StringRawData {\n"
                 "public:\n"
-                "    bool Unmarshalling(MessageParcel &in) {\n"
-                "        uint32_t len = in.ReadUint32();\n"
-                "        buf_.resize(len);\n"
+                "    bool Unmarshalling(std::string &out) const {\n"
+                "        std::stringstream ss;\n"
+                "        uint32_t length = 0;\n"
+                "        ss.read(reinterpret_cast<char*>(&length), sizeof(length));\n"
+                "        if (length > 0) {\n"
+                "            out.resize(length);\n"
+                "        }\n"
                 "        return true;\n"
                 "    }\n"
                 "};\n",
+                encoding="utf-8",
+            )
+            # 1b. Constructor initializer list must NOT be parsed as an unlocked function; *_proxy.cpp must be demoted
+            (repo / "services" / "data_deal.cpp").write_text(
+                "DataDeal::DataDeal(const std::string &dir)\n"
+                "    : configDir_(dir)\n"
+                "{\n"
+                "    initOk_ = false;\n"
+                "}\n"
+                "void DataDeal::Update() {\n"
+                "    std::lock_guard<std::mutex> lock(mtx_);\n"
+                "    initOk_ = true;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "services" / "adapter_proxy.cpp").write_text(
+                "bool AdapterProxy::ReadReply(MessageParcel &reply) {\n"
+                "    uint32_t cnt = reply.ReadUint32();\n"
+                "    std::vector<int> v;\n"
+                "    v.resize(cnt);\n"
+                "    return true;\n"
+                "}\n",
                 encoding="utf-8",
             )
             # 2. nlohmann::json unchecked access + untrusted int used as fd
@@ -421,6 +447,13 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             self.assertTrue(
                 any(s.startswith("parcel_unchecked_size_or_index:") for s in sigs_by_file["include/string_raw_data.h"])
             )
+            # Constructor initializer list `configDir_` must never appear as a sink symbol
+            self.assertFalse(any(e.symbol == "configDir_" for e in sinks))
+            # Proxy file must be heavily demoted compared to header/service deserializers
+            proxy_scores = [e.score_bonus for e in sinks if e.file_path.endswith("_proxy.cpp")]
+            hdr_scores = [e.score_bonus for e in sinks if e.file_path == "include/string_raw_data.h"]
+            if proxy_scores:
+                self.assertLess(max(proxy_scores), min(hdr_scores))
             all_parser_sigs = {sig for e in sinks if e.file_path == "services/parser.cpp" for sig in e.risk_signals}
             self.assertIn("nlohmann_json_unchecked_type_abort", all_parser_sigs)
             self.assertIn("untrusted_int_as_fd", all_parser_sigs)

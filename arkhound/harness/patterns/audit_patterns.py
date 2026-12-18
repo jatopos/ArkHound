@@ -282,14 +282,14 @@ def build_falsifier_task(
     elif archetype == "NATIVE_SINK":
         step2 = (
             "2. Check callers and surrounding code to confirm:\n"
-            "   (a) the function is reachable live code via a public native API, IPC service, or external untrusted data (not dead/test/internal-init code),\n"
+            "   (a) the function is reachable live code via a public native API, IPC service, or external untrusted data (not dead/test/internal-init code, and NOT a client-side `*_proxy.cpp` helper reading trusted SA server replies),\n"
             "   (b) no upstream guard prevents the flaw, and\n"
-            "   (c) it causes a concrete crash, memory-safety violation, multi-threaded data race, or security bypass — reject minor code smells (shadowed/unused variables, error-path resource leaks, single-threaded flag races) as `KILLED_FP`."
+            "   (c) it causes a concrete crash, memory-safety violation (OOB/UAF/double-free/null-deref/unbounded-alloc DoS), multi-threaded data race, or security/auth bypass — reject minor code smells (shadowed/unused variables, error-code/bool return mismatch `CWE-704`/`CWE-252` that does not bypass auth or crash, error-path resource leaks, single-threaded flag races) as `KILLED_FP`."
         )
     else:
         step2 = (
             "2. Search callers and upstream entry points to confirm an untrusted external caller can reach this sink "
-            "without an intervening guard (reject internal-only, dead, or self-triggering paths)."
+            "without an intervening guard (reject internal-only, dead, client-proxy-only, error-code-swallowing nits, or self-triggering paths as `KILLED_FP`)."
         )
     src_section = (
         f"\n### Baseline Source Context Around `{finding.file_path}:{finding.trigger_line}`\n```cpp\n{source_context}\n```\n"
