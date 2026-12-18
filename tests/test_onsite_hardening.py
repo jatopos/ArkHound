@@ -836,10 +836,10 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             try:
                 obs = Observer(db, repo)
                 v_cnt, broken = obs.verify_evidence_refs(
-                    ["src/engine.cpp:3: real memcpy", "src/ghost.cpp:999: hallucinated"],
+                    ["src/engine.cpp:3: real memcpy", "limits.h:1: real macro basename", "src/ghost.cpp:999: hallucinated"],
                     default_file="src/engine.cpp",
                 )
-                self.assertEqual(v_cnt, 1)
+                self.assertEqual(v_cnt, 2)
                 self.assertEqual(broken, ["src/ghost.cpp:999"])
 
                 # 6. Concise onsite prompts omit unused remediation field

@@ -34,9 +34,11 @@ from arkhound.adapters.platform_client import (
     _parse_timestamp_epoch,
 )
 from arkhound.config import AppConfig, RepoTarget
+from arkhound.controller.observer import extract_json_payload
 from arkhound.controller.scheduler import CyberneticScheduler
 from arkhound.controller.state_db import FindingRecord, StateDB
 from arkhound.harness.model_router import VOIModelRouter
+from arkhound.harness.patterns import build_cwe_prompt
 from arkhound.harness.tools import clear_code_files_cache
 from arkhound.infra.fs_walk import ALL_CODE_EXTS, ALWAYS_SKIP_DIRS, TEST_SKIP_DIRS, RepoFileIndex, walk_repo_files
 from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
@@ -630,6 +632,234 @@ class CompetitionOrchestrator:
                 )
             raise
 
+    async def _reclassify_cwe_excluding(
+        self,
+        finding: dict[str, Any],
+        rejected_cwes: list[str],
+    ) -> list[str]:
+        """1-turn fallback CWE classifier when initial L3 CWE was rejected (fixes misclassified CWEs like CWE-806 -> CWE-862/863)."""
+        repo_name = str(finding["repo"])
+        repo_root = self.cfg.resolve_repo_path(repo_name)
+        f_obj = FindingRecord(
+            finding_id=str(finding["finding_id"]),
+            node_id=str(finding["node_id"]),
+            repo=repo_name,
+            file_path=str(finding["file_path"]),
+            trigger_line=int(finding["trigger_line"]),
+            title=str(finding["title"]),
+            root_cause=str(finding["root_cause"]),
+            root_predicate=str(finding.get("root_predicate") or finding["root_cause"]),
+            cwe_id=finding.get("cwe_id"),
+            falsify_verdict=str(finding.get("falsify_verdict", "SURVIVED")),
+            severity_est=str(finding.get("severity_est", "MEDIUM")),
+            confidence=float(finding.get("confidence", 0.5)),
+        )
+        code_slice = self.scheduler._read_source_slice(
+            repo_root, f_obj.file_path, f_obj.trigger_line, f_obj.trigger_line, pad_before=25, pad_after=25
+        )
+        prompt = build_cwe_prompt(f_obj, code_slice)
+        if rejected_cwes:
+            prompt += (
+                "\n\n[ALREADY REJECTED BY PLATFORM — DO NOT OUTPUT THESE]: "
+                + ", ".join(rejected_cwes)
+                + "\nRe-examine the exact root cause (e.g. authorization/permission bypass = CWE-863/CWE-862/CWE-285, "
+                "heap/stack OOB write = CWE-787/CWE-122/CWE-121, OOB read = CWE-125, UAF = CWE-416, "
+                "integer overflow = CWE-190, null deref = CWE-476) and output the single most accurate root-cause CWE.\n"
+            )
+        try:
+            resp = await self.router.complete(
+                tier=3,
+                system_prompt="Classify root-cause CWE strictly as JSON.",
+                cached_prefix="",
+                messages=[{"role": "user", "content": prompt}],
+                worker_session=f"l3-reclassify-{f_obj.finding_id}",
+                pattern="cwe_reclassify",
+                repo=repo_name,
+            )
+            parsed = extract_json_payload(resp.text) or {}
+            cwe = str(parsed.get("cwe_id") or "").strip().upper()
+            if cwe.startswith("CWE-") and cwe not in rejected_cwes:
+                out = [cwe]
+                for adj in CWE_ADJACENT_FALLBACK.get(cwe, ()):
+                    if adj not in rejected_cwes and adj not in out:
+                        out.append(adj)
+                return out
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[L3-RECLASSIFY] Fallback CWE classification failed for %s: %s", f_obj.finding_id, exc)
+        return []
+
+    async def _complete_track_l2_l3(
+        self,
+        *,
+        game_id: int,
+        challenge_id: int,
+        finding: dict[str, Any],
+        track_str: str,
+        ch_state: dict[str, Any],
+        track_report: dict[str, Any],
+        allow_cooldown: bool,
+        defer_on_cooldown: bool,
+    ) -> None:
+        """Complete unfinished L2 and/or L3 on an already-unlocked trackId (used after L1 hit AND on Wave 2 resume)."""
+        fid = str(finding["finding_id"])
+        lvls = _track_level_statuses(ch_state, track_str)
+        l2_solved = lvls.get(2) == "Solved"
+        l3_solved = lvls.get(3) == "Solved"
+
+        # On-demand lazy L2 SemBisect-Blame ONLY when L2 is NOT already solved!
+        l2_candidates: list[str] = []
+        if finding.get("intro_commit"):
+            l2_candidates.append(str(finding["intro_commit"]))
+        if not l2_solved:
+            f_obj = FindingRecord(
+                finding_id=fid,
+                node_id=str(finding["node_id"]),
+                repo=str(finding["repo"]),
+                file_path=str(finding["file_path"]),
+                trigger_line=int(finding["trigger_line"]),
+                title=str(finding["title"]),
+                root_cause=str(finding["root_cause"]),
+                root_predicate=str(finding.get("root_predicate") or finding["root_cause"]),
+                cwe_id=finding.get("cwe_id"),
+                falsify_verdict=str(finding.get("falsify_verdict", "SURVIVED")),
+                severity_est=str(finding.get("severity_est", "MEDIUM")),
+                confidence=float(finding.get("confidence", 0.5)),
+                platform_track=track_str,
+            )
+            bres = await self.scheduler.bisect_finding_full(f_obj)
+            if bres is not None:
+                for sha in (bres.introducing_commit, bres.blame_anchor_commit, bres.exposure_commit_hint):
+                    if sha and sha not in l2_candidates:
+                        l2_candidates.append(sha)
+            # Expand with paired PR Merge <-> Author (^2) commits (up to 5 candidates total)
+            git_root = self.cfg.resolve_git_repo_path(str(finding["repo"]))
+            if (git_root / ".git").exists() and l2_candidates:
+                engine = SemBisectEngine(git_root)
+                bref = self.cfg.resolve_baseline_ref(str(finding["repo"]))
+                for seed_sha in list(l2_candidates):
+                    for pair_sha, _ in _git_merge_pair_commits(engine, seed_sha, bref):
+                        if pair_sha and pair_sha not in l2_candidates:
+                            l2_candidates.append(pair_sha)
+        track_report["l2_candidates"] = l2_candidates[:5]
+        if l2_candidates:
+            track_report["l2"] = l2_candidates[0]
+
+        if not l2_solved and l2_candidates:
+            hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+            used_live = _track_attempts_used(ch_state, track_str)
+            used_local = self.db.count_challenge_submissions(
+                game_id=game_id,
+                challenge_id=challenge_id,
+                track_id=track_str,
+            )
+            remaining_for_track = max(0, hard_cap - max(used_live, used_local))
+            # Reserve at least 1 attempt for L3 when budget > 2 so L2 retries never exhaust the 10-attempt cap
+            l2_budget = min(3, max(1, remaining_for_track - 1)) if remaining_for_track > 1 else remaining_for_track
+            tried_l2 = 0
+            for sha_cand in l2_candidates:
+                if tried_l2 >= l2_budget:
+                    break
+                try:
+                    r2 = await self._submit_with_cooldown_retry(
+                        game_id=game_id,
+                        challenge_id=challenge_id,
+                        finding_id=fid,
+                        level=2,
+                        answer=sha_cand,
+                        track_id_override=track_str,
+                        dry_run=False,
+                        allow_cooldown=(allow_cooldown and not defer_on_cooldown),
+                        prefetched_state=ch_state if tried_l2 == 0 else None,
+                    )
+                except SubmissionGuardError as l2_exc:
+                    if "duplicate" in str(l2_exc).lower():
+                        logger.info("Skipping already-submitted L2 candidate %s on %s", sha_cand[:12], track_str)
+                        continue
+                    raise
+                tried_l2 += 1
+                track_report["results"].append({"level": 2, "answer": sha_cand, "response": r2})
+                if r2.get("banDetected"):
+                    track_report["blocked_reason"] = "Ban indicator detected on Level 2; halting track."
+                    return
+                st2 = _extract_status_label(r2)
+                if st2 in {"Accepted", "FlagSubmitted"}:
+                    l2_solved = True
+                    track_report["l2"] = sha_cand
+                    break
+
+        if l2_solved and not l3_solved:
+            hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+            used_live = _track_attempts_used(ch_state, track_str)
+            used_local = self.db.count_challenge_submissions(
+                game_id=game_id,
+                challenge_id=challenge_id,
+                track_id=track_str,
+            )
+            l3_budget = min(3, max(0, hard_cap - max(used_live, used_local)))
+            primary_cwe = str(finding.get("cwe_id") or "").strip().upper()
+            # Also harvest CWE consensus from any sibling SURVIVED findings within ±6 lines in the same file
+            sibling_cwes: list[str] = []
+            f_path = str(finding["file_path"])
+            f_line = int(finding["trigger_line"])
+            for sib in self.db.list_findings(repo=str(finding["repo"]), falsify_verdict="SURVIVED"):
+                if str(sib["file_path"]) == f_path and abs(int(sib["trigger_line"]) - f_line) <= 6:
+                    sc = str(sib.get("cwe_id") or "").strip().upper()
+                    if sc.startswith("CWE-") and sc not in sibling_cwes:
+                        sibling_cwes.append(sc)
+
+            raw_l3 = [c for c in [primary_cwe, *sibling_cwes] if c]
+            for base_c in list(raw_l3):
+                raw_l3.extend(CWE_ADJACENT_FALLBACK.get(base_c, ()))
+            dedup_l3: list[str] = []
+            for c in raw_l3:
+                if c and c not in dedup_l3:
+                    dedup_l3.append(c)
+
+            tried_l3 = 0
+            rejected_l3: list[str] = []
+            idx = 0
+            reclassified = False
+            while tried_l3 < l3_budget:
+                if idx >= len(dedup_l3):
+                    if reclassified:
+                        break
+                    reclassified = True
+                    extra_cwes = await self._reclassify_cwe_excluding(finding, rejected_l3)
+                    for ec in extra_cwes:
+                        if ec not in dedup_l3:
+                            dedup_l3.append(ec)
+                    if idx >= len(dedup_l3):
+                        break
+                cwe_cand = dedup_l3[idx]
+                idx += 1
+                try:
+                    r3 = await self._submit_with_cooldown_retry(
+                        game_id=game_id,
+                        challenge_id=challenge_id,
+                        finding_id=fid,
+                        level=3,
+                        answer=cwe_cand,
+                        track_id_override=track_str,
+                        dry_run=False,
+                        allow_cooldown=(allow_cooldown and not defer_on_cooldown),
+                    )
+                except SubmissionGuardError as l3_exc:
+                    if "duplicate" in str(l3_exc).lower():
+                        logger.info("Skipping already-submitted L3 candidate %s on %s", cwe_cand, track_str)
+                        rejected_l3.append(cwe_cand)
+                        continue
+                    raise
+                tried_l3 += 1
+                track_report["results"].append({"level": 3, "answer": cwe_cand, "response": r3})
+                if r3.get("banDetected"):
+                    track_report["blocked_reason"] = "Ban indicator detected on Level 3; halting track."
+                    return
+                st3 = _extract_status_label(r3)
+                if st3 in {"Accepted", "FlagSubmitted"}:
+                    track_report["l3"] = cwe_cand
+                    break
+                rejected_l3.append(cwe_cand)
+
     async def solve_challenge(
         self,
         *,
@@ -714,6 +944,72 @@ class CompetitionOrchestrator:
             if tracks_list:
                 # Cap L1 candidates conservatively relative to track count and per-vuln 10-attempt limit
                 eff_max_l1 = min(max_l1_submissions, max(4, 3 * len(tracks_list)))
+
+            # Resume any already-unlocked track (L1=Solved, L2 or L3 still Unsolved) BEFORE auditing more nodes!
+            partial_submissions: list[dict[str, Any]] = []
+            partial_hit_tracks: set[str] = set()
+            all_repo_survived = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
+            for tr in tracks_list:
+                tr_id = str(tr.get("trackId") or "")
+                if not tr_id:
+                    continue
+                lvls = _track_level_statuses(challenge_state, tr_id)
+                if lvls.get(1) == "Solved" and (lvls.get(2) != "Solved" or lvls.get(3) != "Solved"):
+                    matched = next((f for f in all_repo_survived if str(f.get("platform_track") or "") == tr_id), None)
+                    if matched is None:
+                        continue
+                    logger.info(
+                        "[RESUME-TRACK] Finishing partial track %s on #%d (L2=%s, L3=%s) using %s",
+                        tr_id,
+                        challenge_id,
+                        lvls.get(2),
+                        lvls.get(3),
+                        matched["finding_id"],
+                    )
+                    tr_rep: dict[str, Any] = {
+                        "finding_id": matched["finding_id"],
+                        "track_id": tr_id,
+                        "l1": _format_l1_path(target, str(matched["file_path"]), int(matched["trigger_line"])),
+                        "l2": matched.get("intro_commit"),
+                        "l3": matched.get("cwe_id"),
+                        "resumed_partial_track": True,
+                        "results": [],
+                    }
+                    try:
+                        await self._complete_track_l2_l3(
+                            game_id=game_id,
+                            challenge_id=challenge_id,
+                            finding=matched,
+                            track_str=tr_id,
+                            ch_state=challenge_state,
+                            track_report=tr_rep,
+                            allow_cooldown=allow_cooldown,
+                            defer_on_cooldown=defer_on_cooldown,
+                        )
+                    except CooldownDeferredError:
+                        raise
+                    except SubmissionGuardError as p_exc:
+                        tr_rep["blocked_reason"] = str(p_exc)
+                    partial_submissions.append(tr_rep)
+                    partial_hit_tracks.add(tr_id)
+            if partial_submissions:
+                challenge_state = await self.platform.get_challenge_status(game_id, challenge_id)
+                if _count_unsolved_tracks(challenge_state) == 0 and len(challenge_state.get("tracks") or []) > 0:
+                    return {
+                        "game_id": game_id,
+                        "challenge_id": challenge_id,
+                        "repo": target.name,
+                        "subdir": target.subdir,
+                        "archetype": target.archetype,
+                        "dry_run": dry_run,
+                        "elapsed_seconds": round(time.perf_counter() - t_start, 2),
+                        "mapped_nodes": 0,
+                        "audit_summary": {"mode": "onsite", "processed_nodes": 0, "resumed_only": True},
+                        "survived_total": len(all_repo_survived),
+                        "submitted_candidates": len(partial_submissions),
+                        "hit_tracks": sorted(partial_hit_tracks),
+                        "submissions": partial_submissions,
+                    }
 
         # On cooldown resume, drain already-survived unsubmitted findings first instead of re-mapping & re-auditing!
         eff_max_nodes = max_nodes
@@ -855,126 +1151,16 @@ class CompetitionOrchestrator:
 
                     # Check live track levels so we never waste attempts on already-Solved L2/L3
                     ch_after_l1 = await self.platform.get_challenge_status(game_id, challenge_id)
-                    lvls = _track_level_statuses(ch_after_l1, track_str)
-                    l2_solved = lvls.get(2) == "Solved"
-                    l3_solved = lvls.get(3) == "Solved"
-
-                    # On-demand lazy L2 SemBisect-Blame ONLY when L1 hit a valid Track AND L2 is NOT already solved!
-                    l2_candidates: list[str] = []
-                    if finding.get("intro_commit"):
-                        l2_candidates.append(str(finding["intro_commit"]))
-                    if not l2_solved:
-                        f_obj = FindingRecord(
-                            finding_id=fid,
-                            node_id=str(finding["node_id"]),
-                            repo=str(finding["repo"]),
-                            file_path=str(finding["file_path"]),
-                            trigger_line=int(finding["trigger_line"]),
-                            title=str(finding["title"]),
-                            root_cause=str(finding["root_cause"]),
-                            root_predicate=str(finding.get("root_predicate") or finding["root_cause"]),
-                            cwe_id=finding.get("cwe_id"),
-                            falsify_verdict=str(finding.get("falsify_verdict", "SURVIVED")),
-                            severity_est=str(finding.get("severity_est", "MEDIUM")),
-                            confidence=float(finding.get("confidence", 0.5)),
-                            platform_track=track_str,
-                        )
-                        bres = await self.scheduler.bisect_finding_full(f_obj)
-                        if bres is not None:
-                            for sha in (bres.introducing_commit, bres.blame_anchor_commit, bres.exposure_commit_hint):
-                                if sha and sha not in l2_candidates:
-                                    l2_candidates.append(sha)
-                        # Expand with paired PR Merge <-> Author (^2) commits (up to 5 candidates total)
-                        git_root = self.cfg.resolve_git_repo_path(str(finding["repo"]))
-                        if (git_root / ".git").exists() and l2_candidates:
-                            engine = SemBisectEngine(git_root)
-                            bref = self.cfg.resolve_baseline_ref(str(finding["repo"]))
-                            for seed_sha in list(l2_candidates):
-                                for pair_sha, _ in _git_merge_pair_commits(engine, seed_sha, bref):
-                                    if pair_sha and pair_sha not in l2_candidates:
-                                        l2_candidates.append(pair_sha)
-                    track_report["l2_candidates"] = l2_candidates[:5]
-                    if l2_candidates:
-                        track_report["l2"] = l2_candidates[0]
-
-                    if not l2_solved and l2_candidates:
-                        hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
-                        used_live = _track_attempts_used(ch_after_l1, track_str)
-                        used_local = self.db.count_challenge_submissions(
-                            game_id=game_id,
-                            challenge_id=challenge_id,
-                            track_id=track_str,
-                        )
-                        remaining_for_track = max(0, hard_cap - max(used_live, used_local))
-                        # Reserve at least 1 attempt for L3 when budget > 2 so L2 retries never exhaust the 10-attempt cap
-                        l2_budget = min(3, max(1, remaining_for_track - 1)) if remaining_for_track > 1 else remaining_for_track
-                        for sha_cand in l2_candidates[:l2_budget]:
-                            try:
-                                r2 = await self._submit_with_cooldown_retry(
-                                    game_id=game_id,
-                                    challenge_id=challenge_id,
-                                    finding_id=fid,
-                                    level=2,
-                                    answer=sha_cand,
-                                    track_id_override=track_str,
-                                    dry_run=False,
-                                    allow_cooldown=(allow_cooldown and not defer_on_cooldown),
-                                    prefetched_state=ch_after_l1 if sha_cand == l2_candidates[0] else None,
-                                )
-                            except SubmissionGuardError as l2_exc:
-                                if "duplicate" in str(l2_exc).lower():
-                                    logger.info("Skipping already-submitted L2 candidate %s on %s", sha_cand[:12], track_str)
-                                    continue
-                                raise
-                            track_report["results"].append({"level": 2, "answer": sha_cand, "response": r2})
-                            if r2.get("banDetected"):
-                                track_report["blocked_reason"] = "Ban indicator detected on Level 2; halting track."
-                                break
-                            st2 = _extract_status_label(r2)
-                            if st2 in {"Accepted", "FlagSubmitted"}:
-                                l2_solved = True
-                                track_report["l2"] = sha_cand
-                                break
-
-                    if l2_solved and not l3_solved and finding.get("cwe_id"):
-                        hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
-                        used_local = self.db.count_challenge_submissions(
-                            game_id=game_id,
-                            challenge_id=challenge_id,
-                            track_id=track_str,
-                        )
-                        l3_budget = min(2, max(0, hard_cap - used_local))
-                        primary_cwe = str(finding["cwe_id"]).strip().upper()
-                        l3_candidates = [primary_cwe, *CWE_ADJACENT_FALLBACK.get(primary_cwe, ())]
-                        dedup_l3: list[str] = []
-                        for c in l3_candidates:
-                            if c and c not in dedup_l3:
-                                dedup_l3.append(c)
-                        for cwe_cand in dedup_l3[:l3_budget]:
-                            try:
-                                r3 = await self._submit_with_cooldown_retry(
-                                    game_id=game_id,
-                                    challenge_id=challenge_id,
-                                    finding_id=fid,
-                                    level=3,
-                                    answer=cwe_cand,
-                                    track_id_override=track_str,
-                                    dry_run=False,
-                                    allow_cooldown=(allow_cooldown and not defer_on_cooldown),
-                                )
-                            except SubmissionGuardError as l3_exc:
-                                if "duplicate" in str(l3_exc).lower():
-                                    logger.info("Skipping already-submitted L3 candidate %s on %s", cwe_cand, track_str)
-                                    continue
-                                raise
-                            track_report["results"].append({"level": 3, "answer": cwe_cand, "response": r3})
-                            if r3.get("banDetected"):
-                                track_report["blocked_reason"] = "Ban indicator detected on Level 3; halting track."
-                                break
-                            st3 = _extract_status_label(r3)
-                            if st3 in {"Accepted", "FlagSubmitted"}:
-                                track_report["l3"] = cwe_cand
-                                break
+                    await self._complete_track_l2_l3(
+                        game_id=game_id,
+                        challenge_id=challenge_id,
+                        finding=finding,
+                        track_str=track_str,
+                        ch_state=ch_after_l1,
+                        track_report=track_report,
+                        allow_cooldown=allow_cooldown,
+                        defer_on_cooldown=defer_on_cooldown,
+                    )
 
                     # Stop early if this challenge started with unsolved tracks and all tracks are now solved!
                     if had_unsolved_initially:
