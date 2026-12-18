@@ -725,22 +725,44 @@ class CompetitionOrchestrator:
                 severity_est=str(finding.get("severity_est", "MEDIUM")),
                 confidence=float(finding.get("confidence", 0.5)),
                 platform_track=track_str,
+                submit_attempts=int(finding.get("submit_attempts") or 0),
             )
             bres = await self.scheduler.bisect_finding_full(f_obj)
             if bres is not None:
                 for sha in (bres.introducing_commit, bres.blame_anchor_commit, bres.exposure_commit_hint):
                     if sha and sha not in l2_candidates:
                         l2_candidates.append(sha)
-            # Expand with paired PR Merge <-> Author (^2) commits (up to 5 candidates total)
+            # Expand with paired PR Merge <-> Author (^2) commits, then fallback to sibling commits in
+            # `evaluated_trace` and `extract_semantic_history` so partial-track resume never stalls on 1 rejected SHA!
             git_root = self.cfg.resolve_git_repo_path(str(finding["repo"]))
-            if (git_root / ".git").exists() and l2_candidates:
+            if (git_root / ".git").exists():
                 engine = SemBisectEngine(git_root)
                 bref = self.cfg.resolve_baseline_ref(str(finding["repo"]))
                 for seed_sha in list(l2_candidates):
                     for pair_sha, _ in _git_merge_pair_commits(engine, seed_sha, bref):
                         if pair_sha and pair_sha not in l2_candidates:
                             l2_candidates.append(pair_sha)
-        track_report["l2_candidates"] = l2_candidates[:5]
+                if bres is not None and bres.evaluated_trace:
+                    for step in bres.evaluated_trace:
+                        t_sha = str(step.get("sha") or "")
+                        if t_sha and t_sha not in l2_candidates:
+                            l2_candidates.append(t_sha)
+                if len(l2_candidates) < 6:
+                    try:
+                        trig = int(finding["trigger_line"])
+                        sem_hist = await asyncio.to_thread(
+                            engine.extract_semantic_history,
+                            bref,
+                            str(finding["file_path"]),
+                            max(1, trig - 25),
+                            trig + 25,
+                        )
+                        for rec in sem_hist:
+                            if rec.sha and rec.sha not in l2_candidates:
+                                l2_candidates.append(rec.sha)
+                    except Exception:  # noqa: BLE001
+                        pass
+        track_report["l2_candidates"] = l2_candidates[:8]
         if l2_candidates:
             track_report["l2"] = l2_candidates[0]
 
