@@ -95,7 +95,6 @@ LOW_SIGNAL_SMELL_CWES: frozenset[str] = frozenset(
         "CWE-664",
         "CWE-668",
         "CWE-697",
-        "CWE-704",
         "CWE-710",
         "CWE-762",
         "CWE-770",
@@ -144,7 +143,7 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
     ):
         score += 0.08
     if is_ipc_proxy:
-        score -= 0.24
+        score -= 0.14
     if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/", "_debug.")):
         score -= 0.22
     if "::HOT_SVC::" in str(finding.get("node_id") or ""):

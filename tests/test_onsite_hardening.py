@@ -26,7 +26,8 @@ from arkhound.controller.onsite_launcher import (
     is_already_decrypted,
     verify_sha256_file,
 )
-from arkhound.controller.state_db import FindingRecord, StateDB
+from arkhound.controller.scheduler import diversify_frontier
+from arkhound.controller.state_db import FindingRecord, StateDB, SurfaceNode
 from arkhound.harness.model_router import VOIModelRouter
 from arkhound.harness.tools import OPENAI_TOOL_SCHEMAS, RepoReadOnlyTools, clear_code_files_cache
 from arkhound.infra.fs_walk import RepoFileIndex, walk_repo_files
@@ -606,6 +607,51 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                 self.assertTrue({"src/drv.c", "src/net.rs", "src/bridge.ets"}.issubset(mapped_files))
             finally:
                 db.close()
+
+    def test_diversify_frontier_prevents_single_file_monopoly(self) -> None:
+        # 10 high-priority stubs in one file vs 2 medium-priority parser nodes in distinct files
+        nodes = [
+            SurfaceNode(
+                node_id=f"r::host::{i}",
+                repo="r",
+                module_group="m1",
+                archetype="SA_IPC",
+                file_path="services/installd_host.cpp",
+                start_line=i * 10 + 1,
+                end_line=i * 10 + 8,
+                symbol=f"Handle{i}",
+                priority_score=150.0 - i,
+            )
+            for i in range(10)
+        ] + [
+            SurfaceNode(
+                node_id="r::parser::1",
+                repo="r",
+                module_group="m2",
+                archetype="NATIVE_SINK",
+                file_path="services/module_profile.cpp",
+                start_line=10,
+                end_line=40,
+                symbol="ParserAtomicModuleConfig",
+                priority_score=78.8,
+            ),
+            SurfaceNode(
+                node_id="r::hdr::1",
+                repo="r",
+                module_group="m3",
+                archetype="NATIVE_SINK",
+                file_path="include/string_raw_data.h",
+                start_line=41,
+                end_line=52,
+                symbol="Unmarshalling",
+                priority_score=73.9,
+            ),
+        ]
+        selected = diversify_frontier(nodes, max_nodes=6, per_file_decay=15.0, max_per_file=4)
+        files = [n.file_path for n in selected]
+        self.assertEqual(files.count("services/installd_host.cpp"), 4)
+        self.assertIn("services/module_profile.cpp", files)
+        self.assertIn("include/string_raw_data.h", files)
 
 
 if __name__ == "__main__":

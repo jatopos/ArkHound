@@ -491,7 +491,7 @@ def analyze_native_sinks(
 
             # Prioritize standard-system services over LiteOS-M/mini adaptation layers & client-side IPC proxies
             if PROXY_OR_CLIENT_FILE_RE.search(rel_path):
-                bonus -= 32.0
+                bonus -= 20.0
             elif rel_path.startswith("services/") or "/services/" in rel_path:
                 bonus += 10.0
             elif rel_path.startswith(("interfaces/", "frameworks/")) or "/frameworks/" in rel_path:

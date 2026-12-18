@@ -33,8 +33,14 @@ from arkhound.infra.git_archaeology import (
 logger = logging.getLogger(__name__)
 
 
-def diversify_frontier(nodes: list[SurfaceNode], *, max_nodes: int | None, per_file_decay: float = 6.0) -> list[SurfaceNode]:
-    """Active SLAM spatial diversity: apply gentle per-file repeat decay so one boilerplate file cannot starve sibling files."""
+def diversify_frontier(
+    nodes: list[SurfaceNode],
+    *,
+    max_nodes: int | None,
+    per_file_decay: float = 15.0,
+    max_per_file: int | None = 4,
+) -> list[SurfaceNode]:
+    """Active SLAM spatial diversity: apply per-file repeat decay + soft per-file cap so one huge stub file cannot starve sibling files."""
     if not nodes:
         return []
     file_counts: dict[str, int] = {}
@@ -45,7 +51,22 @@ def diversify_frontier(nodes: list[SurfaceNode], *, max_nodes: int | None, per_f
         eff_score = node.priority_score - per_file_decay * seen
         scored.append((eff_score, node.priority_score, -idx, node))
     scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
-    ordered = [t[3] for t in scored]
+
+    if max_per_file is None or max_per_file <= 0:
+        ordered = [t[3] for t in scored]
+        return ordered[:max_nodes] if max_nodes is not None else ordered
+
+    primary: list[SurfaceNode] = []
+    overflow: list[SurfaceNode] = []
+    picked_per_file: dict[str, int] = {}
+    for _, _, _, node in scored:
+        cnt = picked_per_file.get(node.file_path, 0)
+        if cnt < max_per_file:
+            picked_per_file[node.file_path] = cnt + 1
+            primary.append(node)
+        else:
+            overflow.append(node)
+    ordered = primary + overflow
     return ordered[:max_nodes] if max_nodes is not None else ordered
 
 
@@ -534,7 +555,7 @@ class CyberneticScheduler:
         is_reexplore = False
         exclude_locs: list[tuple[str, int]] | None = None
         if mode == "onsite" and max_nodes is not None and len(frontier) > max_nodes:
-            frontier = diversify_frontier(frontier, max_nodes=max_nodes, per_file_decay=6.0)
+            frontier = diversify_frontier(frontier, max_nodes=max_nodes, per_file_decay=15.0, max_per_file=4)
         if not frontier and reexplore_covered:
             # All mapped nodes already visited: switch to exclusion-based deep re-exploration
             is_reexplore = True
