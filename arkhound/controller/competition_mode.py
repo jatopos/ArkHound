@@ -598,10 +598,12 @@ class CompetitionOrchestrator:
         dry_run: bool,
         allow_cooldown: bool,
         track_id_override: str | None = None,
+        prefetched_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Submit L1/L2/L3; when `allow_cooldown=True`, automatically wait out platform cooldown and retry."""
-        if not dry_run and allow_cooldown:
-            await self._wait_for_cooldown_if_needed(game_id, challenge_id)
+        state_for_submit = prefetched_state
+        if not dry_run and allow_cooldown and state_for_submit is None:
+            state_for_submit = await self._wait_for_cooldown_if_needed(game_id, challenge_id)
         try:
             return await self.platform.submit_level(
                 game_id=game_id,
@@ -611,10 +613,11 @@ class CompetitionOrchestrator:
                 answer=answer,
                 track_id_override=track_id_override,
                 dry_run=dry_run,
+                prefetched_state=state_for_submit,
             )
         except SubmissionGuardError as cd_exc:
             if not dry_run and allow_cooldown and "cooldown" in str(cd_exc).lower():
-                await self._wait_for_cooldown_if_needed(game_id, challenge_id)
+                fresh_state = await self._wait_for_cooldown_if_needed(game_id, challenge_id)
                 return await self.platform.submit_level(
                     game_id=game_id,
                     challenge_id=challenge_id,
@@ -623,6 +626,7 @@ class CompetitionOrchestrator:
                     answer=answer,
                     track_id_override=track_id_override,
                     dry_run=dry_run,
+                    prefetched_state=fresh_state,
                 )
             raise
 
@@ -789,6 +793,7 @@ class CompetitionOrchestrator:
                 "results": [],
             }
             try:
+                live_ch: dict[str, Any] | None = None
                 if not dry_run:
                     live_ch = await self.platform.get_challenge_status(game_id, challenge_id)
                     cd = live_ch.get("cooldown") if isinstance(live_ch.get("cooldown"), dict) else {}
@@ -818,6 +823,7 @@ class CompetitionOrchestrator:
                     answer=l1_answer,
                     dry_run=dry_run,
                     allow_cooldown=(allow_cooldown and not defer_on_cooldown),
+                    prefetched_state=live_ch,
                 )
                 track_report["results"].append({"level": 1, "response": r1})
 
@@ -913,6 +919,7 @@ class CompetitionOrchestrator:
                                     track_id_override=track_str,
                                     dry_run=False,
                                     allow_cooldown=(allow_cooldown and not defer_on_cooldown),
+                                    prefetched_state=ch_after_l1 if sha_cand == l2_candidates[0] else None,
                                 )
                             except SubmissionGuardError as l2_exc:
                                 if "duplicate" in str(l2_exc).lower():

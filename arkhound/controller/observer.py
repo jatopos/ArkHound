@@ -236,6 +236,29 @@ class Observer:
 
         return False, line_no, f"Non-executable L1 trigger line ({line_text!r}) with no executable statement within ±2 lines"
 
+    def verify_evidence_refs(self, evidence_items: list[Any], *, default_file: str = "") -> tuple[int, list[str]]:
+        """Programmatically verify `file:line` citations in Falsifier proof/disproof evidence against disk."""
+        ref_re = re.compile(r"([A-Za-z0-9_./\\-]+\.(?:c|cc|cpp|cxx|h|hpp|hh|rs|ts|ets|js)):(\d+)")
+        verified = 0
+        broken: list[str] = []
+        seen: set[tuple[str, int]] = set()
+        for item in evidence_items or []:
+            text = str(item)
+            for m in ref_re.finditer(text):
+                fp = m.group(1).replace("\\", "/").lstrip("/")
+                ln = int(m.group(2))
+                if (fp, ln) in seen:
+                    continue
+                seen.add((fp, ln))
+                ok, _ = self.verify_code_ref(fp, ln)
+                if not ok and default_file and "/" not in fp and Path(default_file).name == fp:
+                    ok, _ = self.verify_code_ref(default_file, ln)
+                if ok:
+                    verified += 1
+                else:
+                    broken.append(f"{fp}:{ln}")
+        return verified, broken
+
     def ingest_audit_result(
         self,
         *,

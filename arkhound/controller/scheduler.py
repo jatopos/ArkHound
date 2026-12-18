@@ -17,6 +17,7 @@ from arkhound.harness.patterns import (
     build_cwe_prompt,
     build_deep_audit_task,
     build_falsifier_task,
+    build_hard_escalation_task,
     build_module_prefix,
     build_patch_advisor_task,
     build_sem_bisect_prompt,
@@ -295,7 +296,7 @@ class CyberneticScheduler:
             span_lines = max(1, node.end_line - node.start_line + 1)
             has_delegates = bool((node.auth_summary or {}).get("delegated_targets"))
             if onsite:
-                if is_engine_window or span_lines > 160 or has_delegates:
+                if is_engine_window or span_lines > 100 or has_delegates or node.priority_score >= 95.0:
                     deep_turns = min(8, self.cfg.budget.max_worker_turns)
                 elif span_lines <= 40:
                     deep_turns = min(5, self.cfg.budget.max_worker_turns)
@@ -303,7 +304,7 @@ class CyberneticScheduler:
                     deep_turns = min(6, self.cfg.budget.max_worker_turns)
             else:
                 deep_turns = self.cfg.budget.max_worker_turns
-            deep_prompt = build_deep_audit_task(node, src_slice, prior_evidence)
+            deep_prompt = build_deep_audit_task(node, src_slice, prior_evidence, concise=onsite)
             if exclude_locations:
                 rel_excl = [
                     f"{fp}:{ln}"
@@ -336,6 +337,54 @@ class CyberneticScheduler:
             )
             if deep_obs.get("findings"):
                 candidates = list(deep_obs["findings"])
+
+            # Hard-Challenge Tier-3 Escalation: when Tier-2 flags `needs_escalation` or exhausts turns with unresolved
+            # multi-hop hypotheses, escalate to Tier-3 with higher turn budget and deterministic verification tools!
+            deep_uncertainties = [u for u in (deep_obs.get("uncertainties") or []) if str(u).strip()]
+            wants_hard_escalation = (
+                not candidates
+                and (
+                    bool(deep_obs.get("escalate"))
+                    or (deep_res.turns_used >= deep_turns and bool(deep_uncertainties))
+                )
+                and (not onsite or node.priority_score >= 55.0)
+            )
+            if wants_hard_escalation:
+                esc_turns = min(10, max(8, self.cfg.budget.max_worker_turns))
+                logger.info(
+                    "[ESCALATE->T3] %s:%s (P=%.1f, turns=%d, uncertainties=%d)",
+                    Path(node.file_path).name,
+                    node.symbol,
+                    node.priority_score,
+                    esc_turns,
+                    len(deep_uncertainties),
+                )
+                esc_evidence = self.db.get_evidence_for_node(node.node_id)
+                esc_prompt = build_hard_escalation_task(
+                    node,
+                    src_slice,
+                    esc_evidence,
+                    deep_uncertainties,
+                    concise=onsite,
+                )
+                esc_res = await self.runner.run(
+                    repo=node.repo,
+                    repo_root=repo_root,
+                    pattern="deep_escalate",
+                    tier=3,
+                    task_prompt=esc_prompt,
+                    cached_prefix=module_prefix,
+                    max_turns=esc_turns,
+                    meter_extra=f"escalate={node.symbol}",
+                )
+                esc_obs = observer.ingest_audit_result(
+                    node_id=node.node_id,
+                    repo=node.repo,
+                    worker_session=esc_res.session_id,
+                    raw_output=esc_res.final_text,
+                )
+                if esc_obs.get("findings"):
+                    candidates = list(esc_obs["findings"])
 
         if not candidates:
             self.db.delete_pending_findings_for_node(node.node_id)
@@ -407,7 +456,7 @@ class CyberneticScheduler:
                     repo_root=repo_root,
                     pattern="falsify",
                     tier=3,
-                    task_prompt=build_falsifier_task(finding, node, source_context=falsify_slice),
+                    task_prompt=build_falsifier_task(finding, node, source_context=falsify_slice, concise=onsite),
                     cached_prefix="",
                     max_turns=falsify_turns,
                     meter_extra=f"falsify={finding.finding_id}",
@@ -435,6 +484,20 @@ class CyberneticScheduler:
                     finding.remediation = str(parsed["remediation"])
                 if parsed.get("confidence") is not None:
                     finding.confidence = float(parsed["confidence"])
+                # Programmatic grounding check on Falsifier's cited file:line proof evidence
+                if verdict == "SURVIVED":
+                    ev_items = parsed.get("disproof_or_proof_evidence") or []
+                    v_cnt, broken_refs = observer.verify_evidence_refs(ev_items, default_file=finding.file_path)
+                    if broken_refs:
+                        logger.warning(
+                            "[FALSIFY-VERIFY] %s cited %d broken ref(s) (verified=%d): %s",
+                            finding.finding_id,
+                            len(broken_refs),
+                            v_cnt,
+                            ", ".join(broken_refs[:4]),
+                        )
+                        penalty = 0.20 if (v_cnt == 0 and len(broken_refs) >= 2) else min(0.12, 0.05 * len(broken_refs))
+                        finding.confidence = round(max(0.10, finding.confidence - penalty), 2)
                 logger.info(
                     "[FALSIFY] %s %s %s:%d -> %s (conf=%.2f)",
                     finding.finding_id,

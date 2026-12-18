@@ -264,6 +264,13 @@ class TrustSlamCartographer:
 
         recompute_privilege_deltas(all_handlers)
 
+        # Track files that already have specific IPC handler methods so thin `OnRemoteRequest` switch wrappers are downweighted
+        specific_handler_files = {
+            h.file_path
+            for h in all_handlers
+            if h.method_name not in {"OnRemoteRequest", "OnRemoteMessageRequest"}
+        }
+
         for h in all_handlers:
             has_any_auth = bool(h.auth_checks or h.delegated_auth_checks)
             score = 20.0
@@ -284,6 +291,13 @@ class TrustSlamCartographer:
             if h.weak_auth_gate:
                 # SystemApp-only or legacy API-version compat gates can be bypassed by native callers or crafted targetAPIVersion
                 score += 14.0
+            if (
+                h.method_name in {"OnRemoteRequest", "OnRemoteMessageRequest"}
+                and h.file_path in specific_handler_files
+                and not h.parcel_reads
+                and not h.sensitive_sinks
+            ):
+                score -= 25.0
             # Downweight client-side CallbackStub / ClientStub / sdk / frameworks stubs so privileged server stubs rank first
             cls_low = h.class_name.lower()
             path_low = h.file_path.lower()

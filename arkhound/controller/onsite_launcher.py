@@ -39,11 +39,26 @@ DECRYPT_MARKER_NAME = ".arkhound_decrypted_ok"
 DEFAULT_PASSPHRASE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"-pass\s+pass:([^\s\"'`<>]+)"),
     re.compile(
-        r"(?:解密)?(?:密钥|口令|密码|passphrase|password|decrypt[_\s-]*key|secret[_\s-]*key)"
-        r"\s*(?:为|是|:|：|=)\s*[\"'`「【\[]?([A-Za-z0-9_@#!%^&*+=.,:/-]{4,128})[\"'`」】\]]?",
+        r"(?:解密)?(?:密钥|口令|密码|passphrase|password|decrypt(?:ion)?[_\s-]*key|secret[_\s-]*key)"
+        r"\s*(?:为|是|:|：|=)\s*[\"'`「【\[*_]*([^\s\"'`」】\]<>]{4,128})",
         re.IGNORECASE,
     ),
 )
+
+
+def _clean_passphrase_candidate(raw: str) -> str:
+    """Strip Markdown wrappers (`**key**`, `` `key` ``) and trailing sentence punctuation without mangling real symbols."""
+    cand = raw.strip()
+    # Unwrap symmetric Markdown bold/italic/code delimiters
+    for delim in ("**", "__", "`", '"', "'"):
+        if len(cand) > 2 * len(delim) and cand.startswith(delim) and cand.endswith(delim):
+            cand = cand[len(delim) : -len(delim)].strip()
+    if len(cand) > 2 and cand.startswith("*") and cand.endswith("*"):
+        cand = cand[1:-1].strip()
+    # Strip trailing Chinese/English sentence-ending punctuation (keep `!`, `#`, `@`, etc. which are common in passwords)
+    cand = cand.rstrip(".,;。，；、）】」』>\"'`*")
+    cand = cand.lstrip("（【「『<\"'`*")
+    return cand.strip()
 
 
 def verify_sha256_file(archive_path: Path, sha256_path: Path) -> tuple[bool, str]:
@@ -122,8 +137,9 @@ def extract_passphrase_from_notices(
         for pat in patterns:
             m = pat.search(combined)
             if m:
-                cand = (m.group(1) if m.lastindex else m.group(0)).strip()
-                if cand and cand.lower() not in {"<开赛公告公布的密钥>", "your_key", "passphrase"}:
+                raw_cand = (m.group(1) if m.lastindex else m.group(0)).strip()
+                cand = _clean_passphrase_candidate(raw_cand)
+                if cand and cand.lower() not in {"<开赛公告公布的密钥>", "开赛公告公布的密钥", "your_key", "passphrase"}:
                     return cand
     return None
 

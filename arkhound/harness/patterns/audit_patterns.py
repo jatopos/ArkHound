@@ -177,6 +177,8 @@ def build_deep_audit_task(
     node: SurfaceNode,
     source_slice: str,
     prior_evidence: list[dict[str, Any]],
+    *,
+    concise: bool = False,
 ) -> str:
     """Tier-2 deep interprocedural source audit prompt (general, minimal-intrusion first principles)."""
     if node.archetype == "ENGINE_SUBDIR":
@@ -216,6 +218,17 @@ def build_deep_audit_task(
             f"- Matched Primitive: `{variant_seed.get('matched_anchor')}` (twin_file={variant_seed.get('twin_file')})\n"
             f"- Check whether THIS function independently reproduces the same or a closely related flaw; report ONLY if genuinely vulnerable here.\n"
         )
+    schema_extra = (
+        ""
+        if concise
+        else ',\n      "capability_edge": {"requires": "中文触发前提与调用方权限", "grants": "中文安全影响与危害后果"},\n'
+        '      "remediation": "最小化防御性 C++ 修复建议（简体中文）"'
+    )
+    concise_note = (
+        "\n- **Concise Onsite Mode**: Keep `root_cause` to 2-3 dense factual sentences with exact symbols/line numbers; omit patch/remediation/test-plan prose."
+        if concise
+        else ""
+    )
     return f"""## Task: Tier-2 Deep Interprocedural Source Audit
 Target Entry Point: `{node.node_id}` (`{node.file_path}:{node.start_line}-{node.end_line}`)
 Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{json.dumps(node.selinux_callers)}`{variant_note}
@@ -232,7 +245,8 @@ Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{jso
 
 ### Instructions
 {deep_instr}
-- **L1 Trigger-Line Convention**: For memory/deref/OOB/crash bugs, set `trigger_line` to the exact faulting dereference/copy/cast/index statement (not an earlier allocation/declaration). For missing-check bugs (missing permission/null/lock/exception check), set `trigger_line` to the first unguarded sink line (or exact line where the missing check belongs).
+- **Deterministic Verification Tools**: Do NOT guess macro/struct sizes, multi-hop caller guards, or integer overflow/underflow math — use `resolve_constant_or_type`, `trace_call_chain`, and `verify_bounds_math` to verify tricky bounds and cross-file contracts directly. If complex multi-hop invariants remain unresolved when turns run low, set `"needs_escalation": true` and list the exact callee/question in `uncertainties`.
+- **L1 Trigger-Line Convention**: For memory/deref/OOB/crash bugs, set `trigger_line` to the exact faulting dereference/copy/cast/index statement (not an earlier allocation/declaration). For missing-check bugs (missing permission/null/lock/exception check), set `trigger_line` to the first unguarded sink line (or exact line where the missing check belongs).{concise_note}
 - {ZH_OUTPUT_RULE}
 
 Return ONLY one ```json``` block with the exact schema:
@@ -255,9 +269,81 @@ Return ONLY one ```json``` block with the exact schema:
       "root_predicate": "exact boolean statement of the defective code condition",
       "cwe_id": "CWE-787",
       "severity_est": "CRITICAL | HIGH | MEDIUM | LOW",
-      "confidence": 0.85,
-      "capability_edge": {{"requires": "中文触发前提与调用方权限", "grants": "中文安全影响与危害后果"}},
-      "remediation": "最小化防御性 C++ 修复建议（简体中文）"
+      "confidence": 0.85{schema_extra}
+    }}
+  ]
+}}
+```"""
+
+
+def build_hard_escalation_task(
+    node: SurfaceNode,
+    source_slice: str,
+    prior_evidence: list[dict[str, Any]],
+    uncertainties: list[Any],
+    *,
+    concise: bool = False,
+) -> str:
+    """Tier-3 deep hypothesis-driven investigation for hard multi-hop/logic bugs escalated from Tier-2."""
+    schema_extra = (
+        ""
+        if concise
+        else ',\n      "capability_edge": {"requires": "中文触发前提与调用方权限", "grants": "中文安全影响与危害后果"},\n'
+        '      "remediation": "最小化防御性 C++ 修复建议（简体中文）"'
+    )
+    return f"""## Task: Tier-3 Hard-Challenge Deep Investigation (Escalated from Tier-2)
+Target Entry Point: `{node.node_id}` (`{node.file_path}:{node.start_line}-{node.end_line}`)
+Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{json.dumps(node.selinux_callers)}`
+
+### Unresolved Multi-Hop Questions / Hypotheses from Tier-2
+```json
+{json.dumps(uncertainties[:10], ensure_ascii=False, indent=2)}
+```
+
+### Entry Source
+```cpp
+{source_slice}
+```
+
+### Prior Structured Evidence
+```json
+{json.dumps(prior_evidence[-8:], ensure_ascii=False, indent=2)}
+```
+
+### Deep Investigation Strategy (Hard Bugs Only)
+1. Follow EVERY unresolved hypothesis above across 2-4 hops (callers, callees, helper classes, headers, state transitions, error paths, and cross-function contracts).
+2. Actively use deterministic verification tools to prove or refute subtle invariants:
+   - `trace_call_chain` to verify full caller reachability and whether ALL callers truly guard the inputs.
+   - `resolve_constant_or_type` to inspect exact `#define`/enum/struct sizes and bit-width limits.
+   - `verify_bounds_math` to mathematically check signed/unsigned conversions, negative offsets, `stride*height` overflows, and off-by-one bounds under exact C two's-complement semantics.
+3. Look beyond superficial syntax sinks for **hard** vulnerability classes:
+   - Cross-function contract mismatches (validator allows negative/oversized/mismatched state that callee assumes is bounded).
+   - State-machine / lifecycle / re-entrancy / TOCTOU / async callback UAF bugs.
+   - Permission/gate bypasses (OR-logic fallthrough, legacy API-version compat shims, confused-deputy UID/FD spoofing).
+4. Report ONLY mathematically/structurally verified defects with exact `trigger_line` and `root_predicate`. If disproved, return `CLEAN`.
+5. {ZH_OUTPUT_RULE}
+
+Return ONLY one ```json``` block:
+```json
+{{
+  "entry_ref": "{node.file_path}:{node.start_line}",
+  "verdict": "CLEAN | CANDIDATE",
+  "confidence": 0.0,
+  "needs_escalation": false,
+  "caller_context": "normal_hap | shell | remote_peer | system_only",
+  "auth_observed": ["function_name@line"],
+  "dataflow_steps": ["file:line -> file:line"],
+  "uncertainties": [],
+  "findings": [
+    {{
+      "file_path": "relative/path.cpp",
+      "trigger_line": 123,
+      "title": "简明中文漏洞标题（保留关键函数/类名）",
+      "root_cause": "简体中文漏洞根因与跨函数验证路径（保留准确代码符号与行号）",
+      "root_predicate": "exact boolean statement of the defective code condition",
+      "cwe_id": "CWE-787",
+      "severity_est": "CRITICAL | HIGH | MEDIUM | LOW",
+      "confidence": 0.85{schema_extra}
     }}
   ]
 }}
@@ -268,6 +354,8 @@ def build_falsifier_task(
     finding: FindingRecord,
     node: SurfaceNode | None,
     source_context: str = "",
+    *,
+    concise: bool = False,
 ) -> str:
     """Tier-3 cold-start adversarial falsification prompt (zero upstream dialogue bias)."""
     selinux_info = json.dumps(node.selinux_callers) if node else "[]"
@@ -296,6 +384,12 @@ def build_falsifier_task(
         if source_context
         else ""
     )
+    remed_field = "" if concise else ',\n  "remediation": "最小化防御性 C++ 修复建议（简体中文）"'
+    concise_note = (
+        " Keep `reason` and `disproof_or_proof_evidence` crisp (<= 3 bullet refs with exact `file:line`) and omit remediation/test plans."
+        if concise
+        else ""
+    )
     return f"""## Task: Cold-Start Independent Adversarial Falsification (Disprove First)
 You have NO prior conversation context. Your primary job is to **disprove** the candidate finding
 below and eliminate false positives, nonexistent flaws, or Trap answers.
@@ -309,16 +403,18 @@ below and eliminate false positives, nonexistent flaws, or Trap answers.
 - claimed CWE: `{finding.cwe_id}`
 - SELinux callers on entry SA: `{selinux_info}`
 {src_section}
-### Mandatory Verification Steps (use tools to inspect raw files, headers, and callers directly)
+### Mandatory Verification Steps (use deterministic verification tools directly)
 1. Confirm `{finding.file_path}:{finding.trigger_line}` exists and matches the claimed code. Calibrate `verified_trigger_line` strictly to the exact faulting sink line (deref/copy/cast/index for memory bugs, or first unguarded sink / check-insertion line for missing-check bugs — never a blank line, comment, or earlier declaration).
 {step2}
-3. Check for hidden guards: null checks, caller-side permission checks, wrapper validation, safe integer bounds,
-   sanitizers, locks, or early returns that invalidate the claim.
+3. Deterministically verify constants, guards, and math before deciding:
+   - Use `trace_call_chain` to check multi-hop callers and hidden upstream permission/bounds guards.
+   - Use `resolve_constant_or_type` for any macro/const/struct size involved in the claim.
+   - For integer overflow, signed/unsigned wrap, negative index/offset, or buffer-size mismatch claims, call `verify_bounds_math` with concrete witness values to mathematically prove whether ALL branch guards and the overflow/OOB condition hold simultaneously (reject as `KILLED_FP` if no witness can satisfy both guards and fault!).
 4. Decide strictly among three verdicts:
-   - `KILLED_FP`: Found a concrete guard, unreachable dead code, or mistaken assumption with no real defect in this function.
+   - `KILLED_FP`: Found a concrete guard, unreachable dead code, impossible math constraint, or mistaken assumption with no real defect in this function.
    - `SURVIVED`: Attempted disproof failed; a concrete reachable defect is verified in baseline source. (Note: if the initial candidate misstated the direction/CWE — e.g., write-side OOB instead of read-side OOB, or pointed to an adjacent line in the same function — do NOT discard a genuine reachable defect as `KILLED_FP`; mark it `SURVIVED` and correct `verified_trigger_line`, `verified_cwe_id`, and `refined_root_predicate`!)
    - `NEEDS_CONTEXT`: External component/header outside this repo is required to decide.
-5. {ZH_OUTPUT_RULE}
+5. {ZH_OUTPUT_RULE}{concise_note}
 
 Return ONLY one ```json``` block:
 ```json
@@ -330,8 +426,7 @@ Return ONLY one ```json``` block:
   "verified_severity": "{finding.severity_est}",
   "disproof_or_proof_evidence": ["file:line: 简体中文事实依据"],
   "reason": "简洁专业的简体中文反证结论",
-  "refined_root_predicate": "precise boolean condition of the flaw for git bisect",
-  "remediation": "最小化防御性 C++ 修复建议（简体中文）"
+  "refined_root_predicate": "precise boolean condition of the flaw for git bisect"{remed_field}
 }}
 ```"""
 

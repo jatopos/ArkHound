@@ -609,6 +609,7 @@ class CompetitionPlatformClient:
         dry_run: bool | None = None,
         poll: bool = True,
         ignore_attempt_cap: bool = False,
+        prefetched_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Submit Level 1/2/3 via `POST /api/game/{gameId}/challenges/{challengeId}` with full guardrails."""
         gid = game_id if game_id is not None else self.cfg.platform.game_id
@@ -677,8 +678,8 @@ class CompetitionPlatformClient:
                         f"Blocked submission on track {track_id}: local track cap reached ({track_cnt}/{hard_cap})."
                     )
 
-        # Mandatory live preflight check before burning an attempt
-        ch_state = await self.get_challenge_status(gid, challenge_id)
+        # Mandatory live preflight check before burning an attempt (reuse freshly fetched state when provided)
+        ch_state = prefetched_state if prefetched_state is not None else await self.get_challenge_status(gid, challenge_id)
         allowed, reason = self.check_challenge_state_guards(
             ch_state,
             level=level,

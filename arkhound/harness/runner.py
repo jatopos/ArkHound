@@ -43,6 +43,9 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
         "git_blame_line",
         "git_log_file",
         "git_show_commit",
+        "resolve_constant_or_type",
+        "trace_call_chain",
+        "verify_bounds_math",
         "read_skill_card",
         "prune_context",
     }
@@ -124,6 +127,9 @@ Available tools (emit one or more `<tool_call>{"name": "...", "args": {...}}</to
 - git_blame_line: {"file_path": "rel/path.cpp", "line_no": 42}
 - git_log_file: {"file_path": "rel/path.cpp", "max_commits": 12}
 - git_show_commit: {"commit_sha": "abc1234", "file_path": "rel/path.cpp"}
+- resolve_constant_or_type: {"name": "MAX_BUFFER_SIZE"}  (exact #define/const/enum/struct lookup)
+- trace_call_chain: {"symbol": "TargetFunc", "max_depth": 2}  (multi-hop reverse callers + guards)
+- verify_bounds_math: {"variables": {"count": 134217729}, "expressions": {"alloc": "u32(count * 32)"}, "checks": ["alloc < count"]}
 - read_skill_card: {"card_name": "sa_ipc_audit.md"}  (use "list" to inspect available reference cards)
 - prune_context: {"keep_summary": "concise factual state with exact file:line refs to retain"}
 

@@ -749,6 +749,194 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_verification_tools_markdown_passphrase_and_hard_escalation(self) -> None:
+        from arkhound.controller.observer import Observer
+        from arkhound.controller.scheduler import CyberneticScheduler
+        from arkhound.harness.patterns import build_deep_audit_task, build_falsifier_task
+        from arkhound.harness.runner import WorkerResult
+
+        # 1. Markdown bold & trailing period passphrase extraction
+        self.assertEqual(
+            extract_passphrase_from_notices([{"id": 1, "time": "2026-12-20T09:00:00Z", "content": "解密密钥：**Ohos2026!**"}]),
+            "Ohos2026!",
+        )
+        self.assertEqual(
+            extract_passphrase_from_notices([{"id": 2, "time": "2026-12-20T09:00:00Z", "content": "Decryption key: `MyKey_99`."}]),
+            "MyKey_99",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "src" / "hard_repo"
+            (repo / "include").mkdir(parents=True)
+            (repo / "src").mkdir(parents=True)
+            (repo / "include" / "limits.h").write_text(
+                "#define MAX_FRAME_LEN 256\n"
+                "struct FrameDesc {\n"
+                "    uint32_t width;\n"
+                "    int32_t offset;\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "engine.cpp").write_text(
+                "#include \"limits.h\"\n"
+                "void LowSink(uint8_t *dst, const uint8_t *src, int32_t off, uint32_t len) {\n"
+                "    memcpy(dst + off, src, len);\n"
+                "}\n"
+                "void MidHelper(uint8_t *dst, const uint8_t *src, int32_t off, uint32_t len) {\n"
+                "    if (len > MAX_FRAME_LEN) return;\n"
+                "    LowSink(dst, src, off, len);\n"
+                "}\n"
+                "int PublicApi(uint8_t *dst, const uint8_t *src, int32_t off, uint32_t len) {\n"
+                "    MidHelper(dst, src, off, len);\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            tools = RepoReadOnlyTools(repo)
+            # 2. resolve_constant_or_type
+            c_out = tools.resolve_constant_or_type("MAX_FRAME_LEN")
+            self.assertIn("include/limits.h:1", c_out)
+            self.assertIn("256", c_out)
+            s_out = tools.resolve_constant_or_type("FrameDesc")
+            self.assertIn("struct FrameDesc", s_out)
+            self.assertIn("int32_t offset", s_out)
+
+            # 3. trace_call_chain (2 hops: PublicApi -> MidHelper -> LowSink)
+            chain = tools.trace_call_chain("LowSink", max_depth=2)
+            self.assertIn("MidHelper", chain)
+            self.assertIn("PublicApi", chain)
+            self.assertIn("MAX_FRAME_LEN", chain)
+
+            # 4. verify_bounds_math (exact C bit-width arithmetic & safety)
+            math_ok = tools.verify_bounds_math(
+                variables={"count": 0x08000001, "width": 100, "yOffset": -50},
+                expressions={
+                    "allocBytes": "u32(count * 32)",
+                    "newWidth": "i32(width + yOffset)",
+                    "newY": "i32(0 + yOffset)",
+                },
+                checks=["allocBytes == 32", "newWidth >= 1", "newY < 0"],
+            )
+            self.assertIn("ALL_CHECKS_SAT", math_ok)
+            math_err = tools.verify_bounds_math(
+                variables={"a": 1},
+                expressions={"bad": "__import__('os').system('echo hi')"},
+            )
+            self.assertIn("[ERROR]", math_err)
+
+            # 5. Observer programmatic evidence reference verification
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root / "src",
+                repos=[RepoTarget("hard_repo", "hard_repo", "NATIVE_LIB")],
+            )
+            db = StateDB(cfg.db_path)
+            try:
+                obs = Observer(db, repo)
+                v_cnt, broken = obs.verify_evidence_refs(
+                    ["src/engine.cpp:3: real memcpy", "src/ghost.cpp:999: hallucinated"],
+                    default_file="src/engine.cpp",
+                )
+                self.assertEqual(v_cnt, 1)
+                self.assertEqual(broken, ["src/ghost.cpp:999"])
+
+                # 6. Concise onsite prompts omit unused remediation field
+                node = SurfaceNode(
+                    node_id="hard_repo::PublicApi",
+                    repo="hard_repo",
+                    module_group="src",
+                    archetype="NATIVE_SINK",
+                    file_path="src/engine.cpp",
+                    start_line=9,
+                    end_line=12,
+                    symbol="PublicApi",
+                    priority_score=80.0,
+                )
+                db.upsert_surface_nodes([node])
+                p_onsite = build_deep_audit_task(node, "code", [], concise=True)
+                self.assertNotIn('"remediation"', p_onsite)
+                f_dummy = FindingRecord(
+                    finding_id="FND-c1",
+                    node_id=node.node_id,
+                    repo="hard_repo",
+                    file_path="src/engine.cpp",
+                    trigger_line=3,
+                    title="t",
+                    root_cause="rc",
+                )
+                fp_onsite = build_falsifier_task(f_dummy, node, "code", concise=True)
+                self.assertNotIn('"remediation"', fp_onsite)
+
+                # 7. Hard-challenge Tier-2 -> Tier-3 escalation recovers multi-hop finding
+                router = VOIModelRouter(cfg, db)
+                sched = CyberneticScheduler(cfg, db, router)
+                calls: list[tuple[str, int]] = []
+
+                async def _fake_run(**kwargs: Any) -> WorkerResult:
+                    pat = str(kwargs["pattern"])
+                    tier = int(kwargs["tier"])
+                    calls.append((pat, tier))
+                    if pat == "deep_audit":
+                        txt = json.dumps(
+                            {
+                                "verdict": "CLEAN",
+                                "confidence": 0.4,
+                                "needs_escalation": True,
+                                "uncertainties": ["Need to trace PublicApi -> MidHelper -> LowSink negative offset"],
+                                "findings": [],
+                            }
+                        )
+                    elif pat == "deep_escalate":
+                        txt = json.dumps(
+                            {
+                                "verdict": "CANDIDATE",
+                                "confidence": 0.9,
+                                "findings": [
+                                    {
+                                        "file_path": "src/engine.cpp",
+                                        "trigger_line": 3,
+                                        "title": "Negative offset underflow in LowSink",
+                                        "root_cause": "off can be negative across PublicApi -> MidHelper -> LowSink",
+                                        "root_predicate": "off < 0 reaches memcpy(dst + off)",
+                                        "cwe_id": "CWE-787",
+                                        "severity_est": "HIGH",
+                                        "confidence": 0.9,
+                                    }
+                                ],
+                            }
+                        )
+                    else:
+                        txt = json.dumps(
+                            {
+                                "verdict": "SURVIVED",
+                                "confidence": 0.92,
+                                "verified_trigger_line": 3,
+                                "verified_cwe_id": "CWE-787",
+                                "verified_severity": "HIGH",
+                                "disproof_or_proof_evidence": ["src/engine.cpp:3: memcpy(dst + off, src, len)"],
+                                "reason": "Verified",
+                                "refined_root_predicate": "off < 0 reaches memcpy(dst + off)",
+                            }
+                        )
+                    return WorkerResult(
+                        session_id=f"{pat}-sess",
+                        pattern=pat,
+                        tier=tier,
+                        final_text=f"```json\n{txt}\n```",
+                        turns_used=3,
+                        total_cost_usd=0.0,
+                        jsonl_log_path=root / "ws" / "x.jsonl",
+                    )
+
+                sched.runner.run = _fake_run  # type: ignore[method-assign]
+                survived = asyncio.run(sched.audit_single_node(node, module_prefix="", mode="onsite", skip_triage=True))
+                self.assertEqual(len(survived), 1)
+                self.assertEqual(calls, [("deep_audit", 2), ("deep_escalate", 3), ("falsify", 3)])
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

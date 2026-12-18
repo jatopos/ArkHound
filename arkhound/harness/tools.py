@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import fnmatch
+import operator
 import re
 import shutil
 import subprocess
@@ -160,6 +162,64 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "resolve_constant_or_type",
+            "description": "Resolve exact `#define` macro, `constexpr`/`const` value, `enum` member, or `struct`/`class`/`typedef` layout across the repository.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Exact macro, constant, enum, struct, or typedef name"},
+                    "subdir": {"type": "string", "description": "Optional subdirectory to restrict search"},
+                    "max_hits": {"type": "integer", "description": "Max definition blocks returned (default 8)"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "trace_call_chain",
+            "description": "Deterministically trace multi-hop reverse callers (up to depth 3) of a symbol, reporting enclosing function names and observed auth/bounds guards on each hop.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Target function or method name"},
+                    "max_depth": {"type": "integer", "description": "Reverse call hops (1-3, default 2)"},
+                    "subdir": {"type": "string", "description": "Optional subdirectory to restrict search"},
+                },
+                "required": ["symbol"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "verify_bounds_math",
+            "description": "Deterministically verify C/C++ fixed-width integer arithmetic, overflow/underflow wrap-around, and branch constraints using exact two's-complement bit-width helpers (`u8`,`u16`,`u32`,`u64`,`i8`,`i16`,`i32`,`i64`,`min`,`max`,`abs`).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "variables": {
+                        "type": "object",
+                        "description": "Concrete integer inputs, e.g. {\"width\": 100, \"xOffset\": -50}",
+                    },
+                    "expressions": {
+                        "type": "object",
+                        "description": "Ordered named expressions evaluated sequentially, e.g. {\"newW\": \"i32(width + xOffset)\", \"alloc\": \"u32(count * 32)\"}",
+                    },
+                    "checks": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Boolean constraints to verify simultaneously, e.g. [\"newW >= 1\", \"newY < 0\"]",
+                    },
+                },
+                "required": ["variables", "expressions"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "read_skill_card",
             "description": "Read a distilled OpenHarmony audit skill card (pass 'list' to see available cards).",
             "parameters": {
@@ -255,6 +315,27 @@ class RepoReadOnlyTools:
             return self.git_show_commit(
                 str(args.get("commit_sha", "")),
                 file_path=str(args.get("file_path", "")),
+            )
+        if name == "resolve_constant_or_type":
+            return self.resolve_constant_or_type(
+                str(args.get("name", "")),
+                subdir=str(args.get("subdir", "")),
+                max_hits=int(args.get("max_hits", 8)),
+            )
+        if name == "trace_call_chain":
+            return self.trace_call_chain(
+                str(args.get("symbol", "")),
+                max_depth=int(args.get("max_depth", 2)),
+                subdir=str(args.get("subdir", "")),
+            )
+        if name == "verify_bounds_math":
+            raw_vars = args.get("variables")
+            raw_exprs = args.get("expressions")
+            raw_checks = args.get("checks")
+            return self.verify_bounds_math(
+                variables=raw_vars if isinstance(raw_vars, dict) else {},
+                expressions=raw_exprs if isinstance(raw_exprs, dict) else {},
+                checks=raw_checks if isinstance(raw_checks, list) else [],
             )
         if name == "read_skill_card":
             return self.read_skill_card(str(args.get("card_name", "")))
@@ -794,3 +875,291 @@ class RepoReadOnlyTools:
         if not card_path.is_file():
             return f"[ERROR] Skill card not found: {safe_name}. Available: {', '.join(available)}"
         return card_path.read_text(encoding="utf-8", errors="replace")
+
+    def resolve_constant_or_type(self, name: str, *, subdir: str = "", max_hits: int = 8) -> str:
+        """Deterministically resolve macro, constexpr/const, enum, or struct/class/typedef definitions."""
+        sym = name.strip().split("::")[-1]
+        if not re.fullmatch(r"[A-Za-z_]\w*", sym):
+            return f"[ERROR] Invalid constant/type identifier: {name!r}"
+        cap = max(1, min(max_hits, 15))
+        esc = re.escape(sym)
+        pattern = (
+            rf"(?:^\s*#\s*define\s+{esc}\b"
+            rf"|^\s*(?:static\s+)?(?:inline\s+)?(?:constexpr|const)\s+[^;{{}}]*\b{esc}\s*="
+            rf"|^\s*(?:typedef\s+)?(?:struct|class|enum(?:\s+class)?|union)\s+{esc}\b"
+            rf"|^\s*using\s+{esc}\s*="
+            rf"|^\s*{esc}\s*=\s*[^;=]+[,}}]?)"
+        )
+        raw_out = self.search_code(pattern, subdir=subdir, max_hits=cap * 2)
+        hit_locations: list[tuple[str, int]] = []
+        if not raw_out.startswith("["):
+            for line in raw_out.splitlines():
+                parts = line.split(":", 2)
+                if len(parts) >= 2 and parts[1].isdigit():
+                    hit_locations.append((parts[0].replace("\\", "/"), int(parts[1])))
+
+        if not hit_locations:
+            return f"[NO DEFINITION FOUND for constant/type `{sym}`]"
+
+        out_blocks: list[str] = []
+        seen_keys: set[tuple[str, int]] = set()
+        for rel, ln in hit_locations:
+            if (rel, ln) in seen_keys:
+                continue
+            seen_keys.add((rel, ln))
+            try:
+                fpath = self._safe_resolve(rel)
+                lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+            except (ValueError, OSError):
+                continue
+            if ln < 1 or ln > len(lines):
+                continue
+            first = lines[ln - 1]
+            # For struct/class/enum blocks, return up to 24 lines until closing brace; for macros/consts, up to 4 lines
+            if re.search(r"\b(?:struct|class|enum|union)\b", first):
+                end_ln = min(len(lines), ln + 23)
+                for j in range(ln, end_ln):
+                    if "};" in lines[j]:
+                        end_ln = j + 1
+                        break
+            else:
+                end_ln = ln
+                while end_ln < min(len(lines), ln + 4) and lines[end_ln - 1].rstrip().endswith("\\"):
+                    end_ln += 1
+            snippet = "\n".join(f"{i}: {lines[i - 1]}" for i in range(ln, end_ln + 1))
+            out_blocks.append(f"=== {rel}:{ln} ===\n{snippet}")
+            if len(out_blocks) >= cap:
+                break
+        return "\n\n".join(out_blocks) or f"[NO DEFINITION FOUND for constant/type `{sym}`]"
+
+    @staticmethod
+    def _find_enclosing_function(lines: list[str], line_idx_0: int) -> tuple[str, int, str]:
+        """Scan upward from `line_idx_0` to identify the enclosing C/C++ function name, start line, and guard summary."""
+        func_hdr_re = re.compile(
+            r"^[ \t]*(?:(?:static|inline|virtual|extern|explicit|constexpr)\s+)*"
+            r"(?:[\w:<>&*,]+[ \t]+)+?"
+            r"((?:[A-Za-z_]\w*::)?~?[A-Za-z_]\w*)[ \t]*\([^;{}]*\)"
+        )
+        kw_skip = {"if", "for", "while", "switch", "catch", "else", "return", "sizeof"}
+        guard_re = re.compile(
+            r"\b(?:Verify\w*Permission|Check\w*Permission|IsSystemApp|GetCallingUid|GetCallingTokenID|"
+            r"IsLegal\w*|Check\w*Valid|IsValid\w*|Check\w*Offset\w*|Check\w*Size\w*|MAX_[A-Z0-9_]+|INT32_MAX)\b"
+        )
+        start_idx = max(0, line_idx_0 - 160)
+        for i in range(line_idx_0, start_idx - 1, -1):
+            raw = lines[i]
+            if not raw or raw[0].isspace() and not raw.lstrip().startswith(("public:", "private:")):
+                # Prefer top-level or lightly indented definitions
+                if len(raw) - len(raw.lstrip(" \t")) > 8:
+                    continue
+            m = func_hdr_re.match(raw)
+            if not m:
+                continue
+            sym = m.group(1)
+            short = sym.split("::")[-1]
+            if short in kw_skip:
+                continue
+            # Ensure this is a definition (brace on this line or within next 3 lines), not a prototype
+            window = "\n".join(lines[i : min(len(lines), i + 4)])
+            if "{" not in window or (";" in raw.split("{", 1)[0]):
+                continue
+            body_before_call = "\n".join(lines[i : line_idx_0 + 1])
+            guards = sorted(set(guard_re.findall(body_before_call)))[:5]
+            return sym, i + 1, (", ".join(guards) if guards else "none")
+        return "<unknown>", line_idx_0 + 1, "none"
+
+    def trace_call_chain(self, symbol: str, *, max_depth: int = 2, subdir: str = "") -> str:
+        """Deterministically trace multi-hop reverse callers with enclosing function names and observed guards."""
+        root_sym = symbol.strip().split("::")[-1]
+        if not re.fullmatch(r"[A-Za-z_]\w*", root_sym):
+            return f"[ERROR] Invalid symbol for call-chain trace: {symbol!r}"
+        depth_cap = max(1, min(max_depth, 3))
+        visited_syms: set[str] = {root_sym}
+        frontier: list[str] = [root_sym]
+        report: list[str] = [f"Reverse Call-Chain Trace for `{symbol}` (max_depth={depth_cap}):"]
+        file_cache: dict[str, list[str]] = {}
+
+        for hop in range(1, depth_cap + 1):
+            next_frontier: list[str] = []
+            hop_lines: list[str] = []
+            for target_sym in frontier[:6]:
+                raw_callers = self.find_callers(target_sym, subdir=subdir, max_hits=12)
+                if raw_callers.startswith("["):
+                    continue
+                for entry in raw_callers.splitlines()[:8]:
+                    parts = entry.split(":", 2)
+                    if len(parts) < 3 or not parts[1].isdigit():
+                        continue
+                    rel, ln_i, call_txt = parts[0], int(parts[1]), parts[2].strip()
+                    if rel not in file_cache:
+                        try:
+                            file_cache[rel] = self._safe_resolve(rel).read_text(encoding="utf-8", errors="replace").splitlines()
+                        except (ValueError, OSError):
+                            file_cache[rel] = []
+                    lines = file_cache[rel]
+                    if not (1 <= ln_i <= len(lines)):
+                        continue
+                    enclosing, enc_ln, guards = self._find_enclosing_function(lines, ln_i - 1)
+                    enc_short = enclosing.split("::")[-1]
+                    if enc_short == target_sym:
+                        continue
+                    hop_lines.append(
+                        f"  [hop {hop}] {rel}:{ln_i} in `{enclosing}` (def:{enc_ln}) -> calls `{target_sym}` "
+                        f"| guards_before_call=[{guards}] | code: `{call_txt[:110]}`"
+                    )
+                    if enc_short not in visited_syms and enc_short != "<unknown>":
+                        visited_syms.add(enc_short)
+                        next_frontier.append(enc_short)
+            if not hop_lines:
+                report.append(f"  [hop {hop}] (no further in-repo callers found)")
+                break
+            report.extend(hop_lines[:18])
+            frontier = next_frontier
+            if not frontier:
+                break
+        return "\n".join(report)
+
+    @staticmethod
+    def verify_bounds_math(
+        variables: dict[str, Any],
+        expressions: dict[str, Any],
+        checks: list[str] | None = None,
+    ) -> str:
+        """Strictly sandboxed AST evaluator for C/C++ fixed-width integer arithmetic & branch constraint checks."""
+        def _mask(val: int, bits: int, signed: bool) -> int:
+            m = (1 << bits) - 1
+            v = int(val) & m
+            if signed and (v & (1 << (bits - 1))):
+                v -= 1 << bits
+            return v
+
+        safe_funcs: dict[str, Any] = {
+            "u8": lambda x: _mask(x, 8, False),
+            "u16": lambda x: _mask(x, 16, False),
+            "u32": lambda x: _mask(x, 32, False),
+            "u64": lambda x: _mask(x, 64, False),
+            "i8": lambda x: _mask(x, 8, True),
+            "i16": lambda x: _mask(x, 16, True),
+            "i32": lambda x: _mask(x, 32, True),
+            "i64": lambda x: _mask(x, 64, True),
+            "min": min,
+            "max": max,
+            "abs": abs,
+            "int": int,
+        }
+        bin_ops: dict[type[ast.AST], Any] = {
+            ast.Add: operator.add,
+            ast.Sub: operator.sub,
+            ast.Mult: operator.mul,
+            ast.FloorDiv: operator.floordiv,
+            ast.Div: lambda a, b: int(a / b) if isinstance(a, int) and isinstance(b, int) and b != 0 else a / b,
+            ast.Mod: operator.mod,
+            ast.LShift: lambda a, b: a << b if 0 <= b <= 128 else (_ for _ in ()).throw(ValueError("shift out of range")),
+            ast.RShift: lambda a, b: a >> b if 0 <= b <= 128 else (_ for _ in ()).throw(ValueError("shift out of range")),
+            ast.BitAnd: operator.and_,
+            ast.BitOr: operator.or_,
+            ast.BitXor: operator.xor,
+        }
+        unary_ops: dict[type[ast.AST], Any] = {
+            ast.UAdd: operator.pos,
+            ast.USub: operator.neg,
+            ast.Invert: operator.invert,
+            ast.Not: operator.not_,
+        }
+        cmp_ops: dict[type[ast.AST], Any] = {
+            ast.Eq: operator.eq,
+            ast.NotEq: operator.ne,
+            ast.Lt: operator.lt,
+            ast.LtE: operator.le,
+            ast.Gt: operator.gt,
+            ast.GtE: operator.ge,
+        }
+
+        env: dict[str, Any] = {
+            "INT8_MAX": 0x7F,
+            "INT8_MIN": -0x80,
+            "UINT8_MAX": 0xFF,
+            "INT16_MAX": 0x7FFF,
+            "INT16_MIN": -0x8000,
+            "UINT16_MAX": 0xFFFF,
+            "INT32_MAX": 0x7FFFFFFF,
+            "INT32_MIN": -0x80000000,
+            "UINT32_MAX": 0xFFFFFFFF,
+            "INT64_MAX": 0x7FFFFFFFFFFFFFFF,
+            "INT64_MIN": -0x8000000000000000,
+            "UINT64_MAX": 0xFFFFFFFFFFFFFFFF,
+        }
+        for k, v in (variables or {}).items():
+            if not isinstance(k, str) or not re.fullmatch(r"[A-Za-z_]\w*", k):
+                return f"[ERROR] Invalid variable name: {k!r}"
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                return f"[ERROR] Variable `{k}` must be numeric (got {type(v).__name__})"
+            env[k] = int(v) if isinstance(v, int) or float(v).is_integer() else float(v)
+
+        def _eval_node(node: ast.AST) -> Any:
+            if isinstance(node, ast.Expression):
+                return _eval_node(node.body)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, bool)):
+                return node.value
+            if isinstance(node, ast.Name):
+                if node.id in env:
+                    return env[node.id]
+                raise ValueError(f"Unknown identifier `{node.id}`")
+            if isinstance(node, ast.UnaryOp) and type(node.op) in unary_ops:
+                return unary_ops[type(node.op)](_eval_node(node.operand))
+            if isinstance(node, ast.BinOp) and type(node.op) in bin_ops:
+                return bin_ops[type(node.op)](_eval_node(node.left), _eval_node(node.right))
+            if isinstance(node, ast.BoolOp):
+                if isinstance(node.op, ast.And):
+                    return all(bool(_eval_node(v)) for v in node.values)
+                if isinstance(node.op, ast.Or):
+                    return any(bool(_eval_node(v)) for v in node.values)
+            if isinstance(node, ast.Compare):
+                left = _eval_node(node.left)
+                for op, comp in zip(node.ops, node.comparators):
+                    if type(op) not in cmp_ops:
+                        raise ValueError(f"Unsupported comparator {type(op).__name__}")
+                    right = _eval_node(comp)
+                    if not cmp_ops[type(op)](left, right):
+                        return False
+                    left = right
+                return True
+            if isinstance(node, ast.IfExp):
+                return _eval_node(node.body) if _eval_node(node.test) else _eval_node(node.orelse)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in safe_funcs:
+                if node.keywords:
+                    raise ValueError("Keyword arguments are not allowed")
+                eval_args = [_eval_node(a) for a in node.args]
+                return safe_funcs[node.func.id](*eval_args)
+            raise ValueError(f"Unsupported AST node: {type(node).__name__}")
+
+        def _safe_eval(expr_str: str) -> Any:
+            norm = expr_str.strip().replace("&&", " and ").replace("||", " or ")
+            tree = ast.parse(norm, mode="eval")
+            return _eval_node(tree)
+
+        lines: list[str] = ["Deterministic C Bit-Width Arithmetic Verification:"]
+        for name, expr in (expressions or {}).items():
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_]\w*", name):
+                return f"[ERROR] Invalid expression target name: {name!r}"
+            try:
+                val = _safe_eval(str(expr))
+            except Exception as exc:  # noqa: BLE001
+                return f"[ERROR] Failed evaluating `{name} = {expr}`: {exc}"
+            env[name] = val
+            hex_part = f" (0x{val & 0xFFFFFFFFFFFFFFFF:x})" if isinstance(val, int) else ""
+            lines.append(f"  {name} = {expr}  ==>  {val}{hex_part}")
+
+        all_ok = True
+        for chk in checks or []:
+            try:
+                res = bool(_safe_eval(str(chk)))
+            except Exception as exc:  # noqa: BLE001
+                return f"[ERROR] Failed evaluating check `{chk}`: {exc}"
+            if not res:
+                all_ok = False
+            lines.append(f"  CHECK [{('PASS' if res else 'FAIL')}] {chk}")
+
+        if checks:
+            lines.append(f"VERDICT: {'ALL_CHECKS_SAT' if all_ok else 'CHECK_FAILED'}")
+        return "\n".join(lines)
