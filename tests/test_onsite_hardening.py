@@ -934,6 +934,26 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                 survived = asyncio.run(sched.audit_single_node(node, module_prefix="", mode="onsite", skip_triage=True))
                 self.assertEqual(len(survived), 1)
                 self.assertEqual(calls, [("deep_audit", 2), ("deep_escalate", 3), ("falsify", 3)])
+
+                # 8. Compositional static signals: reentrant callback in container loop + widening pointer cast unit mismatch
+                (repo / "src" / "comp_signals.cpp").write_text(
+                    "void Dispatcher::Dispatch(const Event &ev) {\n"
+                    "    for (const auto &listener : registry_.GetListeners()) {\n"
+                    "        listener->OnEvent(ev);\n"
+                    "    }\n"
+                    "}\n"
+                    "void AudioPipe::Ingest(uint8_t *slot, const float *in, uint32_t totalSamples) {\n"
+                    "    if (slot == nullptr || in == nullptr) {\n"
+                    "        return;\n"
+                    "    }\n"
+                    "    PackFloat(reinterpret_cast<float *>(slot), in, totalSamples);\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                comp_entries = analyze_native_sinks(repo)
+                sigs_by_sym = {e.symbol.split("::")[-1]: e.risk_signals for e in comp_entries}
+                self.assertIn("reentrant_callback_in_container_loop", sigs_by_sym.get("Dispatch", []))
+                self.assertIn("widening_ptr_cast_unit_mismatch_risk", sigs_by_sym.get("Ingest", []))
             finally:
                 db.close()
 

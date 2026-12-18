@@ -145,6 +145,18 @@ ASYNC_RAW_THIS_RE = re.compile(
     r"\b(?:PostTask|PostDelayTask|PostSyncTask|std::thread|Submit|Async|AddDeathRecipient|SetCallback|RegisterCallback)\b"
     r"[^;]{0,180}\[(?:=|&|[^\]\n]*,)?\s*this\b"
 )
+# Cross-module re-entrant callback inside container iteration (iterator invalidation / UAF)
+REENTRANT_LOOP_CALLBACK_RE = re.compile(
+    r"\bfor\s*\([^;{}]{0,140}\b(?:listeners?|observers?|callbacks?|handlers?|sessions?|clients?|GetListeners|GetObservers|GetCallbacks)\b[^{]*\{[^}]{0,400}"
+    r"(?:->|\.)\s*(?:On[A-Z]\w*|Notify\w*|Callback\w*|Handle\w*|Trigger\w*|Invoke\w*)\s*\(",
+    re.DOTALL,
+)
+# Cross-module byte-vs-element unit mismatch: widening typed pointer cast alongside count/size/len/sample vars
+WIDENING_PTR_CAST_RE = re.compile(
+    r"(?:reinterpret_cast\s*<\s*(?:const\s+)?(?:u?int(?:16|32|64)_t|float|double|char16_t|char32_t|wchar_t)\s*\*>"
+    r"|\(\s*(?:const\s+)?(?:u?int(?:16|32|64)_t|float|double)\s*\*\s*\))"
+)
+COUNT_OR_SIZE_VAR_RE = re.compile(r"(?:size|len|length|count|samples?|frames?|stride|bytes?|capacity|cap)\b", re.IGNORECASE)
 
 LOCK_GUARD_RE = re.compile(
     r"\b(?:std::)?(?:lock_guard|unique_lock|shared_lock|scoped_lock)\s*<[^>]+>\s+\w+\s*\(\s*([A-Za-z_]\w*)"
@@ -486,6 +498,16 @@ def analyze_native_sinks(
             if KERNEL_DRIVER_SINK_RE.search(body):
                 signals.append("kernel_or_hdf_driver_buffer_op")
                 bonus += 34.0
+
+            # Cross-module re-entrant virtual/callback invocation while iterating container (iterator invalidation UAF)
+            if REENTRANT_LOOP_CALLBACK_RE.search(body):
+                signals.append("reentrant_callback_in_container_loop")
+                bonus += 42.0
+
+            # Cross-module byte-vs-element unit mismatch: widening pointer cast alongside length/count/sample vars
+            if WIDENING_PTR_CAST_RE.search(body) and COUNT_OR_SIZE_VAR_RE.search(body):
+                signals.append("widening_ptr_cast_unit_mismatch_risk")
+                bonus += 36.0
 
             if not signals:
                 # For ENGINE_SUBDIR, keep non-trivial parser/builtin/runtime functions with safe-copy ops
