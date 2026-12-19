@@ -265,7 +265,8 @@ def audit_reasoning_grounding(
         return {"grounded": False, "reason": "line_out_of_range", "matched_symbols": [], "missing_symbols": [], "ratio": 0.0}
 
     trig_text = lines[trigger_line - 1].strip()
-    if not trig_text or trig_text.startswith(("//", "/*", "*")):
+    is_block_comment_cont = trig_text == "*" or trig_text.startswith(("* ", "*\t", "*/"))
+    if not trig_text or trig_text.startswith(("//", "/*")) or is_block_comment_cont:
         return {"grounded": False, "reason": "comment_or_blank_trigger_line", "matched_symbols": [], "missing_symbols": [], "ratio": 0.0}
 
     lo = max(0, trigger_line - 1 - window_radius)
