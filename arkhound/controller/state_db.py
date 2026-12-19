@@ -505,7 +505,7 @@ class StateDB:
                     severity_est=excluded.severity_est,
                     confidence=excluded.confidence,
                     platform_track=COALESCE(excluded.platform_track, findings.platform_track),
-                    submit_attempts=excluded.submit_attempts,
+                    submit_attempts=MAX(findings.submit_attempts, excluded.submit_attempts),
                     updated_at=excluded.updated_at
                 """,
                 (

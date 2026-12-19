@@ -15,6 +15,7 @@ Aligned directly with `openharmonyctf-platformskill`:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import datetime as dt
 import json
@@ -334,15 +335,31 @@ class CompetitionPlatformClient:
 
     async def _request_json(self, method: str, path: str, **kwargs: Any) -> Any:
         url = urljoin(self.base_url, path.lstrip("/"))
-        resp = await self._get_client().request(method, url, **kwargs)
-        if resp.headers.get_list("set-cookie"):
-            self._save_cookies()
+        method_up = method.upper()
+        # Only retry idempotent GET requests on transient transport/5xx hiccups; NEVER auto-retry POST submissions
+        max_attempts = 3 if method_up == "GET" else 1
+        resp: Any = None
+        for attempt in range(max_attempts):
+            try:
+                resp = await self._get_client().request(method_up, url, **kwargs)
+            except Exception as exc:  # noqa: BLE001
+                if attempt + 1 < max_attempts:
+                    await asyncio.sleep(0.8 * (attempt + 1))
+                    continue
+                raise SubmissionGuardError(f"Network error on {method_up} {path}: {exc}") from exc
+            if resp.headers.get_list("set-cookie"):
+                self._save_cookies()
+            if resp.status_code in {502, 503, 504} and attempt + 1 < max_attempts:
+                await asyncio.sleep(0.8 * (attempt + 1))
+                continue
+            break
+        assert resp is not None
         if resp.status_code >= 400:
             try:
                 body = redact_sensitive(resp.json())
             except ValueError:
                 body = resp.text[:400]
-            raise SubmissionGuardError(f"HTTP {resp.status_code} on {method} {path}: {json.dumps(body, ensure_ascii=False)}")
+            raise SubmissionGuardError(f"HTTP {resp.status_code} on {method_up} {path}: {json.dumps(body, ensure_ascii=False)}")
         if not resp.content:
             return None
         try:
@@ -417,8 +434,14 @@ class CompetitionPlatformClient:
     async def get_notices(self, game_id: int) -> list[dict[str, Any]]:
         """Fetch live game notices (first/second/third bloods, score adjustments, announcements)."""
         data = await self._request_json("GET", f"/api/game/{game_id}/notices")
-        if isinstance(data, list):
-            return [redact_sensitive(item) for item in data if isinstance(item, dict)]
+        items: Any = data
+        if isinstance(data, dict):
+            for key in ("data", "notices", "items", "list"):
+                if isinstance(data.get(key), list):
+                    items = data[key]
+                    break
+        if isinstance(items, list):
+            return [redact_sensitive(item) for item in items if isinstance(item, dict)]
         return []
 
     async def get_challenge_status(self, game_id: int, challenge_id: int) -> dict[str, Any]:
@@ -721,7 +744,19 @@ class CompetitionPlatformClient:
             result = {"raw": result}
 
         if poll and result.get("id") is not None:
-            result["polledStatus"] = await self.poll_submission_status(gid, challenge_id, int(result["id"]))
+            pending_states = {"pending", "judging", "running", "queued", "processing", "evaluating"}
+            polled_val: Any = None
+            for poll_idx in range(8):
+                polled_val = await self.poll_submission_status(gid, challenge_id, int(result["id"]))
+                p_lbl = ""
+                if isinstance(polled_val, str):
+                    p_lbl = polled_val.strip().lower()
+                elif isinstance(polled_val, dict):
+                    p_lbl = str(polled_val.get("status") or polled_val.get("state") or "").strip().lower()
+                if p_lbl not in pending_states or poll_idx == 7:
+                    break
+                await asyncio.sleep(min(1.5, 0.35 * (poll_idx + 1)))
+            result["polledStatus"] = polled_val
 
         polled_dict = result.get("polledStatus") if isinstance(result.get("polledStatus"), dict) else {}
         returned_track = (
@@ -732,6 +767,8 @@ class CompetitionPlatformClient:
             if level == 1
             else track_id
         )
+        if returned_track:
+            result.setdefault("resolvedTrackId", str(returned_track))
 
         # Detect ban indicators immediately across both immediate and polled payloads
         msg_lower = str(result.get("message") or polled_dict.get("message") or "").lower()

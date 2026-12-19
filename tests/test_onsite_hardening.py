@@ -1893,6 +1893,141 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             finally:
                 db2.close()
 
+    def test_tier1_pr1_sem_bisect_anchor_rescue_and_copy_status(self) -> None:
+        """SemBisect promotes earlier git-blame anchor over non-modifying commits and preserves chronological order."""
+        def _git(repo: Path, *args: str) -> str:
+            res = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+            return res.stdout
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "demo_git"
+            repo.mkdir()
+            _git(repo, "init")
+            _git(repo, "config", "user.email", "test@example.com")
+            _git(repo, "config", "user.name", "Test")
+
+            src = repo / "core.c"
+            src.write_text(
+                "int HelperA(int x) {\n    return x + 1;\n}\n\n"
+                "int TargetFunc(int *p) {\n    return *p;\n}\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "core.c")
+            _git(repo, "commit", "-m", "init target func")
+            c_intro = _git(repo, "rev-parse", "HEAD").strip()
+
+            # Neighbor-only commit (does NOT modify TargetFunc body!)
+            src.write_text(
+                "int HelperA(int x) {\n    return x + 2;\n}\n\n"
+                "int TargetFunc(int *p) {\n    return *p;\n}\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "core.c")
+            _git(repo, "commit", "-m", "modify HelperA typo only")
+            c_typo = _git(repo, "rev-parse", "HEAD").strip()
+
+            eng = SemBisectEngine(repo)
+            self.assertTrue(eng.commit_modifies_symbol_body(c_intro, "core.c", "TargetFunc"))
+            self.assertFalse(eng.commit_modifies_symbol_body(c_typo, "core.c", "TargetFunc"))
+
+            async def _always_flawed_on_typo(snap: str, diff: str, pred: str) -> tuple[bool, str]:
+                # Simulate noisy LLM saying flaw exists on c_typo and c_intro alike
+                return True, "flaw present"
+
+            bres = asyncio.run(
+                eng.semantic_bisect(
+                    ref="HEAD",
+                    file_path="core.c",
+                    trigger_line=6,
+                    predicate="unchecked null deref in TargetFunc",
+                    evaluator=_always_flawed_on_typo,
+                    symbol_hint="TargetFunc",
+                )
+            )
+            self.assertEqual(bres.introducing_commit, c_intro)
+
+    def test_tier1_pr1_state_db_monotonic_attempts_and_observer_evidence_refs(self) -> None:
+        """StateDB preserves monotonic submit_attempts on upsert; Observer verifies basename evidence refs."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            (repo / "services" / "sub").mkdir(parents=True)
+            (repo / "services" / "sub" / "foo.cpp").write_text("int a = 1;\nint b = 2;\nint c = 3;\n", encoding="utf-8")
+
+            db = StateDB(root / "state.db")
+            try:
+                f = FindingRecord(
+                    finding_id="FND-MONO-1",
+                    node_id="N1",
+                    repo="repo",
+                    file_path="services/sub/foo.cpp",
+                    trigger_line=2,
+                    title="t",
+                    root_cause="rc",
+                    root_predicate="rp",
+                    submit_attempts=4,
+                )
+                db.upsert_finding(f)
+                # Re-upserting with stale submit_attempts=0 must NOT reset attempts!
+                f2 = FindingRecord(
+                    finding_id="FND-MONO-1",
+                    node_id="N1",
+                    repo="repo",
+                    file_path="services/sub/foo.cpp",
+                    trigger_line=2,
+                    title="t",
+                    root_cause="rc",
+                    root_predicate="rp",
+                    submit_attempts=0,
+                )
+                db.upsert_finding(f2)
+                saved = db.list_findings(repo="repo")[0]
+                self.assertEqual(int(saved["submit_attempts"]), 4)
+
+                from arkhound.controller.observer import Observer
+
+                obs = Observer(db, repo)
+                verified, broken = obs.verify_evidence_refs(
+                    ["See foo.cpp:2 and missing.cpp:99"], default_file="services/sub/foo.cpp"
+                )
+                self.assertEqual(verified, 1)
+                self.assertEqual(broken, ["missing.cpp:99"])
+            finally:
+                db.close()
+
+    def test_tier1_pr1_native_sink_ctor_filter_and_cross_module_signals(self) -> None:
+        """Native sink parser ignores C++ ctor initializer lists and detects reentrant loop callbacks & widening casts."""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            (repo / "services").mkdir()
+            (repo / "services" / "svc.cpp").write_text(
+                "class Demo {\n"
+                "public:\n"
+                "    Demo(int x)\n"
+                "        : member_(x)\n"
+                "    {\n"
+                "        memcpy(buf_, &x, sizeof(x));\n"
+                "    }\n"
+                "};\n\n"
+                "void NotifyAll(std::vector<Listener*> &listeners) {\n"
+                "    for (auto *cb : listeners) {\n"
+                "        cb->OnChanged();\n"
+                "    }\n"
+                "}\n\n"
+                "void CopySamples(uint8_t *raw, size_t count) {\n"
+                "    auto *dst = reinterpret_cast<uint32_t*>(raw);\n"
+                "    for (size_t i = 0; i < count; ++i) {\n"
+                "        dst[i] = 0;\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            entries = analyze_native_sinks(repo, archetype="SA_IPC")
+            by_sym = {e.symbol: e.risk_signals for e in entries}
+            self.assertNotIn("member_", by_sym)
+            self.assertIn("reentrant_callback_in_container_loop", by_sym.get("NotifyAll", []))
+            self.assertIn("widening_ptr_cast_unit_mismatch_risk", by_sym.get("CopySamples", []))
+
 
 if __name__ == "__main__":
     unittest.main()

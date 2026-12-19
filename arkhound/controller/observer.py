@@ -13,6 +13,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from arkhound.infra.fs_walk import ALL_CODE_EXTS, walk_repo_files
+
 from .state_db import EvidenceRecord, FindingRecord, StateDB
 
 JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -235,6 +237,42 @@ class Observer:
                 return True, cand, lines[cand - 1].strip()
 
         return False, line_no, f"Non-executable L1 trigger line ({line_text!r}) with no executable statement within ±2 lines"
+
+    def verify_evidence_refs(self, evidence_items: list[Any], *, default_file: str = "") -> tuple[int, list[str]]:
+        """Programmatically verify `file:line` citations in Falsifier proof/disproof evidence against disk."""
+        ref_re = re.compile(r"([A-Za-z0-9_./\\-]+\.(?:c|cc|cpp|cxx|h|hpp|hh|rs|ts|ets|js)):(\d+)")
+        verified = 0
+        broken: list[str] = []
+        seen: set[tuple[str, int]] = set()
+        basename_map: dict[str, list[str]] | None = None
+        for item in evidence_items or []:
+            text = str(item)
+            for m in ref_re.finditer(text):
+                fp = m.group(1).replace("\\", "/").lstrip("/")
+                ln = int(m.group(2))
+                if (fp, ln) in seen:
+                    continue
+                seen.add((fp, ln))
+                ok, _ = self.verify_code_ref(fp, ln)
+                if not ok and "/" not in fp:
+                    if default_file and Path(default_file).name == fp:
+                        ok, _ = self.verify_code_ref(default_file, ln)
+                    if not ok:
+                        if basename_map is None:
+                            basename_map = {}
+                            for p in walk_repo_files(self.repo_root, exts=ALL_CODE_EXTS, include_tests=False):
+                                rel = p.relative_to(self.repo_root).as_posix()
+                                basename_map.setdefault(p.name, []).append(rel)
+                        for cand_rel in basename_map.get(fp, [])[:4]:
+                            ok_c, _ = self.verify_code_ref(cand_rel, ln)
+                            if ok_c:
+                                ok = True
+                                break
+                if ok:
+                    verified += 1
+                else:
+                    broken.append(f"{fp}:{ln}")
+        return verified, broken
 
     def ingest_audit_result(
         self,

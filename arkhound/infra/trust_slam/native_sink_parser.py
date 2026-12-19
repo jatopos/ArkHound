@@ -176,12 +176,33 @@ FD_OPEN_RE = re.compile(r"\b(socketpair|socket|open|openat|dup|dup2|CreateFd)\s*
 DIV_VAR_RE = re.compile(r"(?<!/)/\s*([A-Za-z_]\w*)\b(?!/)")
 PARCEL_INT_READ_RE = re.compile(
     r"(?:\b([A-Za-z_]\w*)\s*=\s*[\w>.]+\s*Read(?:Int32|Uint32|Int64|Uint64|Int16|Uint16)\s*\("
-    r"|\bRead(?:Int32|Uint32|Int64|Uint64|Int16|Uint16)\s*\(\s*([A-Za-z_]\w*)\s*\))"
+    r"|\bRead(?:Int32|Uint32|Int64|Uint64|Int16|Uint16)\s*\(\s*([A-Za-z_]\w*)\s*\)"
+    r"|\.(?:read|ReadBuffer|ReadRawData)\s*\([^;\n]*&\s*([A-Za-z_]\w*)\b"
+    r"|\b(?:memcpy|memcpy_s)\s*\(\s*&\s*([A-Za-z_]\w*)\s*,)"
 )
+PROXY_OR_CLIENT_FILE_RE = re.compile(
+    r"(?:^|/)(?:[^/]*_proxy(?:_[a-z0-9]+)*\.(?:c|cc|cpp|cxx|h|hpp)|[^/]*proxy\.cpp|"
+    r"[^/]*_client(?:_stub|_proxy)?(?:_[a-z0-9]+)*\.(?:c|cc|cpp|cxx|h|hpp)|"
+    r"[^/]*client_stub\.(?:c|cc|cpp|cxx|h|hpp))$",
+    re.IGNORECASE,
+)
+SDK_CLIENT_PATH_RE = re.compile(r"(?:^|/)(?:sdk|client)(?:/|$)", re.IGNORECASE)
 ASYNC_RAW_THIS_RE = re.compile(
     r"\b(?:PostTask|PostDelayTask|PostSyncTask|std::thread|Submit|Async|AddDeathRecipient|SetCallback|RegisterCallback)\b"
     r"[^;]{0,180}\[(?:=|&|[^\]\n]*,)?\s*this\b"
 )
+# Cross-module re-entrant callback inside container iteration (iterator invalidation / UAF)
+REENTRANT_LOOP_CALLBACK_RE = re.compile(
+    r"\bfor\s*\([^;{}]{0,140}\b(?:listeners?|observers?|callbacks?|handlers?|sessions?|clients?|GetListeners|GetObservers|GetCallbacks)\b[^{]*\{[^}]{0,400}"
+    r"(?:->|\.)\s*(?:On[A-Z]\w*|Notify\w*|Callback\w*|Handle\w*|Trigger\w*|Invoke\w*)\s*\(",
+    re.DOTALL,
+)
+# Cross-module byte-vs-element unit mismatch: widening typed pointer cast alongside count/size/len/sample vars
+WIDENING_PTR_CAST_RE = re.compile(
+    r"(?:reinterpret_cast\s*<\s*(?:const\s+)?(?:u?int(?:16|32|64)_t|float|double|char16_t|char32_t|wchar_t)\s*\*>"
+    r"|\(\s*(?:const\s+)?(?:u?int(?:16|32|64)_t|float|double)\s*\*\s*\))"
+)
+COUNT_OR_SIZE_VAR_RE = re.compile(r"(?:size|len|length|count|samples?|frames?|stride|bytes?|capacity|cap)\b", re.IGNORECASE)
 
 LOCK_GUARD_RE = re.compile(
     r"\b(?:std::)?(?:lock_guard|unique_lock|shared_lock|scoped_lock)\s*<[^>]+>\s+\w+\s*\(\s*([A-Za-z_]\w*)"
@@ -340,9 +361,19 @@ def analyze_native_sinks(
             func_matches.extend(INLINE_HEADER_FUNC_RE.finditer(text))
 
         for m in func_matches:
+            matched_hdr = m.group(0).lstrip()
+            # Reject C++ constructor member-initializer lists (`: member_(arg) {` or `, member_(arg) {`)
+            if matched_hdr.startswith((":", ",")):
+                continue
             symbol = m.group(1)
             short_name = symbol.split("::")[-1]
-            if short_name in CPP_KEYWORDS:
+            if short_name in CPP_KEYWORDS or short_name.endswith("_"):
+                continue
+            # Also reject constructor initializer lines (but NEVER C++ access specifiers `public:` / `private:` / `protected:`)
+            pre_chunk = text[max(0, m.start() - 220) : m.start()].rstrip()
+            if pre_chunk.endswith(",") or (
+                pre_chunk.endswith(":") and not re.search(r"\b(?:public|private|protected)\s*:$", pre_chunk)
+            ):
                 continue
             open_brace = m.end() - 1
             close_brace = _find_matching_brace(text, open_brace)
@@ -489,9 +520,9 @@ def analyze_native_sinks(
                     bonus += 45.0
                     break
 
-            # Parcel integer read (both `v = ReadUint32()` and by-ref `ReadUint32(v)`) flowing into alloc/resize/copy/index/loop
+            # Untrusted integer read (Parcel Read* / stream .read(&len) / memcpy(&len)) flowing into alloc/resize/copy/index/loop
             for pm in PARCEL_INT_READ_RE.finditer(body):
-                pvar = pm.group(1) or pm.group(2)
+                pvar = next((g for g in pm.groups() if g), None)
                 if not pvar:
                     continue
                 tail = body[pm.end() :]
@@ -503,10 +534,13 @@ def analyze_native_sinks(
                 um = use_re.search(tail)
                 if um:
                     between = tail[: um.start()]
-                    bound_re = re.compile(rf"\b{re.escape(pvar)}\s*(?:>|>=|<|<=)\s*(?:MAX_|kMax|[A-Z_]+_MAX|\d+)")
+                    # Only treat a real upper bound (>= 10 or named MAX/size/len/capacity) as a guard; ignore `var > 0` / `var >= 1`!
+                    bound_re = re.compile(
+                        rf"\b{re.escape(pvar)}\s*(?:>|>=|<|<=)\s*(?:MAX_|kMax|[A-Z_]+_MAX|[1-9]\d+|size\b|len\b|length\b|capacity\b|sizeof\b)"
+                    )
                     if not bound_re.search(between):
                         signals.append(f"parcel_unchecked_size_or_index:{pvar}")
-                        bonus += 40.0
+                        bonus += 45.0
                         break
 
             # Raw `this` captured in async lambda / thread / death-recipient callback (classic OpenHarmony UAF)
@@ -537,6 +571,16 @@ def analyze_native_sinks(
             if KERNEL_DRIVER_SINK_RE.search(body):
                 signals.append("kernel_or_hdf_driver_buffer_op")
                 bonus += 34.0
+
+            # Cross-module re-entrant virtual/callback invocation while iterating container (iterator invalidation UAF)
+            if REENTRANT_LOOP_CALLBACK_RE.search(body):
+                signals.append("reentrant_callback_in_container_loop")
+                bonus += 42.0
+
+            # Cross-module byte-vs-element unit mismatch: widening pointer cast alongside length/count/sample vars
+            if WIDENING_PTR_CAST_RE.search(body) and COUNT_OR_SIZE_VAR_RE.search(body):
+                signals.append("widening_ptr_cast_unit_mismatch_risk")
+                bonus += 36.0
 
             # ArkTS/JS -> C++ NAPI boundary entries performing concrete native unwrap/buffer/memory/cast work
             if NAPI_BRIDGE_ENTRY_RE.search(body) and NAPI_NATIVE_WORK_RE.search(body):
@@ -592,11 +636,15 @@ def analyze_native_sinks(
                 else:
                     continue
 
-            # Prioritize standard-system services over LiteOS-M/mini adaptation layers (mild downweight, never drop)
-            if rel_path.startswith("services/") or "/services/" in rel_path:
+            # Prioritize standard-system services/daemons over LiteOS-M/mini layers & client-side SDK/IPC proxies
+            if PROXY_OR_CLIENT_FILE_RE.search(rel_path):
+                bonus -= 28.0 if SDK_CLIENT_PATH_RE.search(rel_path) else 18.0
+            elif rel_path.startswith(("services/", "core/")) or "/services/" in rel_path or "/core/" in rel_path:
                 bonus += 10.0
             elif rel_path.startswith(("interfaces/", "frameworks/")) or "/frameworks/" in rel_path:
                 bonus += 4.0
+            elif SDK_CLIENT_PATH_RE.search(rel_path):
+                bonus -= 10.0
             if LITEOS_PATH_RE.search(rel_path):
                 bonus -= 10.0
 

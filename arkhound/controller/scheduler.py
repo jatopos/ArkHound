@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -427,6 +428,20 @@ class CyberneticScheduler:
                         finding.confidence = max(0.0, min(1.0, float(parsed["confidence"])))
                     except (TypeError, ValueError):
                         pass
+                # Programmatic grounding check on Falsifier's cited file:line proof evidence (zero-token)
+                if verdict == "SURVIVED":
+                    ev_items = parsed.get("disproof_or_proof_evidence") or []
+                    v_cnt, broken_refs = observer.verify_evidence_refs(ev_items, default_file=finding.file_path)
+                    if broken_refs:
+                        logger.warning(
+                            "[FALSIFY-VERIFY] %s cited %d broken ref(s) (verified=%d): %s",
+                            finding.finding_id,
+                            len(broken_refs),
+                            v_cnt,
+                            ", ".join(broken_refs[:4]),
+                        )
+                        penalty = 0.20 if (v_cnt == 0 and len(broken_refs) >= 2) else min(0.12, 0.05 * len(broken_refs))
+                        finding.confidence = round(max(0.10, finding.confidence - penalty), 2)
                 logger.info(
                     "[FALSIFY] %s %s %s:%d -> %s (conf=%.2f)",
                     finding.finding_id,
@@ -564,6 +579,7 @@ class CyberneticScheduler:
         target_new_findings: int | None = None,
         reexplore_covered: bool = False,
         advisory_cues: str = "",
+        deadline_monotonic: float | None = None,
     ) -> dict[str, Any]:
         """Drive the Active SLAM frontier via a continuous asyncio.Queue worker pool (zero batch barriers)."""
         fetch_limit = (max_nodes * 3) if (max_nodes is not None and mode == "onsite") else max_nodes
@@ -703,10 +719,12 @@ class CyberneticScheduler:
             async def _screen_pack(pack_spec: tuple[list[SurfaceNode], float, int]) -> None:
                 nonlocal batch_cleaned, processed
                 pack, clean_thresh, max_ln = pack_spec
-                if stop_event.is_set():
+                if stop_event.is_set() or (deadline_monotonic is not None and time.monotonic() >= deadline_monotonic):
+                    stop_event.set()
                     return
                 async with sem_bt:
-                    if stop_event.is_set():
+                    if stop_event.is_set() or (deadline_monotonic is not None and time.monotonic() >= deadline_monotonic):
+                        stop_event.set()
                         return
                     pfx = cluster_prefixes[(pack[0].repo, pack[0].module_group)]
                     try:
@@ -745,6 +763,11 @@ class CyberneticScheduler:
                     return
                 node, skip_triage = item
                 if stop_event.is_set():
+                    queue.task_done()
+                    continue
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    logger.info("[TIMEOUT] Reached soft challenge audit time budget; stopping cleanly to submit findings.")
+                    stop_event.set()
                     queue.task_done()
                     continue
                 pfx = cluster_prefixes[(node.repo, node.module_group)]

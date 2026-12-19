@@ -396,6 +396,14 @@ class OnsiteAutoLauncher:
             else:
                 logger.info("[ONSITE] Using already-decrypted source directory %s.", target_dir)
 
+        # If archive unpacked into a single non-git wrapper folder (e.g. `target/`), unwrap automatically
+        if target_dir.is_dir():
+            visible_children = [
+                p for p in target_dir.iterdir() if p.name != DECRYPT_MARKER_NAME and not p.name.startswith(".")
+            ]
+            if len(visible_children) == 1 and visible_children[0].is_dir() and not (visible_children[0] / ".git").exists():
+                target_dir = visible_children[0]
+
         self.cfg.ohos_source_root = target_dir
         clear_repo_index_cache()
         clear_code_files_cache()
@@ -413,7 +421,8 @@ class OnsiteAutoLauncher:
                 if any("service_contexts" in fn for fn in filenames):
                     self.cfg.sepolicy_root = cur.parent if cur.parent != target_dir else cur
                     break
-                if len(cur.parts) - root_depth >= 5:
+                has_git = ".git" in dirnames or (cur / ".git").exists()
+                if (has_git and "selinux" not in cur.name.lower()) or (len(cur.parts) - root_depth >= 5):
                     dirnames[:] = []
                     continue
                 dirnames[:] = [d for d in dirnames if d.lower() not in skip]
