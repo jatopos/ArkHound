@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from arkhound.infra.fs_walk import walk_repo_files
+
 SERVICE_CONTEXT_RE = re.compile(
     r"^\s*(\d+)\s+u:object_r:([A-Za-z0-9_]+):s0\b",
     re.MULTILINE,
@@ -69,19 +71,16 @@ class SelinuxPolicyIndex:
         if not sepolicy_root.exists():
             return index
 
-        # 1. Parse service_contexts files (SA ID -> SELinux service label)
-        for ctx_file in sepolicy_root.rglob("*service_contexts*"):
-            if not ctx_file.is_file():
-                continue
-            text = ctx_file.read_text(encoding="utf-8", errors="replace")
-            for sa_id, label in SERVICE_CONTEXT_RE.findall(text):
-                index.sa_id_to_label[sa_id] = label
-
+        # 1. Parse service_contexts & .te files in a single pruned directory walk
         te_texts: list[str] = []
-        for te_file in sepolicy_root.rglob("*.te"):
-            if not te_file.is_file():
-                continue
-            te_texts.append(te_file.read_text(encoding="utf-8", errors="replace"))
+        for path in walk_repo_files(sepolicy_root, include_tests=False):
+            fname = path.name
+            if "service_contexts" in fname:
+                text = path.read_text(encoding="utf-8", errors="replace")
+                for sa_id, label in SERVICE_CONTEXT_RE.findall(text):
+                    index.sa_id_to_label[sa_id] = label
+            elif path.suffix.lower() == ".te":
+                te_texts.append(path.read_text(encoding="utf-8", errors="replace"))
 
         # 2. Build attribute -> concrete types map (typeattribute & type declarations)
         for text in te_texts:

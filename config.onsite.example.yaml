@@ -1,0 +1,88 @@
+# ArkHound Onsite Finals Configuration Template (OpenHarmony CTF 2nd Finals)
+# Aligned with official onsite technical manual:
+# - Strict offline network whitelist (no external LLM APIs, no git fetch/clone)
+# - Unified Tsinghua LLM Gateway: http://openharmonyctf.tsinghua.edu.cn/
+# - Allowed models: glm-5.3, deepseek-v4-pro
+# - 16 GB RAM budget: conservative concurrency (4 workers)
+# - 5,000 CNY team quota (set conservative local ceiling e.g. 4800 CNY)
+#
+# Store your team gateway key in `.env` as `ONSITE_LLM_API_KEY=<team_key>` (never commit keys!).
+
+workspace_root: "./runs/onsite_finals"
+ohos_source_root: "~/openharmony_target"
+sepolicy_root: "~/openharmony_target/base/security/selinux_adapter"
+release_tag: "HEAD"
+upstream_ref: "HEAD"
+offline_mode: true
+
+# Leave `repos` empty or minimal; `compete-all` / `onsite-run` auto-infers every live challenge target.
+repos: []
+
+models:
+  tier1:
+    provider: "openai_compat"
+    model: "glm-5.3"
+    base_url: "http://openharmonyctf.tsinghua.edu.cn/v1"
+    api_key_envs: ["ONSITE_LLM_API_KEY", "LLM_GATEWAY_API_KEY", "OPENAI_API_KEY"]
+    # Calibrate unit prices in CNY per 1M tokens per onsite gateway billing table
+    input_cost_per_1m: 4.0
+    cached_input_cost_per_1m: 1.0
+    output_cost_per_1m: 16.0
+    max_tokens: 8192
+    temperature: 0.1
+    timeout_s: 150.0
+    thinking: "disabled"
+    supports_prompt_cache: false
+    supports_tool_choice_none: false
+  tier2:
+    provider: "openai_compat"
+    model: "glm-5.3"
+    base_url: "http://openharmonyctf.tsinghua.edu.cn/v1"
+    api_key_envs: ["ONSITE_LLM_API_KEY", "LLM_GATEWAY_API_KEY", "OPENAI_API_KEY"]
+    input_cost_per_1m: 4.0
+    cached_input_cost_per_1m: 1.0
+    output_cost_per_1m: 16.0
+    max_tokens: 8192
+    temperature: 0.1
+    timeout_s: 150.0
+    thinking: "disabled"
+    supports_prompt_cache: false
+    supports_tool_choice_none: false
+  tier3:
+    provider: "openai_compat"
+    model: "deepseek-v4-pro"
+    base_url: "http://openharmonyctf.tsinghua.edu.cn/v1"
+    api_key_envs: ["ONSITE_LLM_API_KEY", "LLM_GATEWAY_API_KEY", "OPENAI_API_KEY"]
+    input_cost_per_1m: 4.0
+    cached_input_cost_per_1m: 1.0
+    output_cost_per_1m: 16.0
+    max_tokens: 8192
+    temperature: 0.0
+    timeout_s: 150.0
+    thinking: "disabled"
+    supports_prompt_cache: false
+    supports_tool_choice_none: false
+
+budget:
+  budget_currency: "CNY"
+  max_total_budget: 4800.0
+  max_concurrency: 4
+  max_worker_turns: 10
+  max_context_chars: 120000
+  escalate_confidence_min: 0.45
+  escalate_confidence_max: 0.85
+  dispatch_interval_s: 0.05
+
+platform:
+  base_url: "https://thuctf.tsinghua.edu.cn/harmonyctf/"
+  cookie_jar: "~/.cache/harmony_ctf_platform/agent.cookies"
+  game_id: null
+  max_attempts_per_vuln: 10
+  safe_attempt_cap: 8
+  auto_submit: false
+  timeout_s: 20.0
+
+sanitizer:
+  forbidden_terms: []
+  strip_absolute_paths: true
+  strip_emails_and_phones: true

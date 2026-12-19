@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+_BASELINE_REF_CACHE: dict[tuple[str, str], str] = {}
 
 
 @dataclass(slots=True)
@@ -33,6 +36,8 @@ class ModelTierConfig:
     temperature: float = 0.1
     timeout_s: float = 120.0
     thinking: str = "auto"  # auto | enabled | disabled | hybrid (Anthropic reasoning-model control)
+    supports_prompt_cache: bool = True
+    supports_tool_choice_none: bool = True
 
     def resolve_api_keys(self) -> list[str]:
         keys: list[str] = []
@@ -46,11 +51,13 @@ class ModelTierConfig:
 @dataclass(slots=True)
 class BudgetConfig:
     max_total_usd: float = 100.0
+    budget_currency: str = "USD"  # USD | CNY
     max_concurrency: int = 4
     max_worker_turns: int = 14
     max_context_chars: int = 120_000
     escalate_confidence_min: float = 0.45
     escalate_confidence_max: float = 0.85
+    dispatch_interval_s: float = 0.10
 
 
 DEFAULT_COOKIE_JAR = Path.home() / ".cache" / "harmony_ctf_platform" / "agent.cookies"
@@ -104,6 +111,7 @@ class AppConfig:
     advisory_mirror_root: Path | None = None
     release_tag: str = "OpenHarmony-7.0-Release"
     upstream_ref: str = "origin/master"
+    offline_mode: bool = False
     repos: list[RepoTarget] = field(default_factory=lambda: list(DEFAULT_FINALS_REPOS))
     tier1: ModelTierConfig = field(default_factory=ModelTierConfig)
     tier2: ModelTierConfig = field(default_factory=ModelTierConfig)
@@ -159,7 +167,47 @@ class AppConfig:
         for repo in self.repos:
             if repo.name == repo_name and repo.baseline_ref:
                 return repo.baseline_ref
+        git_root = self.resolve_git_repo_path(repo_name)
+        if not (git_root / ".git").exists():
+            return self.release_tag
+        cache_key = (str(git_root.resolve()), self.release_tag)
+        cached = _BASELINE_REF_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        env = dict(os.environ)
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        try:
+            chk = subprocess.run(
+                ["git", "-C", str(git_root), "rev-parse", "--verify", f"{self.release_tag}^{{commit}}"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=5,
+                check=False,
+            )
+            if chk.returncode == 0:
+                _BASELINE_REF_CACHE[cache_key] = self.release_tag
+                return self.release_tag
+            head_chk = subprocess.run(
+                ["git", "-C", str(git_root), "rev-parse", "--verify", "HEAD^{commit}"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=5,
+                check=False,
+            )
+            if head_chk.returncode == 0 and head_chk.stdout.strip():
+                resolved = head_chk.stdout.strip()
+                _BASELINE_REF_CACHE[cache_key] = resolved
+                return resolved
+        except (OSError, subprocess.SubprocessError):
+            pass
         return self.release_tag
+
+    def is_offline_mode(self) -> bool:
+        if self.offline_mode:
+            return True
+        return os.environ.get("ARKHOUND_OFFLINE_MODE", "").strip().lower() in {"1", "true", "yes"}
 
     def resolve_repo_subdir(self, repo_name: str) -> str | None:
         for repo in self.repos:
@@ -189,6 +237,8 @@ def _parse_tier(raw: dict[str, Any] | None, fallback: ModelTierConfig) -> ModelT
         temperature=float(raw.get("temperature", fallback.temperature)),
         timeout_s=float(raw.get("timeout_s", fallback.timeout_s)),
         thinking=str(raw.get("thinking", fallback.thinking)).strip().lower() or "auto",
+        supports_prompt_cache=bool(raw.get("supports_prompt_cache", fallback.supports_prompt_cache)),
+        supports_tool_choice_none=bool(raw.get("supports_tool_choice_none", fallback.supports_tool_choice_none)),
     )
 
 
@@ -238,6 +288,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         cfg.advisory_mirror_root = Path(data["advisory_mirror_root"])
     cfg.release_tag = str(data.get("release_tag", cfg.release_tag))
     cfg.upstream_ref = str(data.get("upstream_ref", cfg.upstream_ref))
+    cfg.offline_mode = bool(data.get("offline_mode", cfg.offline_mode))
 
     if "repos" in data and isinstance(data["repos"], list):
         cfg.repos = [
@@ -259,13 +310,16 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     cfg.tier3 = _parse_tier(models_raw.get("tier3"), cfg.tier3)
 
     if b := data.get("budget"):
+        raw_max_total = b.get("max_total_budget", b.get("max_total_usd", cfg.budget.max_total_usd))
         cfg.budget = BudgetConfig(
-            max_total_usd=float(b.get("max_total_usd", cfg.budget.max_total_usd)),
+            max_total_usd=float(raw_max_total),
+            budget_currency=str(b.get("budget_currency", cfg.budget.budget_currency)).strip().upper() or "USD",
             max_concurrency=int(b.get("max_concurrency", cfg.budget.max_concurrency)),
             max_worker_turns=int(b.get("max_worker_turns", cfg.budget.max_worker_turns)),
             max_context_chars=int(b.get("max_context_chars", cfg.budget.max_context_chars)),
             escalate_confidence_min=float(b.get("escalate_confidence_min", cfg.budget.escalate_confidence_min)),
             escalate_confidence_max=float(b.get("escalate_confidence_max", cfg.budget.escalate_confidence_max)),
+            dispatch_interval_s=float(b.get("dispatch_interval_s", cfg.budget.dispatch_interval_s)),
         )
 
     if p := data.get("platform"):

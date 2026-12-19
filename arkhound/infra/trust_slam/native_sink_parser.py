@@ -11,8 +11,54 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from arkhound.infra.fs_walk import CPP_SRC_EXTS, HEADER_EXTS, JS_TS_EXTS, RUST_EXTS, walk_repo_files
+
 from .ipc_stub_parser import _find_matching_brace, _offset_to_line
-from .net_media_parser import GenericEntryInfo, _iter_source_files
+from .net_media_parser import GenericEntryInfo
+
+INLINE_HEADER_FUNC_RE = re.compile(
+    r"^[ \t]{2,8}(?:(?:static|inline|virtual|constexpr)\s+)*"
+    r"(?:[\w:<>&*,]+[ \t]+)+?"
+    r"([A-Za-z_]\w*)[ \t]*"
+    r"\(([^;{}]{0,600})\)[ \t]*(?:const[ \t]*)?(?:override[ \t]*)?(?:\r?\n[ \t]*)?\{",
+    re.MULTILINE,
+)
+
+# Kernel / HDF driver high-risk sinks (works on kernel/drivers/third_party pure C repos)
+KERNEL_DRIVER_SINK_RE = re.compile(
+    r"\b(?:copy_from_user|copy_to_user|__copy_from_user|HdfSbufReadBuffer|HdfSbufReadString|"
+    r"HdfSbufReadUint32|HdfSbufReadInt32|HdfIoService|kmalloc|kzalloc|vmalloc|kvmalloc|OsalMemCalloc|OsalMemAlloc)\s*\("
+)
+
+# Multi-language sink extractors (Rust `.rs` & ArkTS/TS/JS `.ets/.ts/.js`)
+RUST_FN_RE = re.compile(
+    r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s+([A-Za-z_]\w*)[^{;]{0,300}\{" ,
+    re.MULTILINE,
+)
+RUST_UNSAFE_SINK_RE = re.compile(
+    r"\b(?:unsafe\s*\{|from_raw_parts|from_raw_parts_mut|transmute|get_unchecked|get_unchecked_mut|"
+    r"copy_nonoverlapping|offset\s*\(|add\s*\(|as\s*\*(?:mut|const)|Box::from_raw|CStr::from_ptr)\b"
+)
+JS_FN_RE = re.compile(
+    r"^[ \t]*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+    r"(?:function\s+([A-Za-z_$][\w$]*)\s*\(|(?:public|private|protected|static)?\s*([A-Za-z_$][\w$]*)\s*\([^;{}]{0,200}\)\s*(?::[^{;]+)?\{)",
+    re.MULTILINE,
+)
+JS_SINK_RE = re.compile(
+    r"\b(?:eval|Function|innerHTML|outerHTML|dangerouslySetInnerHTML|execSync|spawnSync|child_process|"
+    r"loadUrl|runJavaScript|postMessage|JSON\.parse|fs\.open|fs\.unlink|fileIo\.open|want\.uri)\b"
+)
+
+# nlohmann::json unchecked `.at(...)` / `.get<T>()` under `-fno-exceptions` -> std::abort() DoS
+NLOHMANN_JSON_HINT_RE = re.compile(r"\b(?:nlohmann::json|jsonObject|jsonBuf|jsonData|\.contains\s*\()")
+NLOHMANN_JSON_ACCESS_RE = re.compile(r"(?:\.at\s*\(\s*[^)\n]{1,80}\)|\.get\s*<\s*(?:std::)?(?:string|int\w*|uint\w*|bool|double|float)\s*>\s*\(\s*\))")
+NLOHMANN_TYPE_CHECK_RE = re.compile(r"\.is_(?:string|number|number_integer|number_unsigned|boolean|array|object|primitive)\s*\(")
+
+# Untrusted integer/JSON field passed directly as a POSIX file descriptor into lseek/read/pread/fstat
+FD_CONSUME_RE = re.compile(r"\b(?:lseek|lseek64|pread|pread64|fstat|read)\s*\(")
+UNTRUSTED_INT_SOURCE_RE = re.compile(
+    r"(?:\bRead(?:Int32|Uint32|Int64)\s*\(|\bcJSON_GetObjectItem\b|\.get\s*<\s*int|\.at\s*\(|\bstoi\s*\(|\batoi\s*\()"
+)
 
 CPP_KEYWORDS = frozenset(
     {
@@ -84,12 +130,33 @@ FD_OPEN_RE = re.compile(r"\b(socketpair|socket|open|openat|dup|dup2|CreateFd)\s*
 DIV_VAR_RE = re.compile(r"(?<!/)/\s*([A-Za-z_]\w*)\b(?!/)")
 PARCEL_INT_READ_RE = re.compile(
     r"(?:\b([A-Za-z_]\w*)\s*=\s*[\w>.]+\s*Read(?:Int32|Uint32|Int64|Uint64|Int16|Uint16)\s*\("
-    r"|\bRead(?:Int32|Uint32|Int64|Uint64|Int16|Uint16)\s*\(\s*([A-Za-z_]\w*)\s*\))"
+    r"|\bRead(?:Int32|Uint32|Int64|Uint64|Int16|Uint16)\s*\(\s*([A-Za-z_]\w*)\s*\)"
+    r"|\.(?:read|ReadBuffer|ReadRawData)\s*\([^;\n]*&\s*([A-Za-z_]\w*)\b"
+    r"|\b(?:memcpy|memcpy_s)\s*\(\s*&\s*([A-Za-z_]\w*)\s*,)"
 )
+PROXY_OR_CLIENT_FILE_RE = re.compile(
+    r"(?:^|/)(?:[^/]*_proxy(?:_[a-z0-9]+)*\.(?:c|cc|cpp|cxx|h|hpp)|[^/]*proxy\.cpp|"
+    r"[^/]*_client(?:_stub|_proxy)?(?:_[a-z0-9]+)*\.(?:c|cc|cpp|cxx|h|hpp)|"
+    r"[^/]*client_stub\.(?:c|cc|cpp|cxx|h|hpp))$",
+    re.IGNORECASE,
+)
+SDK_CLIENT_PATH_RE = re.compile(r"(?:^|/)(?:sdk|client)(?:/|$)", re.IGNORECASE)
 ASYNC_RAW_THIS_RE = re.compile(
     r"\b(?:PostTask|PostDelayTask|PostSyncTask|std::thread|Submit|Async|AddDeathRecipient|SetCallback|RegisterCallback)\b"
     r"[^;]{0,180}\[(?:=|&|[^\]\n]*,)?\s*this\b"
 )
+# Cross-module re-entrant callback inside container iteration (iterator invalidation / UAF)
+REENTRANT_LOOP_CALLBACK_RE = re.compile(
+    r"\bfor\s*\([^;{}]{0,140}\b(?:listeners?|observers?|callbacks?|handlers?|sessions?|clients?|GetListeners|GetObservers|GetCallbacks)\b[^{]*\{[^}]{0,400}"
+    r"(?:->|\.)\s*(?:On[A-Z]\w*|Notify\w*|Callback\w*|Handle\w*|Trigger\w*|Invoke\w*)\s*\(",
+    re.DOTALL,
+)
+# Cross-module byte-vs-element unit mismatch: widening typed pointer cast alongside count/size/len/sample vars
+WIDENING_PTR_CAST_RE = re.compile(
+    r"(?:reinterpret_cast\s*<\s*(?:const\s+)?(?:u?int(?:16|32|64)_t|float|double|char16_t|char32_t|wchar_t)\s*\*>"
+    r"|\(\s*(?:const\s+)?(?:u?int(?:16|32|64)_t|float|double)\s*\*\s*\))"
+)
+COUNT_OR_SIZE_VAR_RE = re.compile(r"(?:size|len|length|count|samples?|frames?|stride|bytes?|capacity|cap)\b", re.IGNORECASE)
 
 LOCK_GUARD_RE = re.compile(
     r"\b(?:std::)?(?:lock_guard|unique_lock|shared_lock|scoped_lock)\s*<[^>]+>\s+\w+\s*\(\s*([A-Za-z_]\w*)"
@@ -193,23 +260,33 @@ def _find_unchecked_alloc_deref(body: str) -> list[str]:
     return sorted(set(hits))
 
 
+def _iter_sink_files(scan_root: Path) -> list[Path]:
+    """Iterate C/C++ implementation sources AND implementation headers using pruned os.walk."""
+    return walk_repo_files(scan_root, exts=(CPP_SRC_EXTS | HEADER_EXTS), include_tests=False)
+
+
 def analyze_native_sinks(
     repo_root: Path,
     *,
     subdir: str | None = None,
     archetype: str = "NATIVE_SINK",
     exclude_symbols: set[tuple[str, str]] | None = None,
+    src_files: list[Path] | None = None,
 ) -> list[GenericEntryInfo]:
-    """Scan C/C++ functions for concrete memory/pointer/lifecycle risk signals at zero LLM cost."""
+    """Scan C/C++ functions (including inline header implementations) for concrete memory/pointer/lifecycle risk signals."""
     scan_root = (repo_root / subdir) if subdir else repo_root
-    if not scan_root.exists():
+    if src_files is None and not scan_root.exists():
         return []
 
     excluded = exclude_symbols or set()
     entries: list[GenericEntryInfo] = []
+    files_to_scan = src_files if src_files is not None else _iter_sink_files(scan_root)
 
-    for src_file in _iter_source_files(scan_root):
+    for src_file in files_to_scan:
         text = src_file.read_text(encoding="utf-8", errors="replace")
+        is_header = src_file.suffix.lower() in HEADER_EXTS
+        if is_header and "{" not in text:
+            continue
         rel_path = src_file.relative_to(repo_root).as_posix()
         smart_ptr_vars = set(SMART_PTR_VAR_RE.findall(text))
         atomic_vars = _collect_atomic_vars(repo_root, src_file)
@@ -221,18 +298,36 @@ def analyze_native_sinks(
         var_locked_funcs: dict[str, set[str]] = {}
         var_locked_count: dict[str, int] = {}
         var_unlocked_count: dict[str, int] = {}
+        seen_starts: set[int] = set()
 
-        for m in FUNC_DEF_RE.finditer(text):
+        func_matches = list(FUNC_DEF_RE.finditer(text))
+        if is_header:
+            func_matches.extend(INLINE_HEADER_FUNC_RE.finditer(text))
+
+        for m in func_matches:
+            matched_hdr = m.group(0).lstrip()
+            # Reject C++ constructor member-initializer lists (`: member_(arg) {` or `, member_(arg) {`)
+            if matched_hdr.startswith((":", ",")):
+                continue
             symbol = m.group(1)
             short_name = symbol.split("::")[-1]
-            if short_name in CPP_KEYWORDS:
+            if short_name in CPP_KEYWORDS or short_name.endswith("_"):
+                continue
+            # Also reject constructor initializer lines (but NEVER C++ access specifiers `public:` / `private:` / `protected:`)
+            pre_chunk = text[max(0, m.start() - 220) : m.start()].rstrip()
+            if pre_chunk.endswith(",") or (
+                pre_chunk.endswith(":") and not re.search(r"\b(?:public|private|protected)\s*:$", pre_chunk)
+            ):
                 continue
             open_brace = m.end() - 1
             close_brace = _find_matching_brace(text, open_brace)
             start_line = _offset_to_line(text, m.start())
+            if start_line in seen_starts:
+                continue
             end_line = _offset_to_line(text, close_brace)
             if end_line - start_line < 3:
                 continue
+            seen_starts.add(start_line)
             body = text[open_brace : close_brace + 1]
             held_locks = _extract_held_locks(body)
             mutated = _extract_mutated_members(body) - atomic_vars
@@ -352,9 +447,9 @@ def analyze_native_sinks(
                     bonus += 45.0
                     break
 
-            # Parcel integer read (both `v = ReadUint32()` and by-ref `ReadUint32(v)`) flowing into alloc/resize/copy/index/loop
+            # Untrusted integer read (Parcel Read* / stream .read(&len) / memcpy(&len)) flowing into alloc/resize/copy/index/loop
             for pm in PARCEL_INT_READ_RE.finditer(body):
-                pvar = pm.group(1) or pm.group(2)
+                pvar = next((g for g in pm.groups() if g), None)
                 if not pvar:
                     continue
                 tail = body[pm.end() :]
@@ -366,16 +461,53 @@ def analyze_native_sinks(
                 um = use_re.search(tail)
                 if um:
                     between = tail[: um.start()]
-                    bound_re = re.compile(rf"\b{re.escape(pvar)}\s*(?:>|>=|<|<=)\s*(?:MAX_|kMax|[A-Z_]+_MAX|\d+)")
+                    # Only treat a real upper bound (>= 10 or named MAX/size/len/capacity) as a guard; ignore `var > 0` / `var >= 1`!
+                    bound_re = re.compile(
+                        rf"\b{re.escape(pvar)}\s*(?:>|>=|<|<=)\s*(?:MAX_|kMax|[A-Z_]+_MAX|[1-9]\d+|size\b|len\b|length\b|capacity\b|sizeof\b)"
+                    )
                     if not bound_re.search(between):
                         signals.append(f"parcel_unchecked_size_or_index:{pvar}")
-                        bonus += 40.0
+                        bonus += 45.0
                         break
 
             # Raw `this` captured in async lambda / thread / death-recipient callback (classic OpenHarmony UAF)
             if ASYNC_RAW_THIS_RE.search(body) and "weak_from_this" not in body and "wptr<" not in body:
                 signals.append("async_raw_this_capture")
                 bonus += 35.0
+
+            # nlohmann::json unchecked `.at()` / `.get<T>()` without type check -> std::abort() under -fno-exceptions
+            if (
+                NLOHMANN_JSON_HINT_RE.search(body)
+                and NLOHMANN_JSON_ACCESS_RE.search(body)
+                and not NLOHMANN_TYPE_CHECK_RE.search(body)
+                and "try {" not in body
+            ):
+                signals.append("nlohmann_json_unchecked_type_abort")
+                bonus += 38.0
+
+            # Untrusted integer/JSON field passed directly as a POSIX fd (arbitrary fd read/lseek confused deputy)
+            if (
+                FD_CONSUME_RE.search(body)
+                and UNTRUSTED_INT_SOURCE_RE.search(body)
+                and "ReadFileDescriptor" not in body
+            ):
+                signals.append("untrusted_int_as_fd")
+                bonus += 36.0
+
+            # Kernel / HDF driver untrusted user buffer & memory ops (C kernel/driver repos)
+            if KERNEL_DRIVER_SINK_RE.search(body):
+                signals.append("kernel_or_hdf_driver_buffer_op")
+                bonus += 34.0
+
+            # Cross-module re-entrant virtual/callback invocation while iterating container (iterator invalidation UAF)
+            if REENTRANT_LOOP_CALLBACK_RE.search(body):
+                signals.append("reentrant_callback_in_container_loop")
+                bonus += 42.0
+
+            # Cross-module byte-vs-element unit mismatch: widening pointer cast alongside length/count/sample vars
+            if WIDENING_PTR_CAST_RE.search(body) and COUNT_OR_SIZE_VAR_RE.search(body):
+                signals.append("widening_ptr_cast_unit_mismatch_risk")
+                bonus += 36.0
 
             if not signals:
                 # For ENGINE_SUBDIR, keep non-trivial parser/builtin/runtime functions with safe-copy ops
@@ -385,13 +517,19 @@ def analyze_native_sinks(
                 else:
                     continue
 
-            # Prioritize standard-system services over LiteOS-M/mini adaptation layers
-            if rel_path.startswith("services/") or "/services/" in rel_path:
+            # Prioritize standard-system services/daemons over LiteOS-M/mini layers & client-side SDK/IPC proxies
+            if PROXY_OR_CLIENT_FILE_RE.search(rel_path):
+                bonus -= 35.0 if SDK_CLIENT_PATH_RE.search(rel_path) else 22.0
+            elif rel_path.startswith(("services/", "core/")) or "/services/" in rel_path or "/core/" in rel_path:
                 bonus += 10.0
             elif rel_path.startswith(("interfaces/", "frameworks/")) or "/frameworks/" in rel_path:
                 bonus += 4.0
+            elif SDK_CLIENT_PATH_RE.search(rel_path):
+                bonus -= 12.0
             if LITEOS_PATH_RE.search(rel_path):
                 bonus -= 25.0
+            if bonus < 15.0:
+                continue
 
             entries.append(
                 GenericEntryInfo(
@@ -405,4 +543,74 @@ def analyze_native_sinks(
                 )
             )
 
+    return entries
+
+
+def analyze_multilang_sinks(
+    repo_root: Path,
+    *,
+    rust_files: list[Path] | None = None,
+    js_ts_files: list[Path] | None = None,
+    archetype: str = "NATIVE_SINK",
+) -> list[GenericEntryInfo]:
+    """Extract high-signal functions from Rust (`.rs`) and ArkTS/TS/JS (`.ets/.ts/.js`) source files."""
+    entries: list[GenericEntryInfo] = []
+    rs_list = rust_files if rust_files is not None else walk_repo_files(repo_root, exts=RUST_EXTS, include_tests=False)
+    for rs_file in rs_list:
+        text = rs_file.read_text(encoding="utf-8", errors="replace")
+        rel_path = rs_file.relative_to(repo_root).as_posix()
+        for m in RUST_FN_RE.finditer(text):
+            sym = m.group(1)
+            open_b = m.end() - 1
+            close_b = _find_matching_brace(text, open_b)
+            sl = _offset_to_line(text, m.start())
+            el = _offset_to_line(text, close_b)
+            if el - sl < 3:
+                continue
+            body = text[open_b : close_b + 1]
+            hits = sorted(set(RUST_UNSAFE_SINK_RE.findall(body)))
+            if not hits:
+                continue
+            entries.append(
+                GenericEntryInfo(
+                    file_path=rel_path,
+                    symbol=sym,
+                    start_line=sl,
+                    end_line=el,
+                    archetype=archetype,
+                    risk_signals=[f"rust_unsafe:{','.join(hits[:4])}"],
+                    score_bonus=62.0 if "unsafe" in m.group(0) else 54.0,
+                )
+            )
+
+    js_list = js_ts_files if js_ts_files is not None else walk_repo_files(repo_root, exts=JS_TS_EXTS, include_tests=False)
+    js_skip = {"if", "for", "while", "switch", "catch", "constructor"}
+    for js_file in js_list:
+        text = js_file.read_text(encoding="utf-8", errors="replace")
+        rel_path = js_file.relative_to(repo_root).as_posix()
+        for m in JS_FN_RE.finditer(text):
+            sym = m.group(1) or m.group(2) or ""
+            if not sym or sym in js_skip:
+                continue
+            open_b = m.end() - 1
+            close_b = _find_matching_brace(text, open_b)
+            sl = _offset_to_line(text, m.start())
+            el = _offset_to_line(text, close_b)
+            if el - sl < 3:
+                continue
+            body = text[open_b : close_b + 1]
+            hits = sorted(set(JS_SINK_RE.findall(body)))
+            if not hits:
+                continue
+            entries.append(
+                GenericEntryInfo(
+                    file_path=rel_path,
+                    symbol=sym,
+                    start_line=sl,
+                    end_line=el,
+                    archetype=archetype,
+                    risk_signals=[f"ets_js_sink:{','.join(hits[:4])}"],
+                    score_bonus=50.0,
+                )
+            )
     return entries

@@ -15,9 +15,11 @@ import asyncio
 import itertools
 import json
 import random
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 from arkhound.config import AppConfig, BudgetConfig, ModelTierConfig
 from arkhound.controller.state_db import StateDB
@@ -51,17 +53,31 @@ class VOIModelRouter:
         self._pace_lock: asyncio.Lock | None = None
         self._last_dispatch_ts: float = 0.0
         self._rate_limit_until: float = 0.0
+        self._audit_log_lock = threading.Lock()
+
+    def _append_llm_audit_log(self, event: dict[str, Any]) -> None:
+        """Persist complete LLM interaction records for post-contest audit compliance."""
+        try:
+            self.cfg.logs_dir.mkdir(parents=True, exist_ok=True)
+            log_path = self.cfg.logs_dir / "llm_audit.jsonl"
+            line = json.dumps(event, ensure_ascii=False) + "\n"
+            with self._audit_log_lock:
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
+        except OSError:
+            pass
 
     def _get_pace_lock(self) -> asyncio.Lock:
         if self._pace_lock is None:
             self._pace_lock = asyncio.Lock()
         return self._pace_lock
 
-    async def _wait_pacing_slot(self, min_interval_s: float = 0.25) -> None:
+    async def _wait_pacing_slot(self, min_interval_s: float | None = None) -> None:
         """Stagger concurrent dispatches and honor shared 429 cooldowns to avoid thundering-herd rate limits."""
+        interval = self.cfg.budget.dispatch_interval_s if min_interval_s is None else min_interval_s
         async with self._get_pace_lock():
             now = time.monotonic()
-            target_ts = max(self._rate_limit_until, self._last_dispatch_ts + min_interval_s)
+            target_ts = max(self._rate_limit_until, self._last_dispatch_ts + max(0.0, interval))
             if target_ts > now:
                 await asyncio.sleep(target_ts - now)
             self._last_dispatch_ts = time.monotonic()
@@ -137,8 +153,9 @@ class VOIModelRouter:
         max_retries: int = 3,
     ) -> LLMResponse:
         if self.db.get_total_spend_usd() >= self.cfg.budget.max_total_usd:
+            cur = self.cfg.budget.budget_currency
             raise BudgetExceededError(
-                f"Configured budget ceiling (${self.cfg.budget.max_total_usd:.2f}) reached."
+                f"Configured budget ceiling ({self.cfg.budget.max_total_usd:.2f} {cur}) reached."
             )
 
         tier_cfg = self.cfg.get_tier_config(tier)
@@ -190,6 +207,27 @@ class VOIModelRouter:
                     output_tokens=out_tok,
                     cost_usd=cost,
                     latency_ms=latency_ms,
+                )
+                self._append_llm_audit_log(
+                    {
+                        "ts": time.time(),
+                        "worker_session": worker_session,
+                        "pattern": pattern,
+                        "repo": repo,
+                        "tier": tier,
+                        "provider": tier_cfg.provider,
+                        "model": tier_cfg.model,
+                        "input_tokens": in_tok,
+                        "cached_tokens": cache_tok,
+                        "output_tokens": out_tok,
+                        "cost": round(cost, 6),
+                        "currency": self.cfg.budget.budget_currency,
+                        "latency_ms": latency_ms,
+                        "messages_count": len(messages),
+                        "last_user_preview": str(messages[-1].get("content") or "")[:1500] if messages else "",
+                        "response_text": text,
+                        "tool_calls": [{"name": tc.get("name"), "args": tc.get("args")} for tc in parsed_tools],
+                    }
                 )
                 return LLMResponse(
                     text=text,
@@ -244,7 +282,12 @@ class VOIModelRouter:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | None = None,
     ) -> tuple[str, int, int, int, list[dict[str, Any]]]:
-        url = f"{tier_cfg.base_url.rstrip('/')}/chat/completions"
+        base = tier_cfg.base_url.rstrip("/")
+        parsed_url = urlparse(base)
+        if not parsed_url.path or parsed_url.path == "/":
+            url = f"{base}/v1/chat/completions"
+        else:
+            url = f"{base}/chat/completions"
         full_system = system_prompt if not cached_prefix else f"{system_prompt}\n\n{cached_prefix}"
         payload: dict[str, Any] = {
             "model": tier_cfg.model,
@@ -252,7 +295,7 @@ class VOIModelRouter:
             "max_tokens": tier_cfg.max_tokens,
             "messages": [{"role": "system", "content": full_system}, *messages],
         }
-        if tools:
+        if tools and not (tool_choice == "none" and not tier_cfg.supports_tool_choice_none):
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice or "auto"
         resp = await self._get_client().post(
@@ -265,6 +308,8 @@ class VOIModelRouter:
         data = resp.json()
         msg = data["choices"][0]["message"]
         text = str(msg.get("content") or "")
+        if not text and msg.get("reasoning_content"):
+            text = str(msg.get("reasoning_content") or "")
         raw_tcs = msg.get("tool_calls") or []
         parsed_tools: list[dict[str, Any]] = []
         for tc in raw_tcs:
@@ -404,24 +449,24 @@ class VOIModelRouter:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | None = None,
     ) -> tuple[str, int, int, int, list[dict[str, Any]]]:
-        url = f"{tier_cfg.base_url.rstrip('/')}/v1/messages"
+        base = tier_cfg.base_url.rstrip("/")
+        url = f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages"
+        use_cache = bool(tier_cfg.supports_prompt_cache)
         system_blocks: list[dict[str, Any]] = [{"type": "text", "text": system_prompt}]
         if cached_prefix:
-            system_blocks.append(
-                {
-                    "type": "text",
-                    "text": cached_prefix,
-                    "cache_control": {"type": "ephemeral"},
-                }
-            )
+            blk: dict[str, Any] = {"type": "text", "text": cached_prefix}
+            if use_cache:
+                blk["cache_control"] = {"type": "ephemeral"}
+            system_blocks.append(blk)
         ant_messages = self._to_anthropic_messages(messages)
-        # Rolling multi-turn prompt cache breakpoint on the latest user turn so turns 1..k-1 stay KV-cached
-        for msg in reversed(ant_messages):
-            if msg.get("role") == "user":
-                content = msg.get("content")
-                if isinstance(content, list) and content and isinstance(content[-1], dict):
-                    content[-1] = {**content[-1], "cache_control": {"type": "ephemeral"}}
-                break
+        if use_cache:
+            # Rolling multi-turn prompt cache breakpoint on the latest user turn so turns 1..k-1 stay KV-cached
+            for msg in reversed(ant_messages):
+                if msg.get("role") == "user":
+                    content = msg.get("content")
+                    if isinstance(content, list) and content and isinstance(content[-1], dict):
+                        content[-1] = {**content[-1], "cache_control": {"type": "ephemeral"}}
+                    break
         payload: dict[str, Any] = {
             "model": tier_cfg.model,
             "max_tokens": tier_cfg.max_tokens,
@@ -434,7 +479,7 @@ class VOIModelRouter:
         elif tier_cfg.thinking == "hybrid" and tools and tool_choice != "none":
             # Fast tool-gathering turns skip extended thinking; final no-tool verdict turns use full reasoning!
             payload["thinking"] = {"type": "disabled"}
-        if tools:
+        if tools and not (tool_choice == "none" and not tier_cfg.supports_tool_choice_none):
             ant_tools = self._to_anthropic_tools(tools)
             if ant_tools:
                 payload["tools"] = ant_tools
@@ -442,16 +487,55 @@ class VOIModelRouter:
                     payload["tool_choice"] = {"type": "none"}
                 else:
                     payload["tool_choice"] = {"type": "auto"}
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
         resp = await self._get_client().post(
             url,
-            headers={
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
+            headers=headers,
             json=payload,
             timeout=tier_cfg.timeout_s,
         )
+        # Graceful HTTP 400 fallback for strict Anthropic-compatible gateways that reject optional fields
+        if resp.status_code == 400 and (
+            use_cache or "thinking" in payload or (tool_choice == "none" and "tools" in payload)
+        ):
+            clean_sys = [{k: v for k, v in b.items() if k != "cache_control"} for b in system_blocks]
+            clean_msgs: list[dict[str, Any]] = []
+            for m in ant_messages:
+                c = m.get("content")
+                if isinstance(c, list):
+                    clean_msgs.append(
+                        {
+                            **m,
+                            "content": [
+                                {k: v for k, v in blk.items() if k != "cache_control"} if isinstance(blk, dict) else blk
+                                for blk in c
+                            ],
+                        }
+                    )
+                else:
+                    clean_msgs.append(m)
+            fallback_payload: dict[str, Any] = {
+                "model": tier_cfg.model,
+                "max_tokens": tier_cfg.max_tokens,
+                "temperature": tier_cfg.temperature,
+                "system": clean_sys,
+                "messages": clean_msgs,
+            }
+            if tools and tool_choice != "none":
+                ant_tools = self._to_anthropic_tools(tools)
+                if ant_tools:
+                    fallback_payload["tools"] = ant_tools
+                    fallback_payload["tool_choice"] = {"type": "auto"}
+            resp = await self._get_client().post(
+                url,
+                headers=headers,
+                json=fallback_payload,
+                timeout=tier_cfg.timeout_s,
+            )
         resp.raise_for_status()
         data = resp.json()
         blocks = data.get("content") or []

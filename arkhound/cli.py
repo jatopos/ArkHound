@@ -14,6 +14,7 @@ from arkhound.config import RepoTarget, load_config
 from arkhound.controller import (
     CompetitionOrchestrator,
     CyberneticScheduler,
+    OnsiteAutoLauncher,
     PortfolioOptimizer,
     StateDB,
     TrustChainAnalyzer,
@@ -24,7 +25,7 @@ from arkhound.eval import evaluate_nday_benchmark, render_stats_html, render_sta
 from arkhound.harness import VOIModelRouter
 from arkhound.harness.patterns import build_sem_bisect_prompt
 from arkhound.infra.git_archaeology import AdvisoryMirror, SemBisectEngine, ensure_git_repo_ready
-from arkhound.infra.trust_slam import TrustSlamCartographer
+from arkhound.infra.trust_slam import TrustSlamCartographer, partition_repo_into_shards
 
 
 def _cmd_map(args: argparse.Namespace) -> int:
@@ -176,23 +177,29 @@ def _cmd_compete(args: argparse.Namespace) -> int:
 
     async def _run() -> None:
         router = VOIModelRouter(cfg, db)
-        orch = CompetitionOrchestrator(cfg, db, router)
+        watchdog = ZeroStrategyWatchdog(db, max_restarts=args.max_restarts)
         try:
-            res = await orch.solve_challenge(
-                game_id=game_id,
-                challenge_id=args.challenge_id,
-                target=target,
-                max_nodes=args.max_nodes,
-                min_priority=args.min_priority,
-                dry_run=not args.live,
-                variant_hunt=args.variant_hunt,
-                allow_cooldown=args.allow_cooldown,
-                target_new_findings=args.target_new_findings or None,
-                reexplore_covered=bool(args.reexplore_covered),
-            )
-            print(json.dumps(res, ensure_ascii=False, indent=2))
+            async def _task() -> None:
+                orch = CompetitionOrchestrator(cfg, db, router)
+                try:
+                    res = await orch.solve_challenge(
+                        game_id=game_id,
+                        challenge_id=args.challenge_id,
+                        target=target,
+                        max_nodes=args.max_nodes,
+                        min_priority=args.min_priority,
+                        dry_run=not args.live,
+                        variant_hunt=args.variant_hunt,
+                        allow_cooldown=args.allow_cooldown,
+                        target_new_findings=args.target_new_findings or None,
+                        reexplore_covered=bool(args.reexplore_covered),
+                    )
+                    print(json.dumps(res, ensure_ascii=False, indent=2))
+                finally:
+                    await orch.aclose()
+
+            await watchdog.supervise(f"compete_{game_id}_{args.challenge_id}", _task)
         finally:
-            await orch.aclose()
             await router.aclose()
 
     try:
@@ -218,21 +225,76 @@ def _cmd_compete_all(args: argparse.Namespace) -> int:
 
     async def _run() -> None:
         router = VOIModelRouter(cfg, db)
-        orch = CompetitionOrchestrator(cfg, db, router)
+        watchdog = ZeroStrategyWatchdog(db, max_restarts=args.max_restarts)
         try:
-            res = await orch.solve_all_challenges(
+            async def _task() -> None:
+                orch = CompetitionOrchestrator(cfg, db, router)
+                try:
+                    res = await orch.solve_all_challenges(
+                        game_id=game_id,
+                        max_nodes_per_challenge=args.max_nodes,
+                        min_priority=args.min_priority,
+                        dry_run=not args.live,
+                        variant_hunt=args.variant_hunt,
+                        include_solved=args.include_solved,
+                        max_challenges=args.max_challenges,
+                        allow_cooldown=args.allow_cooldown,
+                        max_waves=args.max_waves,
+                    )
+                    print(json.dumps(res, ensure_ascii=False, indent=2))
+                finally:
+                    await orch.aclose()
+
+            await watchdog.supervise(f"compete_all_{game_id}", _task)
+        finally:
+            await router.aclose()
+
+    try:
+        asyncio.run(_run())
+        return 0
+    except SubmissionGuardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        db.close()
+
+
+def _cmd_onsite_run(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    cfg.offline_mode = True
+    if args.concurrency is not None and args.concurrency > 0:
+        cfg.budget.max_concurrency = args.concurrency
+    db = StateDB(cfg.db_path)
+    game_id = args.game_id if args.game_id is not None else cfg.platform.game_id
+    if game_id is None:
+        print("Error: --game-id is required (or set platform.game_id in config.yaml).", file=sys.stderr)
+        db.close()
+        return 2
+
+    async def _run() -> None:
+        router = VOIModelRouter(cfg, db)
+        launcher = OnsiteAutoLauncher(cfg, db, router)
+        try:
+            res = await launcher.run(
                 game_id=game_id,
-                max_nodes_per_challenge=args.max_nodes,
+                archive_path=Path(args.archive) if args.archive else None,
+                sha256_path=Path(args.sha256_file) if args.sha256_file else None,
+                output_dir=Path(args.output_dir) if args.output_dir else None,
+                passphrase=args.passphrase,
+                skip_decrypt=bool(args.skip_decrypt),
+                key_regex=args.key_regex,
+                poll_interval_s=args.poll_interval,
+                max_nodes=args.max_nodes,
                 min_priority=args.min_priority,
+                max_waves=args.max_waves,
+                max_restarts=args.max_restarts,
                 dry_run=not args.live,
-                variant_hunt=args.variant_hunt,
-                include_solved=args.include_solved,
-                max_challenges=args.max_challenges,
-                allow_cooldown=args.allow_cooldown,
+                allow_cooldown=bool(args.allow_cooldown),
+                variant_hunt=bool(args.variant_hunt),
+                zstd_threads=args.zstd_threads,
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
         finally:
-            await orch.aclose()
             await router.aclose()
 
     try:
@@ -486,6 +548,35 @@ def _cmd_stats(args: argparse.Namespace) -> int:
         db.close()
 
 
+def _cmd_shards(args: argparse.Namespace) -> int:
+    repo_path = Path(args.path).resolve()
+    if not repo_path.is_dir():
+        print(f"error: directory does not exist: {repo_path}", file=sys.stderr)
+        return 1
+    shards = partition_repo_into_shards(
+        repo_path,
+        small_repo_threshold=args.small_threshold,
+        max_src_files=args.max_src_files,
+    )
+    payload = {
+        "repo_path": str(repo_path),
+        "shard_count": len(shards),
+        "shards": [
+            {
+                "shard_id": s.shard_id,
+                "src_count": s.src_count,
+                "header_count": s.header_count,
+                "has_build_file": s.has_build_file,
+                "coupled_shards": s.coupled_shards,
+                "sample_files": s.files[:6],
+            }
+            for s in sorted(shards.values(), key=lambda x: (-x.src_count, x.shard_id))
+        ],
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_ui(args: argparse.Namespace) -> int:
     try:
         from arkhound.web import run_server
@@ -513,19 +604,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_map = sub.add_parser("map", help="Run zero-token OH-TrustSLAM static cartography")
     p_map.add_argument("--repo", default=None, help="Filter to a single repository name")
-    p_map.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR"])
+    p_map.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR", "NATIVE_LIB"])
     p_map.set_defaults(func=_cmd_map)
 
     p_pr = sub.add_parser("pr-delta", help="Run incremental PR-Delta trust-boundary diff mapping")
     p_pr.add_argument("--repo", required=True, help="Target repository name")
     p_pr.add_argument("--base", required=True, help="Base git ref (e.g. OpenHarmony-7.0-Release)")
     p_pr.add_argument("--head", default="HEAD", help="Head git ref")
-    p_pr.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR"])
+    p_pr.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR", "NATIVE_LIB"])
     p_pr.set_defaults(func=_cmd_pr_delta)
 
     p_audit = sub.add_parser("audit", help="Run cybernetic VOI-Router + Independent Falsifier audit loop")
     p_audit.add_argument("--repo", default=None, help="Filter to a single repository name")
-    p_audit.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR"])
+    p_audit.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR", "NATIVE_LIB"])
     p_audit.add_argument("--auto-map", action="store_true", help="Automatically run zero-token OH-TrustSLAM mapping when workspace has no nodes")
     p_audit.add_argument("--pr-base", default=None, help="Optional PR-Delta base git ref to restrict audit to changed trust boundaries")
     p_audit.add_argument("--pr-head", default="HEAD", help="Optional PR-Delta head git ref (default: HEAD)")
@@ -547,7 +638,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--challenge-id", type=int, required=True, help="Platform challenge ID (integer)")
     p_comp.add_argument("--repo", required=True, help="Target repository name")
     p_comp.add_argument("--subdir", default=None, help="Optional repository subdirectory (e.g. ecmascript/regexp)")
-    p_comp.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR"])
+    p_comp.add_argument("--archetype", default="SA_IPC", choices=["SA_IPC", "DSOFTBUS_NET", "MEDIA_PARSER", "ENGINE_SUBDIR", "NATIVE_LIB"])
     p_comp.add_argument("--concurrency", type=int, default=None, help="Override max concurrent async workers (e.g. 12)")
     p_comp.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes to audit")
     p_comp.add_argument("--min-priority", type=float, default=20.0, help="Minimum static priority threshold")
@@ -555,20 +646,46 @@ def build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--target-new-findings", type=int, default=0, help="Stop wave early once N new SURVIVED findings are confirmed")
     p_comp.add_argument("--reexplore-covered", action="store_true", help="If all mapped nodes are covered, re-audit top nodes while excluding previously found locations")
     p_comp.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
-    p_comp.add_argument("--allow-cooldown", action="store_true", help="Allow using the final attempt before a platform cooldown (still strictly enforces active cooldowns/locks/bans)")
+    p_comp.add_argument("--allow-cooldown", action="store_true", help="Allow waiting out platform cooldowns (still strictly enforces locks/bans)")
+    p_comp.add_argument("--max-restarts", type=int, default=10, help="Zero-strategy watchdog max restarts")
     p_comp.set_defaults(func=_cmd_compete)
 
     p_call = sub.add_parser("compete-all", help="Zero-human full-contest onsite runner (auto-discovers unsolved challenges, fastest-first)")
     p_call.add_argument("--game-id", type=int, default=None, help="Platform game ID (defaults to config.platform.game_id)")
-    p_call.add_argument("--concurrency", type=int, default=12, help="Max concurrent async workers (default: 12)")
+    p_call.add_argument("--concurrency", type=int, default=4, help="Max concurrent async workers (default: 4, 16 GB RAM safe)")
     p_call.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes per challenge")
     p_call.add_argument("--min-priority", type=float, default=25.0, help="Minimum static priority threshold")
     p_call.add_argument("--max-challenges", type=int, default=None, help="Optional cap on number of challenges to process")
+    p_call.add_argument("--max-waves", type=int, default=1, help="Number of progressive contest waves (wave >= 2 expands coverage)")
     p_call.add_argument("--include-solved", action="store_true", help="Also re-run already solved challenges")
     p_call.add_argument("--variant-hunt", action="store_true", help="Enable bounded sibling/twin variant expansion")
     p_call.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
-    p_call.add_argument("--allow-cooldown", action="store_true", help="Allow using the final attempt before a platform cooldown (still strictly enforces active cooldowns/locks/bans)")
+    p_call.add_argument("--allow-cooldown", action="store_true", help="Requeue cooling-down challenges instead of skipping them")
+    p_call.add_argument("--max-restarts", type=int, default=20, help="Zero-strategy watchdog max restarts")
     p_call.set_defaults(func=_cmd_compete_all)
+
+    p_ons = sub.add_parser(
+        "onsite-run",
+        help="Full unattended onsite loop: poll notices for key -> verify SHA-256 -> streaming decrypt -> watchdog compete-all",
+    )
+    p_ons.add_argument("--game-id", type=int, default=None, help="Platform game ID (defaults to config.platform.game_id)")
+    p_ons.add_argument("--archive", default="~/target.tar.zst.enc", help="Encrypted target archive path")
+    p_ons.add_argument("--sha256-file", default="~/target.tar.zst.enc.sha256", help="Optional SHA-256 checksum file")
+    p_ons.add_argument("--output-dir", default="~/openharmony_target", help="Target directory for decrypted source tree")
+    p_ons.add_argument("--passphrase", default=None, help="Optional explicit passphrase (skips notice polling)")
+    p_ons.add_argument("--skip-decrypt", action="store_true", help="Skip archive decryption (e.g. testing against ~/openharmony_target_test)")
+    p_ons.add_argument("--key-regex", default=None, help="Optional custom regex with 1 capture group to parse passphrase from notices")
+    p_ons.add_argument("--poll-interval", type=float, default=10.0, help="Notice polling interval in seconds (default: 10)")
+    p_ons.add_argument("--zstd-threads", type=int, default=2, help="zstd decompression threads (default: 2 for 16 GB RAM)")
+    p_ons.add_argument("--concurrency", type=int, default=4, help="Max concurrent async workers (default: 4)")
+    p_ons.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes per challenge per wave")
+    p_ons.add_argument("--min-priority", type=float, default=25.0, help="Minimum static priority threshold")
+    p_ons.add_argument("--max-waves", type=int, default=3, help="Number of progressive contest waves (default: 3)")
+    p_ons.add_argument("--variant-hunt", action="store_true", default=True, help="Enable bounded sibling/twin variant expansion")
+    p_ons.add_argument("--allow-cooldown", action="store_true", default=True, help="Requeue cooling-down challenges instead of skipping")
+    p_ons.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")
+    p_ons.add_argument("--max-restarts", type=int, default=20, help="Zero-strategy watchdog max restarts")
+    p_ons.set_defaults(func=_cmd_onsite_run)
 
     p_plat = sub.add_parser("platform", help="Interact with the official OpenHarmony CTF backend (cookie auth)")
     plat_sub = p_plat.add_subparsers(dest="platform_action", required=True)
@@ -650,6 +767,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_stats.add_argument("-o", "--output", default=None, help="Optional Markdown output path")
     p_stats.add_argument("--html", default=None, help="Optional single-file HTML dashboard output path")
     p_stats.set_defaults(func=_cmd_stats)
+
+    p_sh = sub.add_parser("shards", help="Inspect zero-copy virtual mini-repo shards for a large repository")
+    p_sh.add_argument("path", help="Local repository directory path")
+    p_sh.add_argument("--small-threshold", type=int, default=35, help="Max source files kept as single shard")
+    p_sh.add_argument("--max-src-files", type=int, default=28, help="Max source files per virtual shard before splitting")
+    p_sh.set_defaults(func=_cmd_shards)
 
     p_ui = sub.add_parser("ui", help="Launch the ArkHound Cybernetic Observatory web frontend & API server")
     p_ui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")

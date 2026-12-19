@@ -147,6 +147,18 @@ class SemBisectEngine:
         self._is_partial_clone_cached = proc.returncode == 0 and "blob:none" in proc.stdout.lower()
         return self._is_partial_clone_cached
 
+    def resolve_valid_ref(self, ref: str) -> str:
+        """Verify `ref` resolves to a local commit; fall back to `HEAD` in untagged offline contest repos."""
+        cleaned = (ref or "").strip() or "HEAD"
+        chk = self._run_git(["rev-parse", "--verify", f"{cleaned}^{{commit}}"], check=False, timeout_s=5.0)
+        if chk.returncode == 0:
+            return cleaned
+        head_chk = self._run_git(["rev-parse", "--verify", "HEAD^{commit}"], check=False, timeout_s=5.0)
+        if head_chk.returncode == 0:
+            logger.warning("Ref %r not found in %s; falling back to HEAD.", cleaned, self.repo_path)
+            return "HEAD"
+        return cleaned
+
     def is_ancestor(self, commit_sha: str, target_ref: str) -> bool:
         """Deterministic `git merge-base --is-ancestor` check."""
         proc = self._run_git(
@@ -207,7 +219,7 @@ class SemBisectEngine:
         ref: str,
         file_path: str,
         *,
-        max_commits: int = 50,
+        max_commits: int = 150,
     ) -> dict[str, CommitRecord]:
         """Map commit SHA -> CommitRecord carrying the exact historical path across file renames."""
         proc = self._run_git(
@@ -374,10 +386,11 @@ class SemBisectEngine:
         end_line: int,
         *,
         symbol_hint: str | None = None,
-        max_commits: int = 40,
+        max_commits: int = 120,
     ) -> list[CommitRecord]:
         """Return oldest-to-newest non-trivial commits touching `[start_line, end_line]`, preserving renames & moves."""
-        rename_map = self._extract_rename_aware_file_history(ref, file_path, max_commits=max(max_commits, 50))
+        ref = self.resolve_valid_ref(ref)
+        rename_map = self._extract_rename_aware_file_history(ref, file_path, max_commits=max(max_commits, 150))
 
         proc = self._run_git(
             [
@@ -427,7 +440,13 @@ class SemBisectEngine:
                         is_rename_boundary = True
                         break
             if (is_rename_boundary or not records) and len(rename_map) > len(records):
-                for rec in list(rename_map.values())[:25]:
+                # `rename_map` is ordered newest-first from `git log --follow`.
+                # Only pull commits OLDER than `earliest_hit` (across a rename/copy boundary); never re-inject newer
+                # commits that `git log -L` already excluded for not touching the target line range!
+                rename_shas = list(rename_map.keys())
+                cut_idx = (rename_shas.index(earliest_hit) + 1) if (earliest_hit and earliest_hit in rename_map) else 0
+                for sha_older in rename_shas[cut_idx : cut_idx + 25]:
+                    rec = rename_map[sha_older]
                     if rec.sha in seen:
                         continue
                     seen.add(rec.sha)
@@ -457,6 +476,12 @@ class SemBisectEngine:
                 records.sort(key=lambda r: r.author_date)
             return records
 
+        # Guarantee oldest-to-newest chronological order even when records combined `-L` and `--follow`
+        if rename_map:
+            oldest_first = {sha: idx for idx, sha in enumerate(reversed(list(rename_map.keys())))}
+            if all(r.sha in oldest_first for r in records):
+                records.sort(key=lambda r: oldest_first[r.sha])
+                return records
         records.reverse()
         return records
 
@@ -506,7 +531,9 @@ class SemBisectEngine:
                     if symbol_hint in txt and "(" in txt:
                         anchor_line = idx
                         break
-                    if short_sym in txt and "(" in txt and FUNC_HEADER_RE.match(txt):
+                    if short_sym in txt and "(" in txt and (
+                        FUNC_HEADER_RE.match(txt) or f"::{short_sym}(" in txt or f" {short_sym}(" in txt
+                    ):
                         anchor_line = idx
                         break
             lo = max(1, anchor_line - 15 if symbol_hint else anchor_line - radius)
@@ -550,6 +577,30 @@ class SemBisectEngine:
                 return sha
         return None
 
+    @staticmethod
+    def _diff_touches_symbol(diff_text: str, symbol_hint: str | None) -> bool:
+        """Return True if a commit diff actually modifies executable code inside/affecting `symbol_hint`."""
+        if not diff_text:
+            return False
+        changed_code = [
+            ln[1:].strip()
+            for ln in diff_text.splitlines()
+            if (ln.startswith("+") or ln.startswith("-"))
+            and not ln.startswith(("+++", "---"))
+            and ln[1:].strip()
+            and not ln[1:].strip().startswith(("//", "/*", "*"))
+        ]
+        if not changed_code:
+            return False
+        if not symbol_hint:
+            return True
+        short_sym = symbol_hint.split("::")[-1]
+        # Check hunk headers (`@@ ... @@ RetType Func(...)`) or diff body referencing the target symbol
+        for ln in diff_text.splitlines():
+            if ln.startswith("@@") and short_sym in ln:
+                return True
+        return any(short_sym in c for c in changed_code)
+
     async def semantic_bisect(
         self,
         *,
@@ -564,10 +615,17 @@ class SemBisectEngine:
         include_exposure_hint: bool = False,
     ) -> BisectResult:
         """Execute O(log k) binary search to locate the exact vulnerability-introducing commit."""
+        ref = await asyncio.to_thread(self.resolve_valid_ref, ref)
         anchor = await asyncio.to_thread(self.get_blame_anchor, ref, file_path, trigger_line)
         resolved_sym = symbol_hint or await asyncio.to_thread(self.detect_enclosing_symbol, ref, file_path, trigger_line)
-        start_ln = func_start or max(1, trigger_line - 25)
-        end_ln = func_end or (trigger_line + 25)
+        # Clamp `git log -L` tightly around `trigger_line` so wide multi-function windows do not drag in top-of-file banner commits
+        raw_start = func_start if func_start is not None else max(1, trigger_line - 25)
+        raw_end = func_end if func_end is not None else (trigger_line + 25)
+        start_ln = max(raw_start, max(1, trigger_line - 35))
+        end_ln = min(raw_end, trigger_line + 35)
+        if end_ln < start_ln:
+            start_ln = max(1, trigger_line - 20)
+            end_ln = trigger_line + 20
         history = await asyncio.to_thread(
             self.extract_semantic_history, ref, file_path, start_ln, end_ln, symbol_hint=resolved_sym
         )
@@ -651,6 +709,38 @@ class SemBisectEngine:
                 "boundary_check": True,
             }
         )
+
+        # If converged commit does not actually touch the target function (e.g. a banner/constant shift commit)
+        # and the deterministic `git blame -w -M` anchor lies earlier in `history`, verify and prefer the anchor!
+        if anchor and anchor != chosen.sha and lo > 0:
+            anchor_idx = next((idx for idx, rec in enumerate(history[:lo]) if rec.sha == anchor), None)
+            if anchor_idx is not None and (not confirmed or not self._diff_touches_symbol(diff_text, resolved_sym)):
+                anc_rec = history[anchor_idx]
+                anc_snap, anc_diff = await asyncio.to_thread(
+                    self.get_snapshot_and_diff,
+                    anc_rec.sha,
+                    anc_rec.file_path,
+                    trigger_line,
+                    symbol_hint=resolved_sym,
+                )
+                anc_flaw, anc_rat = await evaluator(anc_snap, anc_diff, predicate)
+                steps += 1
+                trace.append(
+                    {
+                        "index": anchor_idx,
+                        "sha": anc_rec.sha,
+                        "file_path": anc_rec.file_path,
+                        "subject": anc_rec.subject,
+                        "has_flaw": anc_flaw,
+                        "rationale": anc_rat,
+                        "anchor_rescue": True,
+                    }
+                )
+                if anc_flaw:
+                    chosen = anc_rec
+                    lo = anchor_idx
+                    confirmed = True
+                    final_rationale = f"Promoted earlier git-blame anchor over non-functional commit: {anc_rat}"
 
         exposure_hint = (
             await asyncio.to_thread(self.trace_exposure_commit, ref, resolved_sym, file_path)

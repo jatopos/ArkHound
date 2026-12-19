@@ -15,12 +15,14 @@ Aligned directly with `openharmonyctf-platformskill`:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import datetime as dt
 import json
 import re
 import secrets
 import stat
+import subprocess
 import time
 from http.cookiejar import MozillaCookieJar
 from pathlib import Path
@@ -332,15 +334,33 @@ class CompetitionPlatformClient:
 
     async def _request_json(self, method: str, path: str, **kwargs: Any) -> Any:
         url = urljoin(self.base_url, path.lstrip("/"))
-        resp = await self._get_client().request(method, url, **kwargs)
-        if resp.headers.get_list("set-cookie"):
-            self._save_cookies()
+        method_up = method.upper()
+        # Only retry idempotent GET requests on transient transport/5xx hiccups; NEVER auto-retry POST submissions
+        max_attempts = 3 if method_up == "GET" else 1
+        last_exc: Exception | None = None
+        resp: Any = None
+        for attempt in range(max_attempts):
+            try:
+                resp = await self._get_client().request(method_up, url, **kwargs)
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt + 1 < max_attempts:
+                    await asyncio.sleep(0.8 * (attempt + 1))
+                    continue
+                raise SubmissionGuardError(f"Network error on {method_up} {path}: {exc}") from exc
+            if resp.headers.get_list("set-cookie"):
+                self._save_cookies()
+            if resp.status_code in {502, 503, 504} and attempt + 1 < max_attempts:
+                await asyncio.sleep(0.8 * (attempt + 1))
+                continue
+            break
+        assert resp is not None
         if resp.status_code >= 400:
             try:
                 body = redact_sensitive(resp.json())
             except ValueError:
                 body = resp.text[:400]
-            raise SubmissionGuardError(f"HTTP {resp.status_code} on {method} {path}: {json.dumps(body, ensure_ascii=False)}")
+            raise SubmissionGuardError(f"HTTP {resp.status_code} on {method_up} {path}: {json.dumps(body, ensure_ascii=False)}")
         if not resp.content:
             return None
         try:
@@ -415,8 +435,14 @@ class CompetitionPlatformClient:
     async def get_notices(self, game_id: int) -> list[dict[str, Any]]:
         """Fetch live game notices (first/second/third bloods, score adjustments, announcements)."""
         data = await self._request_json("GET", f"/api/game/{game_id}/notices")
-        if isinstance(data, list):
-            return [redact_sensitive(item) for item in data if isinstance(item, dict)]
+        items: Any = data
+        if isinstance(data, dict):
+            for key in ("data", "notices", "items", "list"):
+                if isinstance(data.get(key), list):
+                    items = data[key]
+                    break
+        if isinstance(items, list):
+            return [redact_sensitive(item) for item in items if isinstance(item, dict)]
         return []
 
     async def get_challenge_status(self, game_id: int, challenge_id: int) -> dict[str, Any]:
@@ -460,11 +486,48 @@ class CompetitionPlatformClient:
         return rel_path, line_spec
 
     @staticmethod
-    def validate_level2(commit_sha: str) -> str:
+    def validate_level2(
+        commit_sha: str,
+        git_repo_root: Path | None = None,
+        baseline_ref: str = "HEAD",
+    ) -> str:
         cleaned = commit_sha.strip()
         if not SHA40_RE.match(cleaned):
             raise SubmissionGuardError(f"Invalid Level 2 commit hash (expected 40-char SHA): {commit_sha!r}")
-        return cleaned.lower()
+        sha_lower = cleaned.lower()
+        if git_repo_root is not None and (git_repo_root / ".git").exists():
+            chk_obj = subprocess.run(
+                ["git", "-C", str(git_repo_root), "cat-file", "-t", sha_lower],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if chk_obj.returncode != 0 or chk_obj.stdout.strip() != "commit":
+                raise SubmissionGuardError(
+                    f"Level 2 commit {sha_lower} does not exist in local git repository {git_repo_root}."
+                )
+            ref = baseline_ref.strip() or "HEAD"
+            chk_ref = subprocess.run(
+                ["git", "-C", str(git_repo_root), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            effective_ref = ref if chk_ref.returncode == 0 else "HEAD"
+            chk_anc = subprocess.run(
+                ["git", "-C", str(git_repo_root), "merge-base", "--is-ancestor", sha_lower, effective_ref],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if chk_anc.returncode != 0:
+                raise SubmissionGuardError(
+                    f"Level 2 commit {sha_lower} is not an ancestor of {effective_ref} in {git_repo_root}."
+                )
+        return sha_lower
 
     @staticmethod
     def validate_level3(cwe_id: str) -> str:
@@ -479,8 +542,10 @@ class CompetitionPlatformClient:
         *,
         level: int,
         track_id: str | None = None,
+        max_attempts_per_vuln: int = 10,
+        safe_attempt_cap: int = 10,
     ) -> tuple[bool, str]:
-        """Inspect live compact challenge state for cooldowns, challenge locks, trap bans, or already-solved levels."""
+        """Inspect live compact challenge state for cooldowns, challenge locks, trap bans, attempt caps, or already-solved levels."""
         cooldown = challenge_state.get("cooldown")
         if isinstance(cooldown, dict) and _parse_timestamp_is_future(cooldown.get("cooldownUntil")):
             return False, f"Challenge is in cooldown until {cooldown.get('cooldownUntil')}"
@@ -496,15 +561,23 @@ class CompetitionPlatformClient:
                 if lock.get("bannedLevel") in (None, level):
                     return False, f"Trap/ban active on track={lock.get('bannedTrackId')} level={lock.get('bannedLevel')}"
 
+        eff_cap = min(max_attempts_per_vuln, safe_attempt_cap)
         if track_id:
             for tr in challenge_state.get("tracks") or []:
                 if tr.get("trackId") != track_id:
                     continue
+                track_used = 0
                 for lv in tr.get("levels") or []:
+                    used = int(lv.get("attemptsUsed") or 0)
+                    track_used += used
                     if lv.get("level") == level:
                         status = str(lv.get("status") or "")
                         if status in {"Solved", "Banned", "Locked"}:
                             return False, f"Track {track_id} Level {level} already has status={status}"
+                        if eff_cap > 0 and used >= eff_cap:
+                            return False, f"Track {track_id} Level {level} reached attempt cap ({used}/{eff_cap})"
+                if max_attempts_per_vuln > 0 and track_used >= max_attempts_per_vuln:
+                    return False, f"Track {track_id} reached total attempt cap ({track_used}/{max_attempts_per_vuln})"
         return True, "OK"
 
     def _check_finding_guards(self, finding_id: str, *, ignore_attempt_cap: bool = False) -> dict[str, Any]:
@@ -536,6 +609,7 @@ class CompetitionPlatformClient:
         dry_run: bool | None = None,
         poll: bool = True,
         ignore_attempt_cap: bool = False,
+        prefetched_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Submit Level 1/2/3 via `POST /api/game/{gameId}/challenges/{challengeId}` with full guardrails."""
         gid = game_id if game_id is not None else self.cfg.platform.game_id
@@ -554,7 +628,13 @@ class CompetitionPlatformClient:
             track_id = track_id_override or finding.get("platform_track")
             if not track_id:
                 raise SubmissionGuardError(f"Level 2 requires an active trackId returned by Level 1 ({finding_id}).")
-            clean_answer = self.validate_level2(answer)
+            git_root = self.cfg.resolve_git_repo_path(finding["repo"])
+            bref = self.cfg.resolve_baseline_ref(finding["repo"])
+            clean_answer = self.validate_level2(
+                answer,
+                git_repo_root=git_root if (git_root / ".git").exists() else None,
+                baseline_ref=bref,
+            )
         elif level == 3:
             track_id = track_id_override or finding.get("platform_track")
             if not track_id:
@@ -574,9 +654,41 @@ class CompetitionPlatformClient:
                 "payload": {"level": level, "trackId": track_id, "flag": "<redacted_in_dry_run>"},
             }
 
-        # Mandatory live preflight check before burning an attempt
-        ch_state = await self.get_challenge_status(gid, challenge_id)
-        allowed, reason = self.check_challenge_state_guards(ch_state, level=level, track_id=track_id)
+        # Global local deduplication & per-track attempt cap guard before hitting network
+        if self.db.has_submitted_answer(
+            game_id=gid,
+            challenge_id=challenge_id,
+            level=level,
+            answer=clean_answer,
+            track_id=track_id,
+        ):
+            raise SubmissionGuardError(
+                f"Blocked duplicate submission on challenge #{challenge_id} L{level} (already submitted locally)."
+            )
+        if not ignore_attempt_cap:
+            hard_cap = min(self.cfg.platform.safe_attempt_cap, self.cfg.platform.max_attempts_per_vuln)
+            if track_id:
+                track_cnt = self.db.count_challenge_submissions(
+                    game_id=gid,
+                    challenge_id=challenge_id,
+                    track_id=track_id,
+                )
+                if track_cnt >= hard_cap:
+                    raise SubmissionGuardError(
+                        f"Blocked submission on track {track_id}: local track cap reached ({track_cnt}/{hard_cap})."
+                    )
+
+        # Mandatory live preflight check before burning an attempt (reuse freshly fetched state when provided)
+        ch_state = prefetched_state if prefetched_state is not None else await self.get_challenge_status(gid, challenge_id)
+        allowed, reason = self.check_challenge_state_guards(
+            ch_state,
+            level=level,
+            track_id=track_id,
+            max_attempts_per_vuln=self.cfg.platform.max_attempts_per_vuln,
+            safe_attempt_cap=(
+                self.cfg.platform.max_attempts_per_vuln if ignore_attempt_cap else self.cfg.platform.safe_attempt_cap
+            ),
+        )
         if not allowed:
             raise SubmissionGuardError(f"Preflight guard blocked submission: {reason}")
 
@@ -593,7 +705,19 @@ class CompetitionPlatformClient:
             result = {"raw": result}
 
         if poll and result.get("id") is not None:
-            result["polledStatus"] = await self.poll_submission_status(gid, challenge_id, int(result["id"]))
+            pending_states = {"pending", "judging", "running", "queued", "processing", "evaluating"}
+            polled_val: Any = None
+            for poll_idx in range(8):
+                polled_val = await self.poll_submission_status(gid, challenge_id, int(result["id"]))
+                p_lbl = ""
+                if isinstance(polled_val, str):
+                    p_lbl = polled_val.strip().lower()
+                elif isinstance(polled_val, dict):
+                    p_lbl = str(polled_val.get("status") or polled_val.get("state") or "").strip().lower()
+                if p_lbl not in pending_states or poll_idx == 7:
+                    break
+                await asyncio.sleep(min(1.5, 0.35 * (poll_idx + 1)))
+            result["polledStatus"] = polled_val
 
         polled_dict = result.get("polledStatus") if isinstance(result.get("polledStatus"), dict) else {}
         returned_track = (
@@ -604,6 +728,8 @@ class CompetitionPlatformClient:
             if level == 1
             else track_id
         )
+        if returned_track:
+            result.setdefault("resolvedTrackId", str(returned_track))
         self.db.increment_submit_attempts(finding_id, track_id=returned_track)
 
         # Detect ban indicators immediately across both immediate and polled payloads
@@ -617,7 +743,49 @@ class CompetitionPlatformClient:
             or "封禁" in msg_lower
         ):
             result["banDetected"] = True
-        return redact_sensitive(result)
+        redacted_result = redact_sensitive(result)
+        st_lbl = str(
+            polled_dict.get("status")
+            or (result.get("polledStatus") if isinstance(result.get("polledStatus"), str) else "")
+            or result.get("status")
+            or result.get("message")
+            or ""
+        )
+        accepted = st_lbl in {"Accepted", "FlagSubmitted"}
+        self.db.record_submission(
+            game_id=gid,
+            challenge_id=challenge_id,
+            finding_id=finding_id,
+            level=level,
+            answer=clean_answer,
+            track_id=str(returned_track) if returned_track else track_id,
+            status_label=st_lbl,
+            accepted=accepted,
+            response=redacted_result if isinstance(redacted_result, dict) else {"raw": redacted_result},
+        )
+        try:
+            self.cfg.logs_dir.mkdir(parents=True, exist_ok=True)
+            with (self.cfg.logs_dir / "platform_submissions.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(
+                    json.dumps(
+                        {
+                            "ts": time.time(),
+                            "game_id": gid,
+                            "challenge_id": challenge_id,
+                            "finding_id": finding_id,
+                            "level": level,
+                            "track_id": str(returned_track) if returned_track else track_id,
+                            "status": st_lbl,
+                            "accepted": accepted,
+                            "response": redacted_result,
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        except OSError:
+            pass
+        return redacted_result
 
     # ------------------------------------------------------------------
     # 0day Ticket Endpoints (Gated by `canSubmitZeroDay`)

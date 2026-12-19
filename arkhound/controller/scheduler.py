@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ from arkhound.harness.patterns import (
     build_cwe_prompt,
     build_deep_audit_task,
     build_falsifier_task,
+    build_hard_escalation_task,
     build_module_prefix,
     build_patch_advisor_task,
     build_sem_bisect_prompt,
@@ -29,23 +32,88 @@ from arkhound.infra.git_archaeology import (
     SemBisectEngine,
     async_ensure_git_repo_ready,
 )
+from arkhound.infra.info_theory import (
+    OnlineShardEntropyTracker,
+    code_structural_entropy,
+    compute_disagreement_jsd,
+    ib_compress_source_slice,
+)
+from arkhound.infra.trust_slam.repo_sharding import (
+    SubModuleShard,
+    assign_file_to_shard,
+    build_shard_context_summary,
+    partition_repo_into_shards,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def diversify_frontier(nodes: list[SurfaceNode], *, max_nodes: int | None, per_file_decay: float = 6.0) -> list[SurfaceNode]:
-    """Active SLAM spatial diversity: apply gentle per-file repeat decay so one boilerplate file cannot starve sibling files."""
+def _node_shard_id(node: SurfaceNode) -> str:
+    if isinstance(node.auth_summary, dict):
+        sid = str(node.auth_summary.get("shard_id") or "").strip()
+        if sid:
+            return sid
+    mg = str(node.module_group or "").split("::", 1)[0].strip()
+    return mg or "."
+
+
+def diversify_frontier(
+    nodes: list[SurfaceNode],
+    *,
+    max_nodes: int | None,
+    per_file_decay: float = 15.0,
+    max_per_file: int | None = 4,
+    per_shard_decay: float = 8.0,
+    max_per_shard: int | None = None,
+) -> list[SurfaceNode]:
+    """Active SLAM two-level spatial diversity (per-file + per-shard).
+
+    Prevents both a single noisy stub file and a single giant subsystem shard from
+    starving sibling subsystems in large repositories.
+    """
     if not nodes:
         return []
+    distinct_shards = {_node_shard_id(n) for n in nodes if _node_shard_id(n) != "."}
+    use_shard_div = len(distinct_shards) >= 2 and (per_shard_decay > 0.0 or (max_per_shard is not None and max_per_shard > 0))
+
     file_counts: dict[str, int] = {}
+    shard_counts: dict[str, int] = {}
     scored: list[tuple[float, float, int, SurfaceNode]] = []
     for idx, node in enumerate(nodes):
-        seen = file_counts.get(node.file_path, 0)
-        file_counts[node.file_path] = seen + 1
-        eff_score = node.priority_score - per_file_decay * seen
+        seen_file = file_counts.get(node.file_path, 0)
+        file_counts[node.file_path] = seen_file + 1
+        eff_score = node.priority_score - per_file_decay * seen_file
+        if use_shard_div:
+            sid = _node_shard_id(node)
+            seen_shard = shard_counts.get(sid, 0)
+            shard_counts[sid] = seen_shard + 1
+            eff_score -= per_shard_decay * seen_shard
         scored.append((eff_score, node.priority_score, -idx, node))
     scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
-    ordered = [t[3] for t in scored]
+
+    has_file_cap = max_per_file is not None and max_per_file > 0
+    has_shard_cap = use_shard_div and max_per_shard is not None and max_per_shard > 0
+    if not has_file_cap and not has_shard_cap:
+        ordered = [t[3] for t in scored]
+        return ordered[:max_nodes] if max_nodes is not None else ordered
+
+    primary: list[SurfaceNode] = []
+    overflow: list[SurfaceNode] = []
+    picked_per_file: dict[str, int] = {}
+    picked_per_shard: dict[str, int] = {}
+    for _, _, _, node in scored:
+        f_cnt = picked_per_file.get(node.file_path, 0)
+        sid = _node_shard_id(node)
+        s_cnt = picked_per_shard.get(sid, 0)
+        file_ok = (not has_file_cap) or (f_cnt < max_per_file)  # type: ignore[operator]
+        shard_ok = (not has_shard_cap) or (s_cnt < max_per_shard)  # type: ignore[operator]
+        if file_ok and shard_ok:
+            picked_per_file[node.file_path] = f_cnt + 1
+            picked_per_shard[sid] = s_cnt + 1
+            primary.append(node)
+        else:
+            overflow.append(node)
+    ordered = primary + overflow
     return ordered[:max_nodes] if max_nodes is not None else ordered
 
 
@@ -206,6 +274,7 @@ class CyberneticScheduler:
         generate_remediation: bool = False,
         skip_triage: bool = False,
         exclude_locations: list[tuple[str, int]] | None = None,
+        jsd_budget: list[int] | None = None,
     ) -> list[FindingRecord]:
         """Run VOI-escalated audit pipeline with pre-loaded surrounding context & parallel tool calls."""
         repo_root = self.cfg.resolve_repo_path(node.repo)
@@ -221,6 +290,20 @@ class CyberneticScheduler:
             pad_after=15 if is_engine_window else 30,
             max_lines=480 if is_engine_window else 240,
         )
+        # Information-Bottleneck context compression: collapse low-MI log/comment runs on long functions
+        src_slice, ib_meta = ib_compress_source_slice(
+            src_slice,
+            compress_threshold=280 if is_engine_window else 135,
+        )
+        if ib_meta.get("compressed"):
+            logger.debug(
+                "[IB-SLICE] %s:%s compressed %d -> %d lines (ratio=%.2f)",
+                Path(node.file_path).name,
+                node.symbol,
+                ib_meta["orig_lines"],
+                ib_meta["kept_lines"],
+                ib_meta["ratio"],
+            )
         onsite = mode == "onsite"
         candidates: list[FindingRecord] = []
         triage_conf = 0.0
@@ -271,8 +354,18 @@ class CyberneticScheduler:
             self.db.update_node_status(node.node_id, "TRIAGED", assigned_tier=2)
             logger.info("[DEEP] %s:%s (P=%.1f)", Path(node.file_path).name, node.symbol, node.priority_score)
             prior_evidence = self.db.get_evidence_for_node(node.node_id)
-            deep_turns = min(6, self.cfg.budget.max_worker_turns) if onsite else self.cfg.budget.max_worker_turns
-            deep_prompt = build_deep_audit_task(node, src_slice, prior_evidence)
+            span_lines = max(1, node.end_line - node.start_line + 1)
+            has_delegates = bool((node.auth_summary or {}).get("delegated_targets"))
+            if onsite:
+                if is_engine_window or span_lines > 100 or has_delegates or node.priority_score >= 95.0:
+                    deep_turns = min(8, self.cfg.budget.max_worker_turns)
+                elif span_lines <= 40:
+                    deep_turns = min(5, self.cfg.budget.max_worker_turns)
+                else:
+                    deep_turns = min(6, self.cfg.budget.max_worker_turns)
+            else:
+                deep_turns = self.cfg.budget.max_worker_turns
+            deep_prompt = build_deep_audit_task(node, src_slice, prior_evidence, concise=onsite)
             if exclude_locations:
                 rel_excl = [
                     f"{fp}:{ln}"
@@ -306,6 +399,81 @@ class CyberneticScheduler:
             if deep_obs.get("findings"):
                 candidates = list(deep_obs["findings"])
 
+            # Hard-Challenge Tier-3 Escalation: explicit model `needs_escalation`, turn exhaustion with
+            # uncertainties, OR high Jensen-Shannon Disagreement Entropy between static prior & Tier-2 CLEAN.
+            deep_uncertainties = [u for u in (deep_obs.get("uncertainties") or []) if str(u).strip()]
+            explicit_escalation = bool(deep_obs.get("escalate")) or (
+                deep_res.turns_used >= deep_turns and bool(deep_uncertainties)
+            )
+            jsd_escalation = False
+            jsd_bits = 0.0
+            if not candidates and not explicit_escalation and (jsd_budget is None or jsd_budget[0] > 0):
+                risk_sigs = list((node.auth_summary or {}).get("risk_signals") or [])
+                code_h = code_structural_entropy(src_slice)
+                deep_conf = float(deep_obs.get("confidence", 0.5))
+                jsd_bits, p_stat, p_llm = compute_disagreement_jsd(
+                    priority_score=node.priority_score,
+                    risk_signals=risk_sigs,
+                    code_entropy_bits=code_h,
+                    pre_auth_reads=node.pre_auth_reads,
+                    privilege_delta=node.privilege_delta,
+                    llm_has_findings=False,
+                    llm_confidence=deep_conf,
+                    turns_used=deep_res.turns_used,
+                )
+                if jsd_bits >= 0.26 and p_stat >= 0.55 and (deep_res.turns_used <= 2 or deep_conf < 0.80):
+                    jsd_escalation = True
+                    if jsd_budget is not None:
+                        jsd_budget[0] -= 1
+                    deep_uncertainties.append(
+                        f"High static-vs-Tier2 disagreement entropy (JSD={jsd_bits:.2f} bits, "
+                        f"P_static={p_stat:.2f}, P_llm={p_llm:.2f}, H_code={code_h:.2f}, signals={risk_sigs[:4]}): "
+                        "independently verify cross-file caller/callee invariants and bounds before clearing."
+                    )
+
+            wants_hard_escalation = (
+                not candidates
+                and (explicit_escalation or jsd_escalation)
+                and (not onsite or node.priority_score >= 55.0)
+            )
+            if wants_hard_escalation:
+                esc_turns = min(10, max(8, self.cfg.budget.max_worker_turns))
+                esc_tag = f"JSD={jsd_bits:.2f}" if jsd_escalation else f"uncertainties={len(deep_uncertainties)}"
+                logger.info(
+                    "[ESCALATE->T3] %s:%s (P=%.1f, turns=%d, %s)",
+                    Path(node.file_path).name,
+                    node.symbol,
+                    node.priority_score,
+                    esc_turns,
+                    esc_tag,
+                )
+                esc_evidence = self.db.get_evidence_for_node(node.node_id)
+                esc_prompt = build_hard_escalation_task(
+                    node,
+                    src_slice,
+                    esc_evidence,
+                    deep_uncertainties,
+                    concise=onsite,
+                )
+                esc_res = await self.runner.run(
+                    repo=node.repo,
+                    repo_root=repo_root,
+                    pattern="deep_escalate",
+                    tier=3,
+                    task_prompt=esc_prompt,
+                    cached_prefix=module_prefix,
+                    max_turns=esc_turns,
+                    meter_extra=f"escalate={node.symbol}",
+                )
+                esc_obs = observer.ingest_audit_result(
+                    node_id=node.node_id,
+                    repo=node.repo,
+                    worker_session=esc_res.session_id,
+                    raw_output=esc_res.final_text,
+                )
+                if esc_obs.get("findings"):
+                    candidates = list(esc_obs["findings"])
+
         if not candidates:
             self.db.delete_pending_findings_for_node(node.node_id)
             if not exclude_locations or node.status != "CONFIRMED":
@@ -333,150 +501,222 @@ class CyberneticScheduler:
                 self.db.update_node_status(node.node_id, "AUDITED_CLEAN", assigned_tier=2)
             return []
 
-        # Stage 3: Tier-3 Cold-Start Independent Falsifier
+        # Stage 3: Tier-3 Cold-Start Independent Falsifier (parallelized across candidates)
         self.db.update_node_status(node.node_id, "CANDIDATE", assigned_tier=3)
         survived: list[FindingRecord] = []
         git_root = self.cfg.resolve_git_repo_path(node.repo)
         git_engine = SemBisectEngine(git_root)
         falsify_turns = min(5, self.cfg.budget.max_worker_turns) if onsite else min(8, self.cfg.budget.max_worker_turns)
-        kept_ids: set[str] = set()
+        kept_ids: set[str] = {f.finding_id for f in candidates}
+        falsify_sem = asyncio.Semaphore(max(1, min(len(candidates), self.cfg.budget.max_concurrency)))
 
-        for finding in candidates:
-            kept_ids.add(finding.finding_id)
-            falsify_slice = self._read_source_slice(
-                repo_root,
-                finding.file_path,
-                finding.trigger_line,
-                finding.trigger_line,
-                pad_before=40,
-                pad_after=35,
-                max_lines=100,
-            )
-            falsify_res = await self.runner.run(
-                repo=node.repo,
-                repo_root=repo_root,
-                pattern="falsify",
-                tier=3,
-                task_prompt=build_falsifier_task(finding, node, source_context=falsify_slice),
-                cached_prefix="",
-                max_turns=falsify_turns,
-                meter_extra=f"falsify={finding.finding_id}",
-            )
-            parsed = extract_json_payload(falsify_res.final_text) or {}
-            verdict = str(parsed.get("verdict", "NEEDS_CONTEXT")).upper()
-            finding.falsify_verdict = verdict
-            finding.falsify_reason = str(parsed.get("reason", ""))
-            if parsed.get("verified_trigger_line") is not None:
+        async def _falsify_one(finding: FindingRecord) -> FindingRecord | None:
+            nonlocal git_root, git_engine
+            async with falsify_sem:
                 try:
-                    v_line = int(parsed["verified_trigger_line"])
-                    eff_cwe = str(parsed.get("verified_cwe_id") or finding.cwe_id or "")
-                    ok_v, cal_v, _ = observer.verify_trigger_line(finding.file_path, v_line, cwe_id=eff_cwe)
-                    if ok_v:
-                        finding.trigger_line = cal_v
-                except (TypeError, ValueError):
-                    pass
-            if parsed.get("refined_root_predicate"):
-                finding.root_predicate = str(parsed["refined_root_predicate"])
-            if parsed.get("verified_cwe_id"):
-                finding.cwe_id = str(parsed["verified_cwe_id"]).upper()
-            if parsed.get("verified_severity"):
-                finding.severity_est = str(parsed["verified_severity"]).upper()
-            if parsed.get("remediation"):
-                finding.remediation = str(parsed["remediation"])
-            if parsed.get("confidence") is not None:
-                finding.confidence = float(parsed["confidence"])
-            logger.info(
-                "[FALSIFY] %s %s %s:%d -> %s (conf=%.2f)",
-                finding.finding_id,
-                finding.cwe_id or "CWE-?",
-                Path(finding.file_path).name,
-                finding.trigger_line,
-                verdict,
-                finding.confidence,
-            )
-
-            if verdict == "SURVIVED":
-                baseline_ref = self.cfg.resolve_baseline_ref(node.repo)
-                if check_upstream and ((git_root / ".git").exists() or self.advisory_mirror is not None):
-                    up_res = await git_engine.check_upstream_patched(
-                        release_tag=baseline_ref,
-                        upstream_ref=self.cfg.upstream_ref,
-                        file_path=finding.file_path,
-                        trigger_line=finding.trigger_line,
-                        predicate=finding.root_predicate or finding.root_cause,
-                        evaluator=lambda snap, diff, pred, _r=node.repo, _s=falsify_res.session_id: self._eval_sem_bisect_predicate(
-                            repo=_r, session_id=_s, tier=2, snapshot=snap, diff_text=diff, predicate=pred
-                        ),
-                        symbol_hint=node.symbol,
-                        advisory_mirror=self.advisory_mirror,
-                        repo_name=node.repo,
-                        cwe_id=finding.cwe_id,
-                        title=finding.title,
+                    return await _falsify_one_inner(finding)
+                except BudgetExceededError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[FALSIFY] Transient error on %s (%s:%d): %s",
+                        finding.finding_id,
+                        Path(finding.file_path).name,
+                        finding.trigger_line,
+                        exc,
                     )
-                    finding.upstream_status = up_res.status
+                    return None
 
-                if run_bisect:
-                    if not (git_root / ".git").exists():
-                        hydrated = await async_ensure_git_repo_ready(self.cfg, node.repo)
-                        if hydrated is not None:
-                            git_root = hydrated
-                            git_engine = SemBisectEngine(git_root)
-                if run_bisect and (git_root / ".git").exists():
-                    bisect_res = await git_engine.semantic_bisect(
-                        ref=baseline_ref,
-                        file_path=finding.file_path,
-                        trigger_line=finding.trigger_line,
-                        predicate=finding.root_predicate or finding.root_cause,
-                        evaluator=lambda snap, diff, pred, _r=node.repo, _s=falsify_res.session_id: self._eval_sem_bisect_predicate(
-                            repo=_r, session_id=_s, tier=2, snapshot=snap, diff_text=diff, predicate=pred
-                        ),
-                        func_start=node.start_line,
-                        func_end=node.end_line,
-                        symbol_hint=node.symbol,
-                    )
-                    finding.intro_commit = bisect_res.introducing_commit
+        async def _falsify_one_inner(finding: FindingRecord) -> FindingRecord | None:
+            nonlocal git_root, git_engine
+            if True:
+                falsify_slice = self._read_source_slice(
+                    repo_root,
+                    finding.file_path,
+                    finding.trigger_line,
+                    finding.trigger_line,
+                    pad_before=40,
+                    pad_after=35,
+                    max_lines=100,
+                )
+                pre_falsify_conf = float(finding.confidence or 0.0)
+                falsify_prompt = build_falsifier_task(finding, node, source_context=falsify_slice, concise=onsite)
+                falsify_res = await self.runner.run(
+                    repo=node.repo,
+                    repo_root=repo_root,
+                    pattern="falsify",
+                    tier=3,
+                    task_prompt=falsify_prompt,
+                    cached_prefix="",
+                    max_turns=falsify_turns,
+                    meter_extra=f"falsify={finding.finding_id}",
+                )
+                parsed = extract_json_payload(falsify_res.final_text) or {}
+                verdict = str(parsed.get("verdict", "NEEDS_CONTEXT")).upper()
 
-                if not finding.cwe_id or finding.cwe_id == "CWE-0":
-                    c_slice = self._read_source_slice(
-                        repo_root, finding.file_path, finding.trigger_line, finding.trigger_line, pad_before=25, pad_after=25
+                # Information-seeking 1-shot tie-breaker: resolve high-conf NEEDS_CONTEXT with targeted lookup
+                if verdict == "NEEDS_CONTEXT" and pre_falsify_conf >= 0.70:
+                    prev_reason = str(parsed.get("reason", "")).strip() or "missing external symbol definition"
+                    logger.info(
+                        "[FALSIFY-RESOLVE] %s %s:%d returned NEEDS_CONTEXT (pre_conf=%.2f); running targeted resolution",
+                        finding.finding_id,
+                        Path(finding.file_path).name,
+                        finding.trigger_line,
+                        pre_falsify_conf,
                     )
-                    cwe_resp = await self.router.complete(
-                        tier=2,
-                        system_prompt="Classify root-cause CWE strictly as JSON.",
-                        cached_prefix="",
-                        messages=[{"role": "user", "content": build_cwe_prompt(finding, c_slice)}],
-                        worker_session=falsify_res.session_id,
-                        pattern="cwe_classify",
+                    resolve_prompt = (
+                        falsify_prompt
+                        + "\n\n### Mandatory Uncertainty Resolution (2nd Pass)\n"
+                        + f"A prior falsification pass returned `NEEDS_CONTEXT` because: {prev_reason}\n"
+                        + "Use `find_definition`, `resolve_constant_or_type`, or `trace_call_chain` (without `subdir` "
+                        + "so cross-module headers/templates are searched repo-wide) to resolve that exact unknown NOW, "
+                        + "then commit to `SURVIVED` or `KILLED_FP` if the code is in this repository."
+                    )
+                    falsify_res = await self.runner.run(
                         repo=node.repo,
-                    )
-                    cwe_json = extract_json_payload(cwe_resp.text) or {}
-                    if cwe_json.get("cwe_id"):
-                        finding.cwe_id = str(cwe_json["cwe_id"]).upper()
-
-                if generate_remediation:
-                    c_slice = self._read_source_slice(
-                        repo_root, finding.file_path, finding.trigger_line, finding.trigger_line, pad_before=30, pad_after=30
-                    )
-                    patch_resp = await self.router.complete(
-                        tier=2,
-                        system_prompt="Generate minimal defensive OpenHarmony C++ patches strictly as JSON.",
+                        repo_root=repo_root,
+                        pattern="falsify_resolve",
+                        tier=3,
+                        task_prompt=resolve_prompt,
                         cached_prefix="",
-                        messages=[{"role": "user", "content": build_patch_advisor_task(finding, c_slice)}],
-                        worker_session=falsify_res.session_id,
-                        pattern="patch_advisor",
-                        repo=node.repo,
+                        max_turns=min(4, falsify_turns),
+                        meter_extra=f"falsify_resolve={finding.finding_id}",
                     )
-                    patch_json = extract_json_payload(patch_resp.text) or {}
-                    if patch_json.get("unified_diff_suggestion"):
-                        finding.remediation = (
-                            f"{patch_json.get('patch_summary', '')}\n\n"
-                            f"{patch_json['unified_diff_suggestion']}\n\n"
-                            f"Regression Test Plan: {patch_json.get('regression_test_plan', '')}"
-                        ).strip()
+                    parsed = extract_json_payload(falsify_res.final_text) or parsed
+                    verdict = str(parsed.get("verdict", verdict)).upper()
 
-                survived.append(finding)
+                finding.falsify_verdict = verdict
+                finding.falsify_reason = str(parsed.get("reason", ""))
+                if parsed.get("verified_trigger_line") is not None:
+                    try:
+                        v_line = int(parsed["verified_trigger_line"])
+                        eff_cwe = str(parsed.get("verified_cwe_id") or finding.cwe_id or "")
+                        ok_v, cal_v, _ = observer.verify_trigger_line(finding.file_path, v_line, cwe_id=eff_cwe)
+                        if ok_v:
+                            finding.trigger_line = cal_v
+                    except (TypeError, ValueError):
+                        pass
+                if parsed.get("refined_root_predicate"):
+                    finding.root_predicate = str(parsed["refined_root_predicate"])
+                if parsed.get("verified_cwe_id"):
+                    finding.cwe_id = str(parsed["verified_cwe_id"]).upper()
+                if parsed.get("verified_severity"):
+                    finding.severity_est = str(parsed["verified_severity"]).upper()
+                if parsed.get("remediation"):
+                    finding.remediation = str(parsed["remediation"])
+                if parsed.get("confidence") is not None:
+                    finding.confidence = float(parsed["confidence"])
+                # Programmatic grounding check on Falsifier's cited file:line proof evidence
+                if verdict == "SURVIVED":
+                    ev_items = parsed.get("disproof_or_proof_evidence") or []
+                    v_cnt, broken_refs = observer.verify_evidence_refs(ev_items, default_file=finding.file_path)
+                    if broken_refs:
+                        logger.warning(
+                            "[FALSIFY-VERIFY] %s cited %d broken ref(s) (verified=%d): %s",
+                            finding.finding_id,
+                            len(broken_refs),
+                            v_cnt,
+                            ", ".join(broken_refs[:4]),
+                        )
+                        penalty = 0.20 if (v_cnt == 0 and len(broken_refs) >= 2) else min(0.12, 0.05 * len(broken_refs))
+                        finding.confidence = round(max(0.10, finding.confidence - penalty), 2)
+                logger.info(
+                    "[FALSIFY] %s %s %s:%d -> %s (conf=%.2f)",
+                    finding.finding_id,
+                    finding.cwe_id or "CWE-?",
+                    Path(finding.file_path).name,
+                    finding.trigger_line,
+                    verdict,
+                    finding.confidence,
+                )
 
-            self.db.upsert_finding(finding)
+                if verdict == "SURVIVED":
+                    baseline_ref = self.cfg.resolve_baseline_ref(node.repo)
+                    if check_upstream and ((git_root / ".git").exists() or self.advisory_mirror is not None):
+                        up_res = await git_engine.check_upstream_patched(
+                            release_tag=baseline_ref,
+                            upstream_ref=self.cfg.upstream_ref,
+                            file_path=finding.file_path,
+                            trigger_line=finding.trigger_line,
+                            predicate=finding.root_predicate or finding.root_cause,
+                            evaluator=lambda snap, diff, pred, _r=node.repo, _s=falsify_res.session_id: self._eval_sem_bisect_predicate(
+                                repo=_r, session_id=_s, tier=2, snapshot=snap, diff_text=diff, predicate=pred
+                            ),
+                            symbol_hint=node.symbol,
+                            advisory_mirror=self.advisory_mirror,
+                            repo_name=node.repo,
+                            cwe_id=finding.cwe_id,
+                            title=finding.title,
+                        )
+                        finding.upstream_status = up_res.status
+
+                    if run_bisect:
+                        if not (git_root / ".git").exists():
+                            hydrated = await async_ensure_git_repo_ready(self.cfg, node.repo)
+                            if hydrated is not None:
+                                git_root = hydrated
+                                git_engine = SemBisectEngine(git_root)
+                    if run_bisect and (git_root / ".git").exists():
+                        bisect_res = await git_engine.semantic_bisect(
+                            ref=baseline_ref,
+                            file_path=finding.file_path,
+                            trigger_line=finding.trigger_line,
+                            predicate=finding.root_predicate or finding.root_cause,
+                            evaluator=lambda snap, diff, pred, _r=node.repo, _s=falsify_res.session_id: self._eval_sem_bisect_predicate(
+                                repo=_r, session_id=_s, tier=2, snapshot=snap, diff_text=diff, predicate=pred
+                            ),
+                            func_start=node.start_line,
+                            func_end=node.end_line,
+                            symbol_hint=node.symbol,
+                        )
+                        finding.intro_commit = bisect_res.introducing_commit
+
+                    if not finding.cwe_id or finding.cwe_id == "CWE-0":
+                        c_slice = self._read_source_slice(
+                            repo_root, finding.file_path, finding.trigger_line, finding.trigger_line, pad_before=25, pad_after=25
+                        )
+                        cwe_resp = await self.router.complete(
+                            tier=2,
+                            system_prompt="Classify root-cause CWE strictly as JSON.",
+                            cached_prefix="",
+                            messages=[{"role": "user", "content": build_cwe_prompt(finding, c_slice)}],
+                            worker_session=falsify_res.session_id,
+                            pattern="cwe_classify",
+                            repo=node.repo,
+                        )
+                        cwe_json = extract_json_payload(cwe_resp.text) or {}
+                        if cwe_json.get("cwe_id"):
+                            finding.cwe_id = str(cwe_json["cwe_id"]).upper()
+
+                    if generate_remediation:
+                        c_slice = self._read_source_slice(
+                            repo_root, finding.file_path, finding.trigger_line, finding.trigger_line, pad_before=30, pad_after=30
+                        )
+                        patch_resp = await self.router.complete(
+                            tier=2,
+                            system_prompt="Generate minimal defensive OpenHarmony C++ patches strictly as JSON.",
+                            cached_prefix="",
+                            messages=[{"role": "user", "content": build_patch_advisor_task(finding, c_slice)}],
+                            worker_session=falsify_res.session_id,
+                            pattern="patch_advisor",
+                            repo=node.repo,
+                        )
+                        patch_json = extract_json_payload(patch_resp.text) or {}
+                        if patch_json.get("unified_diff_suggestion"):
+                            finding.remediation = (
+                                f"{patch_json.get('patch_summary', '')}\n\n"
+                                f"{patch_json['unified_diff_suggestion']}\n\n"
+                                f"Regression Test Plan: {patch_json.get('regression_test_plan', '')}"
+                            ).strip()
+
+                    self.db.upsert_finding(finding)
+                    return finding
+
+                self.db.upsert_finding(finding)
+                return None
+
+        falsify_outcomes = await asyncio.gather(*(_falsify_one(f) for f in candidates))
+        survived = [f for f in falsify_outcomes if f is not None]
 
         # Clean up superseded Tier-1 PENDING drafts so findings table stays crisp
         self.db.delete_pending_findings_for_node(node.node_id, keep_ids=kept_ids)
@@ -505,9 +745,10 @@ class CyberneticScheduler:
         variant_hunt: bool = False,
         target_new_findings: int | None = None,
         reexplore_covered: bool = False,
+        deadline_monotonic: float | None = None,
     ) -> dict[str, Any]:
         """Drive the Active SLAM frontier via a continuous asyncio.Queue worker pool (zero batch barriers)."""
-        fetch_limit = (max_nodes * 3) if (max_nodes is not None and mode == "onsite") else max_nodes
+        fetch_limit = max(max_nodes * 6, 120) if (max_nodes is not None and mode == "onsite") else max_nodes
         frontier = self.db.fetch_frontier_queue(
             status="UNVISITED",
             repo=repo_filter,
@@ -516,8 +757,27 @@ class CyberneticScheduler:
         )
         is_reexplore = False
         exclude_locs: list[tuple[str, int]] | None = None
+        reserve_nodes: list[SurfaceNode] = []
         if mode == "onsite" and max_nodes is not None and len(frontier) > max_nodes:
-            frontier = diversify_frontier(frontier, max_nodes=max_nodes, per_file_decay=6.0)
+            distinct_shards = {_node_shard_id(n) for n in frontier if _node_shard_id(n) != "."}
+            shard_cap = (
+                max(2, math.ceil(max_nodes / min(len(distinct_shards), 5)))
+                if len(distinct_shards) >= 3
+                else None
+            )
+            # Keep a bounded reserve pool (up to 2x max_nodes) so Online EIG can dynamically pull
+            # sibling nodes when a shard yields a confirmed bug, while strictly capping audited nodes at `max_nodes`!
+            pool_cap = min(len(frontier), max(max_nodes * 2, max_nodes + 12)) if len(distinct_shards) >= 2 else max_nodes
+            diversified_pool = diversify_frontier(
+                frontier,
+                max_nodes=pool_cap,
+                per_file_decay=15.0,
+                max_per_file=4,
+                per_shard_decay=10.0 if len(distinct_shards) >= 2 else 0.0,
+                max_per_shard=shard_cap,
+            )
+            frontier = diversified_pool[:max_nodes]
+            reserve_nodes = diversified_pool[max_nodes:]
         if not frontier and reexplore_covered:
             # All mapped nodes already visited: switch to exclusion-based deep re-exploration
             is_reexplore = True
@@ -525,7 +785,7 @@ class CyberneticScheduler:
             exclude_locs = [(str(f["file_path"]), int(f["trigger_line"])) for f in existing_survived]
             re_limit = max_nodes if (max_nodes is not None and max_nodes > 0) else 15
             cand_nodes: list[SurfaceNode] = []
-            for st_name in ("AUDITED_CLEAN", "FALSIFIED", "CONFIRMED"):
+            for st_name in ("ERROR", "AUDITED_CLEAN", "FALSIFIED", "CONFIRMED"):
                 cand_nodes.extend(
                     self.db.fetch_frontier_queue(
                         status=st_name,
@@ -549,30 +809,47 @@ class CyberneticScheduler:
                 "coverage": self.db.get_coverage_summary(),
             }
 
-        # Precompute shared KV-cacheable prefix per (repo, module_group) cluster
+        # Precompute shared KV-cacheable prefix per (repo, module_group) cluster (with zero-copy mini-repo shard map)
         cluster_nodes: dict[tuple[str, str], list[SurfaceNode]] = {}
-        for n in frontier:
+        for n in [*frontier, *reserve_nodes]:
             cluster_nodes.setdefault((n.repo, n.module_group), []).append(n)
-        cluster_prefixes: dict[tuple[str, str], str] = {
-            key: build_module_prefix(key[0], key[1], grp[0].archetype, grp)
-            for key, grp in cluster_nodes.items()
-        }
+        repo_shards: dict[str, dict[str, SubModuleShard]] = {}
+        for rname in {k[0] for k in cluster_nodes}:
+            rpath = self.cfg.resolve_repo_path(rname)
+            if rpath.is_dir():
+                repo_shards[rname] = partition_repo_into_shards(rpath)
+        cluster_prefixes: dict[tuple[str, str], str] = {}
+        for key, grp in cluster_nodes.items():
+            shards_map = repo_shards.get(key[0]) or {}
+            shard_ctx = None
+            if len(shards_map) > 1:
+                sid = _node_shard_id(grp[0])
+                shard_obj = shards_map.get(sid) or shards_map.get(assign_file_to_shard(grp[0].file_path, shards_map))
+                if shard_obj is not None and shard_obj.shard_id != ".":
+                    shard_ctx = build_shard_context_summary(shard_obj)
+            cluster_prefixes[key] = build_module_prefix(
+                key[0], key[1], grp[0].archetype, grp, shard_context=shard_ctx
+            )
 
         processed = 0
         batch_cleaned = 0
         total_confirmed = 0
         confirmed_records: list[FindingRecord] = []
         stop_event = asyncio.Event()
+        eig_tracker = OnlineShardEntropyTracker()
+        jsd_budget = [3 if mode == "onsite" else 6]
 
-        # In onsite mode, run high-concurrency zero-tool batch pre-screening on short sibling nodes first!
+        # Streamed zero-barrier pipeline with Online EIG priority pool:
+        # direct deep-audit items + reserve siblings compete dynamically by live shard information gain!
+        primary_clusters: dict[tuple[str, str], list[SurfaceNode]] = {}
+        for n in frontier:
+            primary_clusters.setdefault((n.repo, n.module_group), []).append(n)
         work_items: list[tuple[SurfaceNode, bool]] = []  # (node, skip_triage)
+        packs: list[list[SurfaceNode]] = []
         if mode == "onsite" and not is_reexplore:
-            packs: list[list[SurfaceNode]] = []
-            for key, grp in cluster_nodes.items():
+            for key, grp in primary_clusters.items():
                 small: list[SurfaceNode] = []
                 for n in grp:
-                    # Allow short non-outlier SA_IPC pass-through wrappers without sensitive sinks into fast batch_triage;
-                    # send ENGINE_SUBDIR windows, privilege_delta/sink IPC handlers, and high-signal NATIVE_SINK directly to deep_audit!
                     has_ipc_sinks = bool((n.auth_summary or {}).get("sensitive_sinks"))
                     is_high_signal_ipc = n.archetype == "SA_IPC" and (
                         n.privilege_delta or has_ipc_sinks or (n.end_line - n.start_line) > 45
@@ -593,55 +870,123 @@ class CyberneticScheduler:
                         packs.append(chunk)
                     else:
                         work_items.extend((n, False) for n in chunk)
-
-            if packs:
-                sem_bt = asyncio.Semaphore(max(1, self.cfg.budget.max_concurrency))
-
-                async def _screen_pack(pack: list[SurfaceNode]) -> tuple[list[SurfaceNode], list[SurfaceNode]]:
-                    if stop_event.is_set():
-                        return [], []
-                    async with sem_bt:
-                        pfx = cluster_prefixes[(pack[0].repo, pack[0].module_group)]
-                        try:
-                            return await self.batch_triage_nodes(pack, module_prefix=pfx)
-                        except BudgetExceededError:
-                            stop_event.set()
-                            return [], []
-
-                pack_results = await asyncio.gather(*(_screen_pack(p) for p in packs), return_exceptions=True)
-                for p, res in zip(packs, pack_results, strict=True):
-                    if isinstance(res, Exception):
-                        logger.warning("Batch triage fallback on cluster: %s", res)
-                        work_items.extend((n, False) for n in p)
-                    else:
-                        cln, susp = res
-                        batch_cleaned += len(cln)
-                        processed += len(cln)
-                        work_items.extend((n, True) for n in susp)
+            for rn in reserve_nodes:
+                work_items.append((rn, False))
         else:
             work_items = [(n, is_reexplore) for n in frontier]
 
-        queue: asyncio.Queue[tuple[SurfaceNode, bool]] = asyncio.Queue()
-        for item in work_items:
-            queue.put_nowait(item)
+        max_audit_budget = len(frontier)
+        dispatched_deep = 0
+        file_dispatched: dict[str, int] = {}
+        pending_pool: list[tuple[SurfaceNode, bool, int]] = [(n, st, idx) for idx, (n, st) in enumerate(work_items)]
+        pool_seq = len(pending_pool)
+        producer_done = False
+        pool_cond = asyncio.Condition()
 
-        worker_count = max(1, min(self.cfg.budget.max_concurrency, max(1, queue.qsize())))
+        worker_count = max(1, min(self.cfg.budget.max_concurrency, max(1, min(max_audit_budget, len(pending_pool) + len(packs) * 2))))
         logger.info(
-            "[AUDIT] Dispatched %d deep-audit nodes (%d batch-cleaned, mode=%s, workers=%d)",
-            queue.qsize(),
-            batch_cleaned,
+            "[AUDIT] Pipeline started (%d direct+%d reserve nodes, %d batch-triage packs, budget=%d, mode=%s, workers=%d)",
+            len(work_items) - len(reserve_nodes),
+            len(reserve_nodes),
+            len(packs),
+            max_audit_budget,
             mode,
             worker_count,
         )
 
+        async def _push_pool(node: SurfaceNode, skip_triage: bool) -> None:
+            nonlocal pool_seq
+            async with pool_cond:
+                pending_pool.append((node, skip_triage, pool_seq))
+                pool_seq += 1
+                pool_cond.notify(1)
+
+        async def _pop_next_eig() -> tuple[SurfaceNode, bool] | None:
+            nonlocal dispatched_deep
+            async with pool_cond:
+                while True:
+                    if stop_event.is_set() or (dispatched_deep + batch_cleaned) >= max_audit_budget:
+                        return None
+                    if pending_pool:
+                        best_idx = 0
+                        best_key: tuple[float, float, int] | None = None
+                        for idx, (cand, _, seq) in enumerate(pending_pool):
+                            sid = _node_shard_id(cand)
+                            f_pen = 12.0 * file_dispatched.get(cand.file_path, 0)
+                            eff = cand.priority_score + eig_tracker.priority_delta(sid) - f_pen
+                            key_t = (eff, cand.priority_score, -seq)
+                            if best_key is None or key_t > best_key:
+                                best_key = key_t
+                                best_idx = idx
+                        node, skip_triage, _ = pending_pool.pop(best_idx)
+                        dispatched_deep += 1
+                        file_dispatched[node.file_path] = file_dispatched.get(node.file_path, 0) + 1
+                        eig_tracker.mark_dispatched(_node_shard_id(node))
+                        return node, skip_triage
+                    if producer_done:
+                        return None
+                    await pool_cond.wait()
+
+        async def _batch_producer() -> None:
+            nonlocal batch_cleaned, processed
+            if not packs:
+                return
+            bt_concurrency = max(1, min(self.cfg.budget.max_concurrency, 3))
+            sem_bt = asyncio.Semaphore(bt_concurrency)
+
+            async def _screen_pack(pack: list[SurfaceNode]) -> None:
+                nonlocal batch_cleaned, processed
+                if stop_event.is_set() or (deadline_monotonic is not None and time.monotonic() >= deadline_monotonic):
+                    stop_event.set()
+                    return
+                async with sem_bt:
+                    if stop_event.is_set() or (deadline_monotonic is not None and time.monotonic() >= deadline_monotonic):
+                        stop_event.set()
+                        return
+                    pfx = cluster_prefixes[(pack[0].repo, pack[0].module_group)]
+                    try:
+                        cln, susp = await self.batch_triage_nodes(pack, module_prefix=pfx)
+                        batch_cleaned += len(cln)
+                        processed += len(cln)
+                        for cn in cln:
+                            eig_tracker.record_outcome(_node_shard_id(cn), is_clean=True)
+                        for n in susp:
+                            await _push_pool(n, True)
+                    except BudgetExceededError:
+                        stop_event.set()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("Batch triage fallback on cluster: %s", exc)
+                        for n in pack:
+                            await _push_pool(n, False)
+
+            await asyncio.gather(*(_screen_pack(p) for p in packs))
+
+        async def _producer_with_sentinels() -> None:
+            nonlocal producer_done
+            try:
+                await _batch_producer()
+            finally:
+                async with pool_cond:
+                    producer_done = True
+                    pool_cond.notify_all()
+
         async def _worker() -> None:
             nonlocal processed, total_confirmed
-            while not stop_event.is_set():
-                try:
-                    node, skip_triage = queue.get_nowait()
-                except asyncio.QueueEmpty:
+            while True:
+                item = await _pop_next_eig()
+                if item is None:
                     return
+                node, skip_triage = item
+                if stop_event.is_set():
+                    continue
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    logger.info("[TIMEOUT] Reached soft challenge audit time budget; stopping cleanly to submit findings.")
+                    stop_event.set()
+                    async with pool_cond:
+                        pool_cond.notify_all()
+                    continue
                 pfx = cluster_prefixes[(node.repo, node.module_group)]
+                sid = _node_shard_id(node)
                 try:
                     surv = await self.audit_single_node(
                         node,
@@ -652,14 +997,23 @@ class CyberneticScheduler:
                         generate_remediation=generate_remediation,
                         skip_triage=skip_triage,
                         exclude_locations=exclude_locs,
+                        jsd_budget=jsd_budget,
                     )
+                    eig_tracker.record_outcome(sid, survived_count=len(surv), is_clean=(len(surv) == 0))
+                    if surv and sid != ".":
+                        logger.info(
+                            "[EIG-BOOST] Shard %s yielded %d finding(s) -> live priority delta %+.1f",
+                            sid,
+                            len(surv),
+                            eig_tracker.priority_delta(sid),
+                        )
                     processed += 1
                     total_confirmed += len(surv)
                     confirmed_records.extend(surv)
                     logger.info(
                         "[PROGRESS] %d/%d nodes | %d survived | $%.4f",
                         processed,
-                        len(frontier),
+                        max_audit_budget,
                         total_confirmed,
                         self.db.get_total_spend_usd(),
                     )
@@ -669,16 +1023,19 @@ class CyberneticScheduler:
                             target_new_findings,
                         )
                         stop_event.set()
+                        async with pool_cond:
+                            pool_cond.notify_all()
                 except BudgetExceededError:
                     logger.warning("Stopping audit pool cleanly: budget ceiling reached.")
                     self.db.update_node_status(node.node_id, "UNVISITED")
                     stop_event.set()
+                    async with pool_cond:
+                        pool_cond.notify_all()
                 except Exception as exc:  # noqa: BLE001
                     logger.error("Worker error on %s: %s", node.node_id, exc)
                     self.db.update_node_status(node.node_id, "ERROR")
                 finally:
-                    queue.task_done()
-                    if processed % 5 == 0:
+                    if processed % 5 == 0 and processed > 0:
                         self.db.save_checkpoint(
                             "scheduler:progress",
                             {
@@ -690,8 +1047,8 @@ class CyberneticScheduler:
                             },
                         )
 
-        if not stop_event.is_set() and not queue.empty():
-            await asyncio.gather(*(_worker() for _ in range(worker_count)))
+        if not stop_event.is_set() and (pending_pool or packs):
+            await asyncio.gather(_producer_with_sentinels(), *(_worker() for _ in range(worker_count)))
 
         # Optional bounded Variant-Hunt pass (`--variant-hunt`, OFF by default)
         variant_nodes_audited = 0
