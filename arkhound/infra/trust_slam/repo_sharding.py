@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from arkhound.infra.fs_walk import ALL_CODE_EXTS, HEADER_EXTS, walk_repo_files
+from arkhound.infra.info_theory import compute_structural_entropy_couplings
 
 BUILD_MARKERS: frozenset[str] = frozenset(
     {
@@ -59,6 +60,8 @@ class SubModuleShard:
     src_count: int = 0
     header_count: int = 0
     has_build_file: bool = False
+    coupled_shards: list[str] = field(default_factory=list)
+    coupled_files: list[str] = field(default_factory=list)
 
 
 def _has_build_marker(dir_path: Path, cache: dict[Path, bool]) -> bool:
@@ -254,6 +257,23 @@ def partition_repo_into_shards(
             header_count=hdr_c,
             has_build_file=split_build.get(sid, False),
         )
+
+    # Pass 4: 2D Structural Entropy (ΔH^2D < 0) cross-directory coupling discovery
+    if len(shards) > 1:
+        couplings = compute_structural_entropy_couplings(
+            resolved_root, {sid: sh.files for sid, sh in shards.items()}
+        )
+        for sid, edges in couplings.items():
+            sh = shards.get(sid)
+            if sh is None:
+                continue
+            sh.coupled_shards = [e.partner_shard for e in edges]
+            cfiles: list[str] = []
+            for e in edges:
+                for cf in e.coupled_files:
+                    if cf not in cfiles:
+                        cfiles.append(cf)
+            sh.coupled_files = cfiles[:10]
     return shards
 
 
@@ -284,4 +304,6 @@ def build_shard_context_summary(shard: SubModuleShard, *, max_files: int = 24) -
         "header_count": shard.header_count,
         "files_shown": shown,
         "total_files": len(shard.files),
+        "coupled_shards": list(shard.coupled_shards),
+        "coupled_files": list(shard.coupled_files),
     }

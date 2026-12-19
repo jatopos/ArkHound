@@ -567,6 +567,7 @@ def _cmd_shards(args: argparse.Namespace) -> int:
                 "src_count": s.src_count,
                 "header_count": s.header_count,
                 "has_build_file": s.has_build_file,
+                "coupled_shards": s.coupled_shards,
                 "sample_files": s.files[:6],
             }
             for s in sorted(shards.values(), key=lambda x: (-x.src_count, x.shard_id))

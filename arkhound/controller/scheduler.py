@@ -32,6 +32,12 @@ from arkhound.infra.git_archaeology import (
     SemBisectEngine,
     async_ensure_git_repo_ready,
 )
+from arkhound.infra.info_theory import (
+    OnlineShardEntropyTracker,
+    code_structural_entropy,
+    compute_disagreement_jsd,
+    ib_compress_source_slice,
+)
 from arkhound.infra.trust_slam.repo_sharding import (
     SubModuleShard,
     assign_file_to_shard,
@@ -268,6 +274,7 @@ class CyberneticScheduler:
         generate_remediation: bool = False,
         skip_triage: bool = False,
         exclude_locations: list[tuple[str, int]] | None = None,
+        jsd_budget: list[int] | None = None,
     ) -> list[FindingRecord]:
         """Run VOI-escalated audit pipeline with pre-loaded surrounding context & parallel tool calls."""
         repo_root = self.cfg.resolve_repo_path(node.repo)
@@ -283,6 +290,20 @@ class CyberneticScheduler:
             pad_after=15 if is_engine_window else 30,
             max_lines=480 if is_engine_window else 240,
         )
+        # Information-Bottleneck context compression: collapse low-MI log/comment runs on long functions
+        src_slice, ib_meta = ib_compress_source_slice(
+            src_slice,
+            compress_threshold=280 if is_engine_window else 135,
+        )
+        if ib_meta.get("compressed"):
+            logger.debug(
+                "[IB-SLICE] %s:%s compressed %d -> %d lines (ratio=%.2f)",
+                Path(node.file_path).name,
+                node.symbol,
+                ib_meta["orig_lines"],
+                ib_meta["kept_lines"],
+                ib_meta["ratio"],
+            )
         onsite = mode == "onsite"
         candidates: list[FindingRecord] = []
         triage_conf = 0.0
@@ -378,26 +399,53 @@ class CyberneticScheduler:
             if deep_obs.get("findings"):
                 candidates = list(deep_obs["findings"])
 
-            # Hard-Challenge Tier-3 Escalation: when Tier-2 flags `needs_escalation` or exhausts turns with unresolved
-            # multi-hop hypotheses, escalate to Tier-3 with higher turn budget and deterministic verification tools!
+            # Hard-Challenge Tier-3 Escalation: explicit model `needs_escalation`, turn exhaustion with
+            # uncertainties, OR high Jensen-Shannon Disagreement Entropy between static prior & Tier-2 CLEAN.
             deep_uncertainties = [u for u in (deep_obs.get("uncertainties") or []) if str(u).strip()]
+            explicit_escalation = bool(deep_obs.get("escalate")) or (
+                deep_res.turns_used >= deep_turns and bool(deep_uncertainties)
+            )
+            jsd_escalation = False
+            jsd_bits = 0.0
+            if not candidates and not explicit_escalation and (jsd_budget is None or jsd_budget[0] > 0):
+                risk_sigs = list((node.auth_summary or {}).get("risk_signals") or [])
+                code_h = code_structural_entropy(src_slice)
+                deep_conf = float(deep_obs.get("confidence", 0.5))
+                jsd_bits, p_stat, p_llm = compute_disagreement_jsd(
+                    priority_score=node.priority_score,
+                    risk_signals=risk_sigs,
+                    code_entropy_bits=code_h,
+                    pre_auth_reads=node.pre_auth_reads,
+                    privilege_delta=node.privilege_delta,
+                    llm_has_findings=False,
+                    llm_confidence=deep_conf,
+                    turns_used=deep_res.turns_used,
+                )
+                if jsd_bits >= 0.26 and p_stat >= 0.55 and (deep_res.turns_used <= 2 or deep_conf < 0.80):
+                    jsd_escalation = True
+                    if jsd_budget is not None:
+                        jsd_budget[0] -= 1
+                    deep_uncertainties.append(
+                        f"High static-vs-Tier2 disagreement entropy (JSD={jsd_bits:.2f} bits, "
+                        f"P_static={p_stat:.2f}, P_llm={p_llm:.2f}, H_code={code_h:.2f}, signals={risk_sigs[:4]}): "
+                        "independently verify cross-file caller/callee invariants and bounds before clearing."
+                    )
+
             wants_hard_escalation = (
                 not candidates
-                and (
-                    bool(deep_obs.get("escalate"))
-                    or (deep_res.turns_used >= deep_turns and bool(deep_uncertainties))
-                )
+                and (explicit_escalation or jsd_escalation)
                 and (not onsite or node.priority_score >= 55.0)
             )
             if wants_hard_escalation:
                 esc_turns = min(10, max(8, self.cfg.budget.max_worker_turns))
+                esc_tag = f"JSD={jsd_bits:.2f}" if jsd_escalation else f"uncertainties={len(deep_uncertainties)}"
                 logger.info(
-                    "[ESCALATE->T3] %s:%s (P=%.1f, turns=%d, uncertainties=%d)",
+                    "[ESCALATE->T3] %s:%s (P=%.1f, turns=%d, %s)",
                     Path(node.file_path).name,
                     node.symbol,
                     node.priority_score,
                     esc_turns,
-                    len(deep_uncertainties),
+                    esc_tag,
                 )
                 esc_evidence = self.db.get_evidence_for_node(node.node_id)
                 esc_prompt = build_hard_escalation_task(
@@ -491,18 +539,52 @@ class CyberneticScheduler:
                     pad_after=35,
                     max_lines=100,
                 )
+                pre_falsify_conf = float(finding.confidence or 0.0)
+                falsify_prompt = build_falsifier_task(finding, node, source_context=falsify_slice, concise=onsite)
                 falsify_res = await self.runner.run(
                     repo=node.repo,
                     repo_root=repo_root,
                     pattern="falsify",
                     tier=3,
-                    task_prompt=build_falsifier_task(finding, node, source_context=falsify_slice, concise=onsite),
+                    task_prompt=falsify_prompt,
                     cached_prefix="",
                     max_turns=falsify_turns,
                     meter_extra=f"falsify={finding.finding_id}",
                 )
                 parsed = extract_json_payload(falsify_res.final_text) or {}
                 verdict = str(parsed.get("verdict", "NEEDS_CONTEXT")).upper()
+
+                # Information-seeking 1-shot tie-breaker: resolve high-conf NEEDS_CONTEXT with targeted lookup
+                if verdict == "NEEDS_CONTEXT" and pre_falsify_conf >= 0.70:
+                    prev_reason = str(parsed.get("reason", "")).strip() or "missing external symbol definition"
+                    logger.info(
+                        "[FALSIFY-RESOLVE] %s %s:%d returned NEEDS_CONTEXT (pre_conf=%.2f); running targeted resolution",
+                        finding.finding_id,
+                        Path(finding.file_path).name,
+                        finding.trigger_line,
+                        pre_falsify_conf,
+                    )
+                    resolve_prompt = (
+                        falsify_prompt
+                        + "\n\n### Mandatory Uncertainty Resolution (2nd Pass)\n"
+                        + f"A prior falsification pass returned `NEEDS_CONTEXT` because: {prev_reason}\n"
+                        + "Use `find_definition`, `resolve_constant_or_type`, or `trace_call_chain` (without `subdir` "
+                        + "so cross-module headers/templates are searched repo-wide) to resolve that exact unknown NOW, "
+                        + "then commit to `SURVIVED` or `KILLED_FP` if the code is in this repository."
+                    )
+                    falsify_res = await self.runner.run(
+                        repo=node.repo,
+                        repo_root=repo_root,
+                        pattern="falsify_resolve",
+                        tier=3,
+                        task_prompt=resolve_prompt,
+                        cached_prefix="",
+                        max_turns=min(4, falsify_turns),
+                        meter_extra=f"falsify_resolve={finding.finding_id}",
+                    )
+                    parsed = extract_json_payload(falsify_res.final_text) or parsed
+                    verdict = str(parsed.get("verdict", verdict)).upper()
+
                 finding.falsify_verdict = verdict
                 finding.falsify_reason = str(parsed.get("reason", ""))
                 if parsed.get("verified_trigger_line") is not None:
@@ -675,6 +757,7 @@ class CyberneticScheduler:
         )
         is_reexplore = False
         exclude_locs: list[tuple[str, int]] | None = None
+        reserve_nodes: list[SurfaceNode] = []
         if mode == "onsite" and max_nodes is not None and len(frontier) > max_nodes:
             distinct_shards = {_node_shard_id(n) for n in frontier if _node_shard_id(n) != "."}
             shard_cap = (
@@ -682,14 +765,19 @@ class CyberneticScheduler:
                 if len(distinct_shards) >= 3
                 else None
             )
-            frontier = diversify_frontier(
+            # Keep a bounded reserve pool (up to 2x max_nodes) so Online EIG can dynamically pull
+            # sibling nodes when a shard yields a confirmed bug, while strictly capping audited nodes at `max_nodes`!
+            pool_cap = min(len(frontier), max(max_nodes * 2, max_nodes + 12)) if len(distinct_shards) >= 2 else max_nodes
+            diversified_pool = diversify_frontier(
                 frontier,
-                max_nodes=max_nodes,
+                max_nodes=pool_cap,
                 per_file_decay=15.0,
                 max_per_file=4,
                 per_shard_decay=10.0 if len(distinct_shards) >= 2 else 0.0,
                 max_per_shard=shard_cap,
             )
+            frontier = diversified_pool[:max_nodes]
+            reserve_nodes = diversified_pool[max_nodes:]
         if not frontier and reexplore_covered:
             # All mapped nodes already visited: switch to exclusion-based deep re-exploration
             is_reexplore = True
@@ -723,7 +811,7 @@ class CyberneticScheduler:
 
         # Precompute shared KV-cacheable prefix per (repo, module_group) cluster (with zero-copy mini-repo shard map)
         cluster_nodes: dict[tuple[str, str], list[SurfaceNode]] = {}
-        for n in frontier:
+        for n in [*frontier, *reserve_nodes]:
             cluster_nodes.setdefault((n.repo, n.module_group), []).append(n)
         repo_shards: dict[str, dict[str, SubModuleShard]] = {}
         for rname in {k[0] for k in cluster_nodes}:
@@ -748,12 +836,18 @@ class CyberneticScheduler:
         total_confirmed = 0
         confirmed_records: list[FindingRecord] = []
         stop_event = asyncio.Event()
+        eig_tracker = OnlineShardEntropyTracker()
+        jsd_budget = [3 if mode == "onsite" else 6]
 
-        # Streamed zero-barrier pipeline: direct deep-audit items start immediately while batch_triage feeds suspects live!
+        # Streamed zero-barrier pipeline with Online EIG priority pool:
+        # direct deep-audit items + reserve siblings compete dynamically by live shard information gain!
+        primary_clusters: dict[tuple[str, str], list[SurfaceNode]] = {}
+        for n in frontier:
+            primary_clusters.setdefault((n.repo, n.module_group), []).append(n)
         work_items: list[tuple[SurfaceNode, bool]] = []  # (node, skip_triage)
         packs: list[list[SurfaceNode]] = []
         if mode == "onsite" and not is_reexplore:
-            for key, grp in cluster_nodes.items():
+            for key, grp in primary_clusters.items():
                 small: list[SurfaceNode] = []
                 for n in grp:
                     has_ipc_sinks = bool((n.auth_summary or {}).get("sensitive_sinks"))
@@ -776,21 +870,62 @@ class CyberneticScheduler:
                         packs.append(chunk)
                     else:
                         work_items.extend((n, False) for n in chunk)
+            for rn in reserve_nodes:
+                work_items.append((rn, False))
         else:
             work_items = [(n, is_reexplore) for n in frontier]
 
-        queue: asyncio.Queue[tuple[SurfaceNode, bool] | None] = asyncio.Queue()
-        for item in work_items:
-            queue.put_nowait(item)
+        max_audit_budget = len(frontier)
+        dispatched_deep = 0
+        file_dispatched: dict[str, int] = {}
+        pending_pool: list[tuple[SurfaceNode, bool, int]] = [(n, st, idx) for idx, (n, st) in enumerate(work_items)]
+        pool_seq = len(pending_pool)
+        producer_done = False
+        pool_cond = asyncio.Condition()
 
-        worker_count = max(1, min(self.cfg.budget.max_concurrency, max(1, queue.qsize() + len(packs) * 2)))
+        worker_count = max(1, min(self.cfg.budget.max_concurrency, max(1, min(max_audit_budget, len(pending_pool) + len(packs) * 2))))
         logger.info(
-            "[AUDIT] Pipeline started (%d direct nodes + %d batch-triage packs, mode=%s, workers=%d)",
-            queue.qsize(),
+            "[AUDIT] Pipeline started (%d direct+%d reserve nodes, %d batch-triage packs, budget=%d, mode=%s, workers=%d)",
+            len(work_items) - len(reserve_nodes),
+            len(reserve_nodes),
             len(packs),
+            max_audit_budget,
             mode,
             worker_count,
         )
+
+        async def _push_pool(node: SurfaceNode, skip_triage: bool) -> None:
+            nonlocal pool_seq
+            async with pool_cond:
+                pending_pool.append((node, skip_triage, pool_seq))
+                pool_seq += 1
+                pool_cond.notify(1)
+
+        async def _pop_next_eig() -> tuple[SurfaceNode, bool] | None:
+            nonlocal dispatched_deep
+            async with pool_cond:
+                while True:
+                    if stop_event.is_set() or (dispatched_deep + batch_cleaned) >= max_audit_budget:
+                        return None
+                    if pending_pool:
+                        best_idx = 0
+                        best_key: tuple[float, float, int] | None = None
+                        for idx, (cand, _, seq) in enumerate(pending_pool):
+                            sid = _node_shard_id(cand)
+                            f_pen = 12.0 * file_dispatched.get(cand.file_path, 0)
+                            eff = cand.priority_score + eig_tracker.priority_delta(sid) - f_pen
+                            key_t = (eff, cand.priority_score, -seq)
+                            if best_key is None or key_t > best_key:
+                                best_key = key_t
+                                best_idx = idx
+                        node, skip_triage, _ = pending_pool.pop(best_idx)
+                        dispatched_deep += 1
+                        file_dispatched[node.file_path] = file_dispatched.get(node.file_path, 0) + 1
+                        eig_tracker.mark_dispatched(_node_shard_id(node))
+                        return node, skip_triage
+                    if producer_done:
+                        return None
+                    await pool_cond.wait()
 
         async def _batch_producer() -> None:
             nonlocal batch_cleaned, processed
@@ -813,41 +948,45 @@ class CyberneticScheduler:
                         cln, susp = await self.batch_triage_nodes(pack, module_prefix=pfx)
                         batch_cleaned += len(cln)
                         processed += len(cln)
+                        for cn in cln:
+                            eig_tracker.record_outcome(_node_shard_id(cn), is_clean=True)
                         for n in susp:
-                            queue.put_nowait((n, True))
+                            await _push_pool(n, True)
                     except BudgetExceededError:
                         stop_event.set()
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("Batch triage fallback on cluster: %s", exc)
                         for n in pack:
-                            queue.put_nowait((n, False))
+                            await _push_pool(n, False)
 
             await asyncio.gather(*(_screen_pack(p) for p in packs))
 
         async def _producer_with_sentinels() -> None:
+            nonlocal producer_done
             try:
                 await _batch_producer()
             finally:
-                for _ in range(worker_count):
-                    queue.put_nowait(None)
+                async with pool_cond:
+                    producer_done = True
+                    pool_cond.notify_all()
 
         async def _worker() -> None:
             nonlocal processed, total_confirmed
             while True:
-                item = await queue.get()
+                item = await _pop_next_eig()
                 if item is None:
-                    queue.task_done()
                     return
                 node, skip_triage = item
                 if stop_event.is_set():
-                    queue.task_done()
                     continue
                 if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
                     logger.info("[TIMEOUT] Reached soft challenge audit time budget; stopping cleanly to submit findings.")
                     stop_event.set()
-                    queue.task_done()
+                    async with pool_cond:
+                        pool_cond.notify_all()
                     continue
                 pfx = cluster_prefixes[(node.repo, node.module_group)]
+                sid = _node_shard_id(node)
                 try:
                     surv = await self.audit_single_node(
                         node,
@@ -858,14 +997,23 @@ class CyberneticScheduler:
                         generate_remediation=generate_remediation,
                         skip_triage=skip_triage,
                         exclude_locations=exclude_locs,
+                        jsd_budget=jsd_budget,
                     )
+                    eig_tracker.record_outcome(sid, survived_count=len(surv), is_clean=(len(surv) == 0))
+                    if surv and sid != ".":
+                        logger.info(
+                            "[EIG-BOOST] Shard %s yielded %d finding(s) -> live priority delta %+.1f",
+                            sid,
+                            len(surv),
+                            eig_tracker.priority_delta(sid),
+                        )
                     processed += 1
                     total_confirmed += len(surv)
                     confirmed_records.extend(surv)
                     logger.info(
                         "[PROGRESS] %d/%d nodes | %d survived | $%.4f",
                         processed,
-                        len(frontier),
+                        max_audit_budget,
                         total_confirmed,
                         self.db.get_total_spend_usd(),
                     )
@@ -875,16 +1023,19 @@ class CyberneticScheduler:
                             target_new_findings,
                         )
                         stop_event.set()
+                        async with pool_cond:
+                            pool_cond.notify_all()
                 except BudgetExceededError:
                     logger.warning("Stopping audit pool cleanly: budget ceiling reached.")
                     self.db.update_node_status(node.node_id, "UNVISITED")
                     stop_event.set()
+                    async with pool_cond:
+                        pool_cond.notify_all()
                 except Exception as exc:  # noqa: BLE001
                     logger.error("Worker error on %s: %s", node.node_id, exc)
                     self.db.update_node_status(node.node_id, "ERROR")
                 finally:
-                    queue.task_done()
-                    if processed % 5 == 0:
+                    if processed % 5 == 0 and processed > 0:
                         self.db.save_checkpoint(
                             "scheduler:progress",
                             {
@@ -896,7 +1047,7 @@ class CyberneticScheduler:
                             },
                         )
 
-        if not stop_event.is_set() and (not queue.empty() or packs):
+        if not stop_event.is_set() and (pending_pool or packs):
             await asyncio.gather(_producer_with_sentinels(), *(_worker() for _ in range(worker_count)))
 
         # Optional bounded Variant-Hunt pass (`--variant-hunt`, OFF by default)

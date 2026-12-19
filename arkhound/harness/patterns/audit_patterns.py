@@ -62,17 +62,27 @@ def build_module_prefix(
             total_files = int(shard_context.get("total_files") or len(shown))
             src_c = int(shard_context.get("src_count") or 0)
             hdr_c = int(shard_context.get("header_count") or 0)
+            coupled_shards = list(shard_context.get("coupled_shards") or [])
+            coupled_files = list(shard_context.get("coupled_files") or [])
             more_note = f" (+{total_files - len(shown)} more)" if total_files > len(shown) else ""
+            coupled_note = ""
+            if coupled_shards or coupled_files:
+                coupled_note = (
+                    f"- Cross-Module Coupled Partners (2D Structural Entropy ΔH<0): "
+                    f"`{json.dumps(coupled_shards, ensure_ascii=False)}` "
+                    f"| Key Coupled Files: `{json.dumps(coupled_files[:8], ensure_ascii=False)}`\n"
+                )
             shard_block = (
                 f"\n### Virtual Mini-Repo Scope (Zero-Copy Sub-Module)\n"
                 f"- Sub-Module Root: `{s_root}` ({src_c} source files, {hdr_c} headers{more_note})\n"
+                f"{coupled_note}"
                 f"- Sibling Files in Mini-Repo:\n```json\n"
                 f"{json.dumps(shown, ensure_ascii=False)}\n```\n"
                 f"- Scoping & Contract Rule: Treat `{s_root}` as your primary mini-repo first — pass `subdir=\"{s_root}\"` "
                 f"to `search_code`/`find_definition`/`find_callers` for fast, low-noise lookups, and verify cross-file "
                 f"`requires`/`ensures` invariants (nullability, lock discipline, buffer ownership/bounds, integer range) "
-                f"across sibling files here. Widen to full-repo search (omit `subdir`) ONLY when tracing external callers, "
-                f"IPC entry points, or shared headers outside `{s_root}`.\n"
+                f"across sibling files (and any Structural-Entropy coupled partners above). Widen to full-repo search "
+                f"(omit `subdir`) ONLY when tracing external callers, IPC entry points, or shared headers outside this scope.\n"
             )
     return (
         f"## Cached Module Context (Immutable Prefix)\n"

@@ -1178,6 +1178,218 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_information_theoretic_auditing_primitives(self) -> None:
+        from arkhound.controller.scheduler import CyberneticScheduler
+        from arkhound.harness.patterns import build_module_prefix
+        from arkhound.harness.runner import WorkerResult
+        from arkhound.infra.info_theory import (
+            OnlineShardEntropyTracker,
+            code_structural_entropy,
+            compute_disagreement_jsd,
+            delta_2d_structural_entropy,
+            ib_compress_source_slice,
+        )
+        from arkhound.infra.trust_slam import build_shard_context_summary, partition_repo_into_shards
+
+        # 1. Exact Li & Pan 2D structural entropy sign checks
+        dh_tight = delta_2d_structural_entropy(vol_a=12, cut_a=10, vol_b=12, cut_b=10, w_ab=10, total_vol=200)
+        dh_loose = delta_2d_structural_entropy(vol_a=25, cut_a=5, vol_b=25, cut_b=5, w_ab=1, total_vol=50)
+        self.assertLess(dh_tight, 0.0)
+        self.assertGreater(dh_loose, 0.0)
+
+        # 2. Information-Bottleneck source slice compression preserves exact line numbers & backward deps
+        lines: list[str] = ["1: int HandleFrame(uint8_t *dst, const uint8_t *src, uint32_t rawLen) {"]
+        lines.append("2:     uint32_t allocLen = rawLen * 4;")
+        for ln in range(3, 125):
+            if ln % 2 == 0:
+                lines.append(f'{ln}:     HILOG_INFO("trace step {ln}");')
+            else:
+                lines.append(f"{ln}:     // noisy debug comment {ln}")
+        lines.append("125:     uint8_t *buf = static_cast<uint8_t *>(malloc(allocLen));")
+        lines.append("126:     if (buf == nullptr) { return -1; }")
+        for ln in range(127, 155):
+            lines.append(f'{ln}:     ZLOGI("more telemetry {ln}");')
+        lines.append("155:     memcpy(buf, src, rawLen * 4);")
+        lines.append("156:     return 0;")
+        lines.append("157: }")
+        compressed, meta = ib_compress_source_slice("\n".join(lines), compress_threshold=100)
+        self.assertTrue(meta["compressed"])
+        self.assertLess(meta["kept_lines"], meta["orig_lines"])
+        self.assertIn("2:     uint32_t allocLen = rawLen * 4;", compressed)
+        self.assertIn("125:     uint8_t *buf = static_cast<uint8_t *>(malloc(allocLen));", compressed)
+        self.assertIn("155:     memcpy(buf, src, rawLen * 4);", compressed)
+        self.assertIn("IB-compressed", compressed)
+
+        # 3. Online Expected Information Gain shard tracker adapts live to CLEAN vs SURVIVED
+        tracker = OnlineShardEntropyTracker()
+        unvisited_delta = tracker.priority_delta("shard_unvisited")
+        tracker.mark_dispatched("shard_clean")
+        tracker.record_outcome("shard_clean", is_clean=True)
+        tracker.mark_dispatched("shard_clean")
+        tracker.record_outcome("shard_clean", is_clean=True)
+        tracker.mark_dispatched("shard_buggy")
+        tracker.record_outcome("shard_buggy", survived_count=1, is_clean=False)
+        self.assertLess(tracker.priority_delta("shard_clean"), unvisited_delta)
+        self.assertGreater(tracker.priority_delta("shard_buggy"), unvisited_delta)
+
+        # 4. Disagreement Entropy (JSD) triggers automatic T2->T3 escalation & NEEDS_CONTEXT 1-shot tie-breaker
+        h_code = code_structural_entropy(
+            "if (ptr == nullptr) return -1; std::lock_guard<std::mutex> lk(mu_); memcpy(dst, src + off, len * 4);"
+        )
+        self.assertGreater(h_code, 1.5)
+        jsd, p_stat, p_llm = compute_disagreement_jsd(
+            priority_score=92.0,
+            risk_signals=["reentrant_callback_in_container_loop", "unchecked_alloc_deref"],
+            code_entropy_bits=h_code,
+            pre_auth_reads=2,
+            privilege_delta=True,
+            llm_has_findings=False,
+            llm_confidence=0.85,
+            turns_used=1,
+        )
+        self.assertGreaterEqual(jsd, 0.26)
+        self.assertGreater(p_stat, 0.70)
+        self.assertLess(p_llm, 0.45)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "src" / "it_repo"
+            # Build 8 shards (40 src files > 35) where `mod_a` and `mod_b` strongly cross-include each other (ΔH^2D < 0)
+            for mod in ("mod_a", "mod_b", "mod_c", "mod_d", "mod_e", "mod_f", "mod_g", "mod_h"):
+                (repo / mod / "src").mkdir(parents=True)
+                (repo / mod / "include").mkdir(parents=True)
+                (repo / mod / "BUILD.gn").write_text("# build\n", encoding="utf-8")
+                (repo / mod / "include" / f"{mod}.h").write_text(f"void {mod}_api(void);\n", encoding="utf-8")
+                for i in range(5):
+                    inc_extra = ""
+                    if mod == "mod_a":
+                        inc_extra = '#include "mod_b.h"\n'
+                    elif mod == "mod_b":
+                        inc_extra = '#include "mod_a.h"\n'
+                    (repo / mod / "src" / f"{mod}_{i}.cpp").write_text(
+                        f'#include "{mod}.h"\n{inc_extra}'
+                        f"void {mod}_fn_{i}(uint8_t *dst, const uint8_t *src, uint32_t n) {{\n"
+                        f"    if (dst == nullptr) return;\n"
+                        f"    memcpy(dst, src, n * 4);\n"
+                        f"}}\n",
+                        encoding="utf-8",
+                    )
+
+            shards = partition_repo_into_shards(repo, small_repo_threshold=35, max_src_files=28)
+            self.assertIn("mod_b", shards["mod_a"].coupled_shards)
+            self.assertIn("mod_a", shards["mod_b"].coupled_shards)
+            ctx_a = build_shard_context_summary(shards["mod_a"])
+            pfx_a = build_module_prefix("it_repo", "mod_a", "NATIVE_SINK", [], shard_context=ctx_a)
+            self.assertIn("2D Structural Entropy", pfx_a)
+            self.assertIn("mod_b", pfx_a)
+
+            # Test JSD escalation (no explicit needs_escalation!) + NEEDS_CONTEXT falsify_resolve tie-breaker
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root / "src",
+                repos=[RepoTarget("it_repo", "it_repo", "NATIVE_LIB")],
+            )
+            db = StateDB(cfg.db_path)
+            try:
+                node = SurfaceNode(
+                    node_id="it_repo::mod_a_fn_0",
+                    repo="it_repo",
+                    module_group="mod_a",
+                    archetype="NATIVE_SINK",
+                    file_path="mod_a/src/mod_a_0.cpp",
+                    start_line=3,
+                    end_line=6,
+                    symbol="mod_a_fn_0",
+                    auth_summary={
+                        "shard_id": "mod_a",
+                        "risk_signals": ["widening_ptr_cast_unit_mismatch_risk", "reentrant_callback_in_container_loop"],
+                    },
+                    pre_auth_reads=1,
+                    privilege_delta=True,
+                    priority_score=92.0,
+                )
+                db.upsert_surface_nodes([node])
+                router = VOIModelRouter(cfg, db)
+                sched = CyberneticScheduler(cfg, db, router)
+                calls: list[str] = []
+
+                async def _fake_run(**kwargs: Any) -> WorkerResult:
+                    pat = str(kwargs["pattern"])
+                    calls.append(pat)
+                    if pat == "deep_audit":
+                        # Tier-2 hastily says CLEAN in 1 turn WITHOUT setting needs_escalation!
+                        txt = json.dumps({"verdict": "CLEAN", "confidence": 0.72, "needs_escalation": False, "findings": []})
+                        turns = 1
+                    elif pat == "deep_escalate":
+                        txt = json.dumps(
+                            {
+                                "verdict": "CANDIDATE",
+                                "confidence": 0.88,
+                                "findings": [
+                                    {
+                                        "file_path": "mod_a/src/mod_a_0.cpp",
+                                        "trigger_line": 5,
+                                        "title": "Integer overflow in memcpy size",
+                                        "root_cause": "n * 4 wraps uint32_t before memcpy",
+                                        "root_predicate": "n * 4 overflows",
+                                        "cwe_id": "CWE-190",
+                                        "severity_est": "HIGH",
+                                        "confidence": 0.88,
+                                    }
+                                ],
+                            }
+                        )
+                        turns = 3
+                    elif pat == "falsify":
+                        txt = json.dumps(
+                            {
+                                "verdict": "NEEDS_CONTEXT",
+                                "confidence": 0.55,
+                                "reason": "Need caller range of n in mod_b.h",
+                            }
+                        )
+                        turns = 2
+                    else:  # falsify_resolve
+                        txt = json.dumps(
+                            {
+                                "verdict": "SURVIVED",
+                                "confidence": 0.90,
+                                "verified_trigger_line": 5,
+                                "verified_cwe_id": "CWE-190",
+                                "verified_severity": "HIGH",
+                                "disproof_or_proof_evidence": ["mod_a/src/mod_a_0.cpp:5: memcpy(dst, src, n * 4)"],
+                                "reason": "Confirmed unguarded n * 4 wrap",
+                                "refined_root_predicate": "n * 4 overflows",
+                            }
+                        )
+                        turns = 2
+                    return WorkerResult(
+                        session_id=f"{pat}-s",
+                        pattern=pat,
+                        tier=int(kwargs["tier"]),
+                        final_text=f"```json\n{txt}\n```",
+                        turns_used=turns,
+                        total_cost_usd=0.0,
+                        jsonl_log_path=root / "ws" / "x.jsonl",
+                    )
+
+                sched.runner.run = _fake_run  # type: ignore[method-assign]
+                jsd_budget = [2]
+                surv = asyncio.run(
+                    sched.audit_single_node(
+                        node,
+                        module_prefix=pfx_a,
+                        mode="onsite",
+                        skip_triage=True,
+                        jsd_budget=jsd_budget,
+                    )
+                )
+                self.assertEqual(len(surv), 1)
+                self.assertEqual(jsd_budget[0], 1)
+                self.assertEqual(calls, ["deep_audit", "deep_escalate", "falsify", "falsify_resolve"])
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
