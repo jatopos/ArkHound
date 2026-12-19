@@ -277,7 +277,7 @@ class SemBisectEngine:
                 continue
             cols = raw.split("\t")
             status = cols[0]
-            if status.startswith("R") and len(cols) >= 3:
+            if status.startswith(("R", "C")) and len(cols) >= 3:
                 mapping[cur_sha].file_path = cols[2]
                 cur_path = cols[1]
             elif len(cols) >= 2:
@@ -368,7 +368,7 @@ class SemBisectEngine:
                 continue
             cols = raw.split("\t")
             status = cols[0]
-            cand_path = cols[2] if (status.startswith("R") and len(cols) >= 3) else (cols[1] if len(cols) >= 2 else "")
+            cand_path = cols[2] if (status.startswith(("R", "C")) and len(cols) >= 3) else (cols[1] if len(cols) >= 2 else "")
             if not cand_path or cand_path not in origin_files:
                 continue
             if self._is_formatting_only_commit(cur_sha, cand_path):
@@ -541,7 +541,23 @@ class SemBisectEngine:
             snapshot = "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(lo, hi + 1))
 
         show_diff = self._run_git(["show", "-M", "--format=%H %s", "-U5", sha, "--", file_path], check=False)
-        diff_text = show_diff.stdout[:8000] if show_diff.returncode == 0 else ""
+        diff_text = ""
+        if show_diff.returncode == 0:
+            raw_diff = show_diff.stdout
+            if len(raw_diff) <= 8000 or not symbol_hint:
+                diff_text = raw_diff[:8000]
+            else:
+                # Information-Bottleneck diff centering: keep commit header + hunk around `symbol_hint`
+                short_sym = symbol_hint.split("::")[-1]
+                pos = raw_diff.find(short_sym)
+                if pos != -1 and pos > 1200:
+                    header_end = raw_diff.find("\n@@")
+                    header = raw_diff[: header_end if header_end != -1 else 600][:1000]
+                    win_lo = max(len(header), pos - 1200)
+                    win_hi = min(len(raw_diff), pos + 5800)
+                    diff_text = header + "\n... [IB-centered diff around " + short_sym + "] ...\n" + raw_diff[win_lo:win_hi]
+                else:
+                    diff_text = raw_diff[:8000]
         return snapshot, diff_text
 
     def trace_exposure_commit(self, ref: str, symbol: str | None, current_file: str) -> str | None:
@@ -578,6 +594,60 @@ class SemBisectEngine:
         return None
 
     @staticmethod
+    def _extract_symbol_body_norm(source: str, symbol_hint: str | None) -> str | None:
+        """Extract whitespace-normalized body of `symbol_hint` for deterministic commit-diff verification."""
+        if not source or not symbol_hint:
+            return None
+        short_sym = symbol_hint.split("::")[-1]
+        lines = source.splitlines()
+        start_idx: int | None = None
+        for idx, txt in enumerate(lines):
+            if (symbol_hint in txt or f" {short_sym}(" in txt or f"::{short_sym}(" in txt or txt.lstrip().startswith(f"{short_sym}(")) and "(" in txt:
+                nxt = lines[idx + 1].strip() if idx + 1 < len(lines) else ""
+                nxt2 = lines[idx + 2].strip() if idx + 2 < len(lines) else ""
+                if "{" in txt or nxt.startswith("{") or nxt2.startswith("{"):
+                    start_idx = idx
+                    break
+        if start_idx is None:
+            return None
+        depth = 0
+        opened = False
+        body_lines: list[str] = []
+        for idx in range(start_idx, min(len(lines), start_idx + 400)):
+            ln = lines[idx]
+            body_lines.append(ln)
+            depth += ln.count("{") - ln.count("}")
+            if "{" in ln:
+                opened = True
+            if opened and depth <= 0:
+                break
+        if not opened:
+            return None
+        # Normalize whitespace & strip single-line comments
+        cleaned = [re.sub(r"//.*$", "", ln).strip() for ln in body_lines]
+        return "\n".join(c for c in cleaned if c)
+
+    def commit_modifies_symbol_body(self, sha: str, file_path: str, symbol_hint: str | None) -> bool:
+        """Return False if `sha` left `symbol_hint`'s normalized body byte-for-byte identical to `sha~1`."""
+        if not symbol_hint:
+            return True
+        cur_p = self._run_git(["show", f"{sha}:{file_path}"], check=False, timeout_s=6.0)
+        if cur_p.returncode != 0:
+            return True
+        cur_body = self._extract_symbol_body_norm(cur_p.stdout, symbol_hint)
+        if not cur_body:
+            return True
+        prev_p = self._run_git(["show", f"{sha}~1:{file_path}"], check=False, timeout_s=6.0)
+        if prev_p.returncode != 0:
+            # Parent didn't have this file (file creation / rename) -> commit introduced it
+            return True
+        prev_body = self._extract_symbol_body_norm(prev_p.stdout, symbol_hint)
+        if not prev_body:
+            # Function did not exist in parent -> commit introduced it
+            return True
+        return cur_body != prev_body
+
+    @staticmethod
     def _diff_touches_symbol(diff_text: str, symbol_hint: str | None) -> bool:
         """Return True if a commit diff actually modifies executable code inside/affecting `symbol_hint`."""
         if not diff_text:
@@ -595,10 +665,6 @@ class SemBisectEngine:
         if not symbol_hint:
             return True
         short_sym = symbol_hint.split("::")[-1]
-        # Check hunk headers (`@@ ... @@ RetType Func(...)`) or diff body referencing the target symbol
-        for ln in diff_text.splitlines():
-            if ln.startswith("@@") and short_sym in ln:
-                return True
         return any(short_sym in c for c in changed_code)
 
     async def semantic_bisect(
@@ -710,37 +776,43 @@ class SemBisectEngine:
             }
         )
 
-        # If converged commit does not actually touch the target function (e.g. a banner/constant shift commit)
-        # and the deterministic `git blame -w -M` anchor lies earlier in `history`, verify and prefer the anchor!
+        # If converged commit does not actually modify the target function's body (e.g. a neighbor-function or
+        # banner/constant shift commit) and the deterministic `git blame -w -M` anchor lies earlier in `history`,
+        # verify and promote the earlier blame anchor!
         if anchor and anchor != chosen.sha and lo > 0:
             anchor_idx = next((idx for idx, rec in enumerate(history[:lo]) if rec.sha == anchor), None)
-            if anchor_idx is not None and (not confirmed or not self._diff_touches_symbol(diff_text, resolved_sym)):
-                anc_rec = history[anchor_idx]
-                anc_snap, anc_diff = await asyncio.to_thread(
-                    self.get_snapshot_and_diff,
-                    anc_rec.sha,
-                    anc_rec.file_path,
-                    trigger_line,
-                    symbol_hint=resolved_sym,
+            if anchor_idx is not None:
+                modifies_body = await asyncio.to_thread(
+                    self.commit_modifies_symbol_body, chosen.sha, chosen.file_path, resolved_sym
                 )
-                anc_flaw, anc_rat = await evaluator(anc_snap, anc_diff, predicate)
-                steps += 1
-                trace.append(
-                    {
-                        "index": anchor_idx,
-                        "sha": anc_rec.sha,
-                        "file_path": anc_rec.file_path,
-                        "subject": anc_rec.subject,
-                        "has_flaw": anc_flaw,
-                        "rationale": anc_rat,
-                        "anchor_rescue": True,
-                    }
-                )
-                if anc_flaw:
-                    chosen = anc_rec
-                    lo = anchor_idx
-                    confirmed = True
-                    final_rationale = f"Promoted earlier git-blame anchor over non-functional commit: {anc_rat}"
+                if not confirmed or not modifies_body or not self._diff_touches_symbol(diff_text, resolved_sym):
+                    anc_rec = history[anchor_idx]
+                    anc_snap, anc_diff = await asyncio.to_thread(
+                        self.get_snapshot_and_diff,
+                        anc_rec.sha,
+                        anc_rec.file_path,
+                        trigger_line,
+                        symbol_hint=resolved_sym,
+                    )
+                    anc_flaw, anc_rat = await evaluator(anc_snap, anc_diff, predicate)
+                    steps += 1
+                    trace.append(
+                        {
+                            "index": anchor_idx,
+                            "sha": anc_rec.sha,
+                            "file_path": anc_rec.file_path,
+                            "subject": anc_rec.subject,
+                            "has_flaw": anc_flaw,
+                            "rationale": anc_rat,
+                            "anchor_rescue": True,
+                            "chosen_modifies_body": modifies_body,
+                        }
+                    )
+                    if anc_flaw or (not modifies_body and bool(anc_snap)):
+                        chosen = anc_rec
+                        lo = anchor_idx
+                        confirmed = True
+                        final_rationale = f"Promoted earlier git-blame anchor over non-modifying commit: {anc_rat}"
 
         exposure_hint = (
             await asyncio.to_thread(self.trace_exposure_commit, ref, resolved_sym, file_path)

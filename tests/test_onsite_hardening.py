@@ -1387,6 +1387,102 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                 self.assertEqual(len(surv), 1)
                 self.assertEqual(jsd_budget[0], 1)
                 self.assertEqual(calls, ["deep_audit", "deep_escalate", "falsify", "falsify_resolve"])
+
+                # 5. Pillar 5 & 6: Repo-Adaptive Shannon Surprisal + Deviant-Belief Guard Inconsistency
+                from arkhound.infra.info_theory import (
+                    compute_guard_inconsistency_surprisal,
+                    compute_node_surprisal_bonuses,
+                )
+
+                sig_map = {f"common_{i}": ["generic_copy"] for i in range(10)}
+                sig_map["rare_toctou"] = ["posix_fs_toctou_check_then_use", "file_size_alloc_partial_read_risk"]
+                sb = compute_node_surprisal_bonuses(sig_map)
+                self.assertIn("rare_toctou", sb)
+                self.assertNotIn("common_0", sb)
+                self.assertGreater(sb["rare_toctou"][0], 6.0)
+
+                gb, gbits = compute_guard_inconsistency_surprisal(guarded_siblings=8, total_siblings=9)
+                self.assertGreater(gb, 8.0)
+                self.assertGreater(gbits, 2.0)
+
+                # 6. Universal OS boundary primitives (TOCTOU, /proc scan, file-size partial read, g_* lock delta)
+                (repo / "mod_a" / "src" / "os_sinks.c").write_text(
+                    "int32_t LoadBlob(const char *dir, const char *name, uint8_t **out) {\n"
+                    "    uint32_t sz = MyFileSize(dir, name);\n"
+                    "    uint8_t *buf = (uint8_t *)MyMalloc(sz);\n"
+                    "    if (buf == NULL) return -1;\n"
+                    "    uint32_t rd = MyFileRead(dir, name, 0, buf, sz);\n"
+                    "    if (rd == 0) return -1;\n"
+                    "    *out = buf;\n"
+                    "    return 0;\n"
+                    "}\n"
+                    "int32_t MakeDirToctou(const char *path) {\n"
+                    "    if (access(path, 0) != -1) return 0;\n"
+                    "    if (mkdir(path, 0700) == 0) return 0;\n"
+                    "    return -1;\n"
+                    "}\n"
+                    "int32_t ScanProc(void) {\n"
+                    "    DIR *d = opendir(\"/proc\");\n"
+                    "    if (!d) return -1;\n"
+                    "    while (readdir(d) != NULL) {}\n"
+                    "    return 0;\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                os_entries = analyze_native_sinks(repo / "mod_a" / "src", src_files=[repo / "mod_a" / "src" / "os_sinks.c"])
+                os_sigs = {e.symbol: e.risk_signals for e in os_entries}
+                self.assertIn("file_size_alloc_partial_read_risk", os_sigs.get("LoadBlob", []))
+                self.assertIn("posix_fs_toctou_check_then_use", os_sigs.get("MakeDirToctou", []))
+                self.assertIn("procfs_pid_race_scan", os_sigs.get("ScanProc", []))
+
+                # 7. SemBisect Copy-status (`C`) & commit_modifies_symbol_body neighbor-function regression test
+                from arkhound.infra.git_archaeology.sem_bisect import SemBisectEngine
+
+                grepo = root / "git_copy_test"
+                grepo.mkdir()
+                _git(grepo, "init")
+                _git(grepo, "config", "user.email", "t@example.com")
+                _git(grepo, "config", "user.name", "T")
+                header = "".join(f"// Shared Apache-2.0 boilerplate line {i}\n" for i in range(40))
+                (grepo / "orig.c").write_text(header + "int OrigFn(void) { return 1; }\n", encoding="utf-8")
+                _git(grepo, "add", "orig.c")
+                _git(grepo, "commit", "-m", "init orig")
+                # Add a new file with the same header (triggers git `C` copy detection under `-M20%`)
+                (grepo / "storage.c").write_text(
+                    header
+                    + "int StorageGet(int sz) {\n"
+                    + "    int rd = ReadIt(sz);\n"
+                    + "    return sz;\n"
+                    + "}\n"
+                    + "int NeighborFn(int x) {\n"
+                    + "    return x + 1;\n"
+                    + "}\n",
+                    encoding="utf-8",
+                )
+                _git(grepo, "add", "storage.c")
+                _git(grepo, "commit", "-m", "add storage")
+                intro_sha = subprocess.check_output(["git", "-C", str(grepo), "rev-parse", "HEAD"], text=True).strip()
+                # Edit ONLY NeighborFn (must NOT fool commit_modifies_symbol_body for StorageGet)
+                (grepo / "storage.c").write_text(
+                    header
+                    + "int StorageGet(int sz) {\n"
+                    + "    int rd = ReadIt(sz);\n"
+                    + "    return sz;\n"
+                    + "}\n"
+                    + "int NeighborFn(const int x) {\n"
+                    + "    return x + 2;\n"
+                    + "}\n",
+                    encoding="utf-8",
+                )
+                _git(grepo, "add", "storage.c")
+                _git(grepo, "commit", "-m", "edit neighbor only")
+                neighbor_sha = subprocess.check_output(["git", "-C", str(grepo), "rev-parse", "HEAD"], text=True).strip()
+
+                eng = SemBisectEngine(grepo)
+                rmap = eng._extract_rename_aware_file_history("HEAD", "storage.c")
+                self.assertEqual(rmap[intro_sha].file_path, "storage.c")
+                self.assertFalse(eng.commit_modifies_symbol_body(neighbor_sha, "storage.c", "StorageGet"))
+                self.assertTrue(eng.commit_modifies_symbol_body(intro_sha, "storage.c", "StorageGet"))
             finally:
                 db.close()
 

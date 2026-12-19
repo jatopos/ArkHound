@@ -515,3 +515,83 @@ def compute_disagreement_jsd(
 
     jsd = jensen_shannon_divergence_binary(p_static, p_llm)
     return round(jsd, 4), round(p_static, 3), round(p_llm, 3)
+
+
+# ---------------------------------------------------------------------------
+# 5. Repo-Adaptive Shannon Surprisal Prior (IDF Self-Information Scoring)
+# ---------------------------------------------------------------------------
+
+
+def _signal_family(sig: str) -> str:
+    """Normalize `signal_name:detail` -> `signal_name` for empirical frequency counting."""
+    return sig.split(":", 1)[0].strip()
+
+
+def compute_node_surprisal_bonuses(
+    node_signals: dict[str, list[str]],
+    *,
+    max_bonus: float = 12.0,
+) -> dict[str, tuple[float, float]]:
+    """Compute repo-adaptive Shannon self-information (surprisal) bonus per node.
+
+    Given `{node_id: [signal_names...]}`, computes empirical document frequency df(t)
+    and self-information I(t) = -log2((df(t) + 1) / (N + 2)). Rare, high-information
+    security boundary primitives score higher than repetitive boilerplate signals.
+
+    Returns `{node_id: (bonus_pts, total_surprisal_bits)}`.
+    """
+    n_nodes = len(node_signals)
+    if n_nodes < 6:
+        return {}
+
+    df: Counter[str] = Counter()
+    norm_sigs: dict[str, set[str]] = {}
+    for nid, sigs in node_signals.items():
+        fams = {_signal_family(s) for s in sigs if s}
+        norm_sigs[nid] = fams
+        for fam in fams:
+            df[fam] += 1
+
+    out: dict[str, tuple[float, float]] = {}
+    for nid, fams in norm_sigs.items():
+        if not fams:
+            continue
+        # Only reward genuinely rare/informative families (df / N < 0.35); ignore ubiquitous boilerplate
+        bits = 0.0
+        for fam in fams:
+            p = (df[fam] + 1.0) / (n_nodes + 2.0)
+            if p < 0.35:
+                bits += -math.log2(p)
+        if bits > 0.0:
+            # Smoothly saturate bonus at `max_bonus` so surprisal refines ranking without swamping primary scores
+            bonus = round(min(max_bonus, 2.2 * bits), 2)
+            out[nid] = (bonus, round(bits, 3))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 6. Deviant-Belief Guard-Inconsistency Surprisal (Cross-Sibling Anomaly)
+# ---------------------------------------------------------------------------
+
+
+def compute_guard_inconsistency_surprisal(
+    *,
+    guarded_siblings: int,
+    total_siblings: int,
+    max_bonus: float = 16.0,
+) -> tuple[float, float]:
+    """Compute deviant-belief conditional surprisal when a node omits a guard kept by sibling methods.
+
+    When empirical sibling guard probability p_guard = guarded / total >= 0.60 (with >= 2 guarded siblings),
+    omitting the guard carries conditional surprisal I = -log2(1 - p_guard + 0.05) bits.
+    Returns `(bonus_pts, surprisal_bits)`.
+    """
+    if guarded_siblings < 2 or total_siblings < 3:
+        return 0.0, 0.0
+    p_guard = guarded_siblings / float(total_siblings)
+    if p_guard < 0.60:
+        return 0.0, 0.0
+    surprisal_bits = -math.log2(max(0.05, 1.0 - p_guard + 0.05))
+    bonus = round(min(max_bonus, 5.0 * surprisal_bits), 2)
+    return bonus, round(surprisal_bits, 3)
+

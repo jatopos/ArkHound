@@ -92,8 +92,17 @@ FUNC_DEF_RE = re.compile(
 # Concrete zero-token static risk patterns
 NOTHROW_OR_ALLOC_ASSIGN_RE = re.compile(
     r"\b([A-Za-z_]\w*)\s*=\s*(?:\([^)]+\)\s*)?"
-    r"(?:new\s*\(\s*(?:std::)?nothrow\s*\)|(?:malloc|calloc|realloc|SoftBusMalloc|SoftBusCalloc)\b)"
+    r"(?:new\s*\(\s*(?:std::)?nothrow\s*\)|(?:malloc|calloc|realloc|[A-Za-z_]\w*(?:Malloc|Calloc|Alloc))\b)"
 )
+# Custom/POSIX file-size -> allocate -> partial-read uninitialized memory (CWE-457 / CWE-367)
+FILE_SIZE_QUERY_RE = re.compile(r"\b(?:[A-Za-z_]\w*FileSize|stat|lstat|fstat|ftell)\s*\(")
+FILE_READ_CALL_RE = re.compile(r"\b(?:[A-Za-z_]\w*FileRead|fread|pread|pread64|read)\s*\(")
+# Classic POSIX filesystem TOCTOU: check (`access`/`stat`/`lstat`) followed by use (`mkdir`/`open`/`unlink`/`chmod`/`chown`/`rename`)
+POSIX_CHECK_RE = re.compile(r"\b(?:access|faccessat|stat|lstat)\s*\(")
+POSIX_USE_RE = re.compile(r"\b(?:mkdir|mkdirat|open|openat|unlink|unlinkat|remove|chmod|chown|rename)\s*\(")
+# Privileged `/proc` PID enumeration (CWE-367 PID-reuse TOCTOU)
+PROCFS_SCAN_RE = re.compile(r'"/proc(?:/[^"]*)?"')
+DIR_ITER_RE = re.compile(r"\b(?:opendir|readdir)\s*\(")
 OHOS_NULLABLE_ASSIGN_RE = re.compile(
     r"\b([A-Za-z_]\w*)\s*=\s*[^;\n]*\b(?:ReadParcelable|ReadRemoteObject|iface_cast|cJSON_GetObjectItem|cJSON_Parse|\.promote\s*\()"
 )
@@ -142,7 +151,7 @@ PROXY_OR_CLIENT_FILE_RE = re.compile(
 )
 SDK_CLIENT_PATH_RE = re.compile(r"(?:^|/)(?:sdk|client)(?:/|$)", re.IGNORECASE)
 ASYNC_RAW_THIS_RE = re.compile(
-    r"\b(?:PostTask|PostDelayTask|PostSyncTask|std::thread|Submit|Async|AddDeathRecipient|SetCallback|RegisterCallback)\b"
+    r"\b(?:PostTask|PostDelayTask|PostSyncTask|Schedule|std::thread|Submit|Async|AddDeathRecipient|SetCallback|RegisterCallback)\b"
     r"[^;]{0,180}\[(?:=|&|[^\]\n]*,)?\s*this\b"
 )
 # Cross-module re-entrant callback inside container iteration (iterator invalidation / UAF)
@@ -176,10 +185,10 @@ SYMMETRIC_PAIRS: tuple[tuple[str, str], ...] = (
     ("enable", "disable"),
 )
 MEMBER_MUTATE_RE = re.compile(
-    r"(?:\b([A-Za-z_]\w*_)\s*(?:\+\+|--|\+=|-=|\*=|/=|=(?!=))"
-    r"|(?:\+\+|--)\s*([A-Za-z_]\w*_)\b"
-    r"|\b([A-Za-z_]\w*_)\s*(?:\.|->)\s*(?:push_back|emplace_back|emplace|insert|erase|clear|pop_back|resize|reset|swap)\s*\("
-    r"|\b([A-Za-z_]\w*_)\s*\[[^\]\n]+\]\s*=(?!=))"
+    r"(?:\b((?:[A-Za-z_]\w*_|g_[A-Za-z_]\w*))\s*(?:\+\+|--|\+=|-=|\*=|/=|=(?!=))"
+    r"|(?:\+\+|--)\s*((?:[A-Za-z_]\w*_|g_[A-Za-z_]\w*))\b"
+    r"|\b((?:[A-Za-z_]\w*_|g_[A-Za-z_]\w*))\s*(?:\.|->)\s*(?:push_back|emplace_back|emplace|insert|erase|clear|pop_back|resize|reset|swap)\s*\("
+    r"|\b((?:[A-Za-z_]\w*_|g_[A-Za-z_]\w*))\s*\[[^\]\n]+\]\s*=(?!=))"
 )
 ATOMIC_DECL_RE = re.compile(r"\b(?:std::)?atomic(?:<[^>]+>|_\w+)\s+([A-Za-z_]\w*_)\b")
 ATOMIC_OP_RE = re.compile(r"\b([A-Za-z_]\w*_)\.(?:fetch_add|fetch_sub|store|exchange|compare_exchange)\s*\(")
@@ -410,9 +419,33 @@ def analyze_native_sinks(
                 signals.append("potential_fd_leak_on_early_return")
                 bonus += 20.0
 
-            # Root-daemon command execution with dynamic arguments (CWE-78)
-            if PRIV_CMD_EXEC_RE.search(body) and DYNAMIC_PATH_OR_CMD_RE.search(body):
+            # Root-daemon command execution with dynamic or caller-supplied arguments (CWE-78/200)
+            cmd_m = PRIV_CMD_EXEC_RE.search(body)
+            if cmd_m and (
+                DYNAMIC_PATH_OR_CMD_RE.search(body)
+                or not re.match(r'\s*["{]', body[cmd_m.end() : cmd_m.end() + 8])
+            ):
                 signals.append("privileged_cmd_exec")
+                bonus += 42.0
+
+            # Classic POSIX check-then-use filesystem TOCTOU (`access`/`stat` -> `mkdir`/`open`/`unlink`/`chmod`) (CWE-367)
+            chk_m = POSIX_CHECK_RE.search(body)
+            if chk_m and POSIX_USE_RE.search(body[chk_m.end() :]):
+                signals.append("posix_fs_toctou_check_then_use")
+                bonus += 38.0
+
+            # Privileged `/proc` directory enumeration (PID-reuse TOCTOU / process targeting CWE-367)
+            if PROCFS_SCAN_RE.search(body) and DIR_ITER_RE.search(body):
+                signals.append("procfs_pid_race_scan")
+                bonus += 38.0
+
+            # File-size -> heap allocate -> file read without verifying full read length (CWE-457 / CWE-367)
+            if (
+                FILE_SIZE_QUERY_RE.search(body)
+                and NOTHROW_OR_ALLOC_ASSIGN_RE.search(body)
+                and FILE_READ_CALL_RE.search(body)
+            ):
+                signals.append("file_size_alloc_partial_read_risk")
                 bonus += 42.0
 
             # Privileged filesystem / mount / unlink / chown / symlink op lacking path-traversal/canonicalization guard (CWE-22/59)

@@ -17,6 +17,10 @@ from pathlib import Path
 from arkhound.config import AppConfig, RepoTarget
 from arkhound.controller.state_db import StateDB, SurfaceNode
 from arkhound.infra.fs_walk import RepoFileIndex
+from arkhound.infra.info_theory import (
+    compute_guard_inconsistency_surprisal,
+    compute_node_surprisal_bonuses,
+)
 
 from .engine_parser import analyze_engine_subdir
 from .git_heat import compute_pre_baseline_git_heat
@@ -95,6 +99,65 @@ class TrustSlamCartographer:
         if multi:
             logger.info("[SHARD] %s partitioned into %d zero-copy virtual mini-repos", target_name, len(shards))
         return shards
+
+    @staticmethod
+    def _apply_info_theoretic_priors(nodes: list[SurfaceNode]) -> None:
+        """Apply zero-token Shannon Surprisal & Cross-Sibling Guard-Inconsistency priors."""
+        if len(nodes) < 6:
+            return
+        # 1. Repo-adaptive Shannon Surprisal over risk signals (lifts rare OS/memory/TOCTOU primitives)
+        sig_map: dict[str, list[str]] = {}
+        for n in nodes:
+            if isinstance(n.auth_summary, dict):
+                sigs = list(n.auth_summary.get("risk_signals") or [])
+                if n.pre_auth_reads > 0:
+                    sigs.append("pre_auth_parcel_read")
+                if n.privilege_delta:
+                    sigs.append("privilege_delta")
+                sig_map[n.node_id] = sigs
+        surprisal_bonuses = compute_node_surprisal_bonuses(sig_map, max_bonus=12.0)
+        for n in nodes:
+            sb = surprisal_bonuses.get(n.node_id)
+            if sb is not None:
+                pts, bits = sb
+                n.priority_score = round(n.priority_score + pts, 2)
+                if isinstance(n.auth_summary, dict):
+                    n.auth_summary["surprisal_bits"] = bits
+
+        # 2. Deviant-Belief Auth-Guard Inconsistency Surprisal across sibling SA_IPC methods in the same file
+        by_ipc_file: dict[str, list[SurfaceNode]] = {}
+        for n in nodes:
+            if n.archetype == "SA_IPC":
+                by_ipc_file.setdefault(n.file_path, []).append(n)
+        for fp, grp in by_ipc_file.items():
+            if len(grp) < 3:
+                continue
+            guarded = [
+                n
+                for n in grp
+                if isinstance(n.auth_summary, dict)
+                and (n.auth_summary.get("stub_auth_checks") or n.auth_summary.get("delegated_service_auth"))
+            ]
+            bonus, bits = compute_guard_inconsistency_surprisal(
+                guarded_siblings=len(guarded),
+                total_siblings=len(grp),
+                max_bonus=16.0,
+            )
+            if bonus <= 0.0:
+                continue
+            guarded_ids = {n.node_id for n in guarded}
+            for n in grp:
+                if n.node_id not in guarded_ids and n.symbol.split("::")[-1] not in {
+                    "OnRemoteRequest",
+                    "OnRemoteMessageRequest",
+                }:
+                    n.priority_score = round(n.priority_score + bonus, 2)
+                    if isinstance(n.auth_summary, dict):
+                        n.auth_summary["auth_guard_inconsistency_surprisal"] = {
+                            "guarded_siblings": len(guarded),
+                            "total_siblings": len(grp),
+                            "surprisal_bits": bits,
+                        }
         for n in nodes:
             h = heat_map.get(n.file_path, 0.0)
             if h > 0.0:
@@ -134,6 +197,65 @@ class TrustSlamCartographer:
         if multi:
             logger.info("[SHARD] %s partitioned into %d zero-copy virtual mini-repos", target_name, len(shards))
         return shards
+
+    @staticmethod
+    def _apply_info_theoretic_priors(nodes: list[SurfaceNode]) -> None:
+        """Apply zero-token Shannon Surprisal & Cross-Sibling Guard-Inconsistency priors."""
+        if len(nodes) < 6:
+            return
+        # 1. Repo-adaptive Shannon Surprisal over risk signals (lifts rare OS/memory/TOCTOU primitives)
+        sig_map: dict[str, list[str]] = {}
+        for n in nodes:
+            if isinstance(n.auth_summary, dict):
+                sigs = list(n.auth_summary.get("risk_signals") or [])
+                if n.pre_auth_reads > 0:
+                    sigs.append("pre_auth_parcel_read")
+                if n.privilege_delta:
+                    sigs.append("privilege_delta")
+                sig_map[n.node_id] = sigs
+        surprisal_bonuses = compute_node_surprisal_bonuses(sig_map, max_bonus=12.0)
+        for n in nodes:
+            sb = surprisal_bonuses.get(n.node_id)
+            if sb is not None:
+                pts, bits = sb
+                n.priority_score = round(n.priority_score + pts, 2)
+                if isinstance(n.auth_summary, dict):
+                    n.auth_summary["surprisal_bits"] = bits
+
+        # 2. Deviant-Belief Auth-Guard Inconsistency Surprisal across sibling SA_IPC methods in the same file
+        by_ipc_file: dict[str, list[SurfaceNode]] = {}
+        for n in nodes:
+            if n.archetype == "SA_IPC":
+                by_ipc_file.setdefault(n.file_path, []).append(n)
+        for fp, grp in by_ipc_file.items():
+            if len(grp) < 3:
+                continue
+            guarded = [
+                n
+                for n in grp
+                if isinstance(n.auth_summary, dict)
+                and (n.auth_summary.get("stub_auth_checks") or n.auth_summary.get("delegated_service_auth"))
+            ]
+            bonus, bits = compute_guard_inconsistency_surprisal(
+                guarded_siblings=len(guarded),
+                total_siblings=len(grp),
+                max_bonus=16.0,
+            )
+            if bonus <= 0.0:
+                continue
+            guarded_ids = {n.node_id for n in guarded}
+            for n in grp:
+                if n.node_id not in guarded_ids and n.symbol.split("::")[-1] not in {
+                    "OnRemoteRequest",
+                    "OnRemoteMessageRequest",
+                }:
+                    n.priority_score = round(n.priority_score + bonus, 2)
+                    if isinstance(n.auth_summary, dict):
+                        n.auth_summary["auth_guard_inconsistency_surprisal"] = {
+                            "guarded_siblings": len(guarded),
+                            "total_siblings": len(grp),
+                            "surprisal_bits": bits,
+                        }
 
     def map_repository(self, target: RepoTarget) -> list[SurfaceNode]:
         repo_root = self.cfg.resolve_repo_path(target.name)
@@ -286,6 +408,7 @@ class TrustSlamCartographer:
                     )
             if nodes:
                 self._apply_virtual_shards(target.name, repo_root, file_index, nodes)
+                self._apply_info_theoretic_priors(nodes)
                 self.db.upsert_surface_nodes(nodes)
             return nodes
 
@@ -610,6 +733,7 @@ class TrustSlamCartographer:
 
         if nodes:
             self._apply_virtual_shards(target.name, repo_root, file_index, nodes)
+            self._apply_info_theoretic_priors(nodes)
             self.db.upsert_surface_nodes(nodes)
         return nodes
 
