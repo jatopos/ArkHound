@@ -687,6 +687,47 @@ class StateDB:
                 out.append((fp.replace("\\", "/").lstrip("/"), int(line_tok), bool(r["accepted"])))
         return out
 
+    def list_rejected_l1_answers(
+        self,
+        *,
+        game_id: int,
+        challenge_id: int,
+    ) -> list[str]:
+        """Return counted L1 submission answers that were rejected on this challenge."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT answer_norm FROM submission_ledger
+                WHERE game_id = ? AND challenge_id = ? AND level = 1 AND counted = 1 AND accepted = 0
+                ORDER BY created_at ASC
+                """,
+                (int(game_id), int(challenge_id)),
+            ).fetchall()
+        return [str(r["answer_norm"]) for r in rows if r["answer_norm"]]
+
+    def mark_finding_presubmit_rejected(self, finding_id: str, reason: str) -> None:
+        """Persist `_presubmit_rejected` inside `capability_edge` JSON (zero schema change)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT capability_edge FROM findings WHERE finding_id = ?",
+                (finding_id,),
+            ).fetchone()
+            if not row:
+                return
+            try:
+                edge = json.loads(row["capability_edge"] or "{}")
+                if not isinstance(edge, dict):
+                    edge = {}
+            except ValueError:
+                edge = {}
+            edge["_presubmit_rejected"] = True
+            edge["_presubmit_reject_reason"] = str(reason or "")[:300]
+            self._conn.execute(
+                "UPDATE findings SET capability_edge = ?, updated_at = ? WHERE finding_id = ?",
+                (json.dumps(edge, ensure_ascii=False), time.time(), finding_id),
+            )
+            self._conn.commit()
+
     def has_nearby_l1_submission(
         self,
         *,

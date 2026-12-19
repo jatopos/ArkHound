@@ -152,6 +152,139 @@ CONTROL_HEADER_RE = re.compile(r"^(?:if|for|while)\s*\(.*\)\s*\{$")
 CONCRETE_MEM_SINK_RE = re.compile(
     r"(?:\*[A-Za-z_(]|->|\[[^\]]+\]|\b(?:memcpy|memcpy_s|memmove|memmove_s|strcpy|strcpy_s|strncpy|memset|delete|free)\b|::Cast\s*\()"
 )
+_IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
+_CPP_NON_VAR_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "if", "else", "for", "while", "do", "switch", "case", "return", "break", "continue", "goto",
+        "auto", "const", "static", "volatile", "inline", "extern", "mutable", "constexpr", "sizeof",
+        "void", "bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned",
+        "size_t", "ssize_t", "int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "uint32_t",
+        "int64_t", "uint64_t", "uintptr_t", "intptr_t", "string", "std", "true", "false", "nullptr",
+        "NULL", "this", "new", "delete", "struct", "class", "enum", "typename", "template", "using",
+        "namespace", "public", "private", "protected", "virtual", "override", "final", "try", "catch",
+        "throw", "ios", "ios_base", "out", "in", "binary", "trunc", "app", "npos", "c_str", "get",
+        "data", "size", "length", "empty", "begin", "end", "find", "rfind", "substr", "open", "close",
+        "read", "write", "push_back", "emplace_back", "insert", "erase", "clear", "reset", "release",
+        "static_cast", "reinterpret_cast", "const_cast", "dynamic_cast", "make_unique", "make_shared",
+        "unique_ptr", "shared_ptr", "vector", "map", "unordered_map", "set", "fstream", "ifstream",
+        "ofstream", "stringstream", "LOGI", "LOGE", "LOGW", "LOGD", "HILOG_INFO", "HILOG_ERROR",
+        "HILOG_WARN", "HILOG_DEBUG", "MEDIA_LOGI", "MEDIA_LOGE", "SENSOR_HILOGI", "SENSOR_HILOGE",
+    }
+)
+_LOG_CALL_RE = re.compile(r"^\s*(?:[A-Z0-9_]*LOG[A-Z0-9_]*|HILOG_[A-Z]+|printf|fprintf|std::cout|std::cerr)\s*\(")
+_FUNC_SIG_BOUNDARY_RE = re.compile(
+    r"^(?:[A-Za-z_][\w:<>,\s\*&]+?\s+)?[A-Za-z_~]\w*(?:::[A-Za-z_~]\w*)+\s*\([^;]*\)\s*(?:const\s*)?(?:override\s*)?\{?\s*$"
+)
+
+
+def _extract_key_vars(line_text: str) -> list[str]:
+    """Extract likely data-carrying C/C++ variable identifiers from a sink line (args/subscripts first)."""
+    prioritized: list[str] = []
+    # 1. Identifiers inside parentheses or brackets (e.g. `file.open(filenameWithPath, ...)`, `buf[idx]`)
+    for inner in re.findall(r"[\(\[]([^\)\]]+)[\)\]]", line_text):
+        for tok in _IDENT_RE.findall(inner):
+            if tok in _CPP_NON_VAR_KEYWORDS or len(tok) < 2 or tok.isupper():
+                continue
+            if tok not in prioritized:
+                prioritized.append(tok)
+    # 2. Remaining identifiers on the line
+    for tok in _IDENT_RE.findall(line_text):
+        if tok in _CPP_NON_VAR_KEYWORDS or len(tok) < 2 or tok.isupper():
+            continue
+        if tok not in prioritized:
+            prioritized.append(tok)
+    return prioritized[:6]
+
+
+def find_in_function_anchor_lines(
+    repo_root: Path,
+    rel_path: str,
+    trigger_line: int,
+    *,
+    min_delta: int = 6,
+    max_delta: int = 35,
+    max_anchors: int = 2,
+) -> list[int]:
+    """Zero-token universal static backtrack inside the same function body.
+
+    Finds the earliest in-function assignment/concatenation/arithmetic origin (or earlier
+    dangerous consumer) of the key variable(s) used on `trigger_line`, bounded within
+    `min_delta .. max_delta` lines above `trigger_line` and never crossing a function boundary.
+    """
+    normalized = rel_path.replace("\\", "/").lstrip("/")
+    if not normalized or ".." in Path(normalized).parts or trigger_line < 2:
+        return []
+    full_path = repo_root / normalized
+    if not full_path.is_file():
+        return []
+    try:
+        lines = full_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    if trigger_line > len(lines):
+        return []
+
+    trig_text = lines[trigger_line - 1].strip()
+    key_vars = _extract_key_vars(trig_text)
+    if not key_vars:
+        return []
+
+    # Locate the top boundary of the enclosing function (never walk past a top-level `}` or function header)
+    lo_bound = max(1, trigger_line - max_delta)
+    func_top = lo_bound
+    for ln in range(trigger_line - 1, lo_bound - 1, -1):
+        raw = lines[ln - 1]
+        stripped = raw.strip()
+        if raw.startswith("}") and stripped in {"}", "};"}:
+            func_top = ln + 1
+            break
+        if ln < trigger_line - 1 and not raw.startswith((" ", "\t")) and _FUNC_SIG_BOUNDARY_RE.match(stripped):
+            func_top = ln + 1
+            break
+
+    # Score candidate upstream lines using the same key variable(s):
+    # - Tier A (score 3): reassignment / concatenation / arithmetic mutation (`var = ...`, `var += ...`)
+    # - Tier B (score 2): variable initialized from call/expression (`Type var = expr;` or `Type var(expr);`)
+    # - Tier C (score 1): earlier function call consuming `var` (e.g. `MkDirRecurse(var, ...)`)
+    scored: list[tuple[int, int, int]] = []  # (tier_score, var_rank_neg, line_no)
+    for ln in range(func_top, trigger_line - min_delta + 1):
+        stripped = lines[ln - 1].strip()
+        if _is_non_executable_line(stripped) or _LOG_CALL_RE.match(stripped):
+            continue
+        if stripped.startswith(("return ", "return;", "break;", "continue;")):
+            continue
+        for v_idx, var in enumerate(key_vars):
+            if not re.search(rf"\b{re.escape(var)}\b", stripped):
+                continue
+            # Tier A: direct assignment or compound mutation to `var` (e.g. `filenameWithPath = dir + filenameWithPath;`)
+            if re.search(rf"^\s*(?:[A-Za-z_][\w:<>\s\*&]*\s+)?{re.escape(var)}\s*(?:\+=|-=|\*=|/=|=)(?!=)", stripped):
+                # Prefer explicit operator/concatenation/call RHS over bare default init
+                has_expr = bool(re.search(r"(?:->|[+\-*/()\[\]])", stripped.split("=", 1)[1]))
+                tier_score = 3 if has_expr else 2
+                scored.append((tier_score, -v_idx, ln))
+                break
+            # Tier B: constructor init `std::string var(src)`
+            if re.search(rf"\b{re.escape(var)}\s*\([^)]+\)\s*;", stripped):
+                scored.append((2, -v_idx, ln))
+                break
+            # Tier C: earlier non-trivial call consuming `var` as argument
+            if re.search(rf"\b[A-Za-z_]\w*\s*\([^)]*\b{re.escape(var)}\b", stripped) and not stripped.startswith(("if", "while", "for", "switch")):
+                scored.append((1, -v_idx, ln))
+                break
+
+    if not scored:
+        return []
+
+    # Sort by highest tier_score, then highest-priority variable, then EARLIEST line (closest to root origin)
+    scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    anchors: list[int] = []
+    for _score, _vrank, ln in scored:
+        if any(abs(ln - prev) <= 5 for prev in anchors):
+            continue
+        anchors.append(ln)
+        if len(anchors) >= max_anchors:
+            break
+    return anchors
 
 
 def _is_non_executable_line(line: str) -> bool:
@@ -352,6 +485,26 @@ class Observer:
                 )
             )
 
+            cap_edge = dict(item.get("capability_edge") or {}) if isinstance(item.get("capability_edge"), dict) else {}
+            alt_l1_lines: list[int] = []
+            # 1. Optional LLM-reported in-function patch_line (validated on disk; strictly secondary to trigger_line)
+            raw_patch_line = item.get("patch_line")
+            if raw_patch_line is not None:
+                try:
+                    pl_int = int(raw_patch_line)
+                except (TypeError, ValueError):
+                    pl_int = 0
+                if pl_int > 0 and 6 <= abs(pl_int - trigger_line) <= 35:
+                    ok_pl, cal_pl, _ = self.verify_trigger_line(file_path, pl_int, cwe_id=item.get("cwe_id"))
+                    if ok_pl and 6 <= abs(cal_pl - trigger_line) <= 35 and cal_pl not in alt_l1_lines:
+                        alt_l1_lines.append(cal_pl)
+            # 2. Zero-token universal static backtrack inside the same function body
+            for static_ln in find_in_function_anchor_lines(self.repo_root, file_path, trigger_line):
+                if static_ln not in alt_l1_lines and all(abs(static_ln - prev) > 5 for prev in alt_l1_lines):
+                    alt_l1_lines.append(static_ln)
+            if alt_l1_lines:
+                cap_edge["_alt_l1_lines"] = alt_l1_lines[:2]
+
             finding = FindingRecord(
                 node_id=node_id,
                 repo=repo,
@@ -361,7 +514,7 @@ class Observer:
                 root_cause=str(item.get("root_cause", "")),
                 root_predicate=str(item.get("root_predicate", item.get("root_cause", ""))),
                 cwe_id=item.get("cwe_id"),
-                capability_edge=item.get("capability_edge") or {},
+                capability_edge=cap_edge,
                 remediation=str(item.get("remediation", "")),
                 severity_est=str(item.get("severity_est", "MEDIUM")).upper(),
                 confidence=float(item.get("confidence", payload.get("confidence", 0.5))),

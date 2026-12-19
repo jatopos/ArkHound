@@ -2098,6 +2098,321 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             self.assertEqual(pretest_cfg.platform.game_id, 6)
             self.assertEqual(pretest_cfg.tier3.model, "deepseek-v4-pro-0813")
 
+    def test_in_function_anchor_backtrack_and_observer_patch_line(self) -> None:
+        """Zero-token static backtrack resolves upstream origin without crossing function boundaries."""
+        from arkhound.controller.observer import Observer, find_in_function_anchor_lines
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_dir = root / "src" / "dfs_demo" / "services"
+            src_dir.mkdir(parents=True)
+            cpp_file = src_dir / "asset_handler.cpp"
+            cpp_file.write_text(
+                "\n".join(
+                    [
+                        "void OtherHelper(const std::string &dir) {",
+                        "    std::string filenameWithPath = dir + \"/unrelated\";",
+                        "}",
+                        "",
+                        "std::string AssetHandler::ExtractFile(const std::string &dir, const char *raw) {",
+                        "    if (!raw) {",
+                        "        return \"\";",
+                        "    }",
+                        "    std::string filenameWithPath(raw);",
+                        "    filenameWithPath = dir + filenameWithPath;",
+                        "    size_t pos = filenameWithPath.rfind('/');",
+                        "    if (pos == std::string::npos) {",
+                        "        return \"\";",
+                        "    }",
+                        "    std::string tail = filenameWithPath.substr(pos + 1);",
+                        "    if (!IsDir(filenameWithPath)) {",
+                        "        MkDirRecurse(filenameWithPath, 0755);",
+                        "    }",
+                        "    int ok = OpenCurrent();",
+                        "    if (ok != 0) {",
+                        "        LOGE(\"open failed\");",
+                        "    }",
+                        "    std::fstream file;",
+                        "    file.open(filenameWithPath, std::ios_base::out | std::ios_base::binary);",
+                        "    return filenameWithPath;",
+                        "}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            repo_dir = root / "src" / "dfs_demo"
+            # Line 24 is `file.open(filenameWithPath, ...)` -> must backtrack to line 10 (NOT line 2 in OtherHelper!)
+            anchors = find_in_function_anchor_lines(repo_dir, "services/asset_handler.cpp", 24)
+            self.assertTrue(anchors)
+            self.assertEqual(anchors[0], 10)
+            self.assertNotIn(2, anchors)
+
+            # Observer preserves validated LLM `patch_line` and static anchor inside capability_edge["_alt_l1_lines"]
+            db = StateDB(root / "state.db")
+            try:
+                obs = Observer(db, repo_dir)
+                raw_json = json.dumps(
+                    {
+                        "verdict": "CANDIDATE",
+                        "confidence": 0.90,
+                        "findings": [
+                            {
+                                "file_path": "services/asset_handler.cpp",
+                                "trigger_line": 24,
+                                "patch_line": 10,
+                                "title": "Zip-Slip 路径遍历",
+                                "root_cause": "未校验 .. 直接拼接路径并写入",
+                                "cwe_id": "CWE-22",
+                                "severity_est": "HIGH",
+                                "confidence": 0.90,
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+                res = obs.ingest_audit_result(
+                    node_id="n1",
+                    repo="dfs_demo",
+                    worker_session="sess-1",
+                    raw_output=f"```json\n{raw_json}\n```",
+                )
+                self.assertEqual(len(res["findings"]), 1)
+                f = res["findings"][0]
+                self.assertEqual(f.trigger_line, 24)  # Primary stays untouched!
+                self.assertEqual(f.capability_edge.get("_alt_l1_lines")[0], 10)
+            finally:
+                db.close()
+
+    def test_top2_anchor_dual_shot_and_adaptive_wrong_attempt_gate(self) -> None:
+        """Top-2 high-conf dual-shot recovers offset line; wrong L1 escalation enforces 1-pass & 2-pass gates."""
+        from arkhound.controller.competition_mode import (
+            CompetitionOrchestrator,
+            _adaptive_verification_policy,
+            _count_challenge_l1_wrongs,
+        )
+        from arkhound.harness.model_router import LLMResponse, VOIModelRouter
+
+        # 1. Policy escalation tiers
+        p0 = _adaptive_verification_policy(2, 0.65)
+        self.assertEqual((p0["tier"], p0["verify_passes"], p0["min_confidence"]), ("normal", 0, 0.65))
+        p3 = _adaptive_verification_policy(3, 0.65)
+        self.assertEqual((p3["tier"], p3["verify_passes"], p3["min_confidence"]), ("alert", 1, 0.78))
+        p5 = _adaptive_verification_policy(5, 0.65)
+        self.assertEqual((p5["tier"], p5["verify_passes"], p5["min_confidence"], p5["require_zero_broken_refs"]), ("endgame", 2, 0.85, True))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo_dir = root / "src" / "dfs_demo"
+            (repo_dir / "services").mkdir(parents=True)
+            (repo_dir / "services" / "asset.cpp").write_text(
+                "\n".join(
+                    [
+                        "void ExtractFile(const std::string &dir, const char *raw) {",
+                        "    std::string filenameWithPath(raw);",
+                        "    filenameWithPath = dir + filenameWithPath;",
+                        "    int a = 1;",
+                        "    int b = 2;",
+                        "    int c = 3;",
+                        "    int d = 4;",
+                        "    int e = 5;",
+                        "    int f = 6;",
+                        "    int g = 7;",
+                        "    std::fstream out;",
+                        "    out.open(filenameWithPath, std::ios_base::out);",
+                        "}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            cfg = AppConfig(workspace_root=root / "ws", ohos_source_root=root / "src")
+            cfg.platform.min_submit_confidence = 0.65
+            cfg.repos = [RepoTarget(name="dfs_demo", rel_path="dfs_demo", archetype="SA_IPC")]
+            db = StateDB(root / "ws" / "state.db")
+            router = VOIModelRouter(cfg, db)
+            runner = CompetitionOrchestrator(cfg, db, router)
+            try:
+                f_top = FindingRecord(
+                    finding_id="FND-DUAL1",
+                    node_id="n1",
+                    repo="dfs_demo",
+                    file_path="services/asset.cpp",
+                    trigger_line=12,
+                    title="Zip-Slip 路径写入",
+                    root_cause="路径未校验直接拼接写入",
+                    root_predicate="unvalidated path concat",
+                    cwe_id="CWE-22",
+                    falsify_verdict="SURVIVED",
+                    severity_est="HIGH",
+                    confidence=0.90,
+                    capability_edge={"_alt_l1_lines": [3]},
+                )
+                runner.db.upsert_finding(f_top)
+
+                # Mock platform: primary :12 -> WrongAnswer, dual-shot alt :3 -> Accepted!
+                submitted_l1: list[str] = []
+
+                async def fake_status(gid: int, cid: int) -> dict[str, Any]:
+                    return {
+                        "id": cid,
+                        "attempts": len(submitted_l1),
+                        "cooldown": {"wrongCount": len(submitted_l1), "wrongAnswerLimit": 5, "cooldownUntil": None},
+                        "submissionControl": {
+                            "challengeTotalTeam": {"limit": 10, "used": len(submitted_l1), "remaining": 10 - len(submitted_l1), "exceeded": False},
+                        },
+                        "challengeLock": {"isLocked": False},
+                        "tracks": [
+                            {
+                                "trackId": "tr-1",
+                                "isEnabled": True,
+                                "levels": [
+                                    {"level": 1, "status": "Solved" if "services/asset.cpp:3" in submitted_l1 else "Unsolved"},
+                                    {"level": 2, "status": "Solved"},
+                                    {"level": 3, "status": "Solved"},
+                                ],
+                            }
+                        ],
+                    }
+
+                async def fake_submit_level(**kwargs: Any) -> dict[str, Any]:
+                    ans = str(kwargs["answer"])
+                    submitted_l1.append(ans)
+                    accepted = ans.endswith(":3")
+                    runner.db.record_submission(
+                        game_id=kwargs["game_id"],
+                        challenge_id=kwargs["challenge_id"],
+                        finding_id=kwargs["finding_id"],
+                        level=1,
+                        answer=ans,
+                        track_id="tr-1" if accepted else "",
+                        status_label="Accepted" if accepted else "WrongAnswer",
+                        accepted=accepted,
+                        counted=True,
+                    )
+                    return {
+                        "polledStatus": "Accepted" if accepted else "WrongAnswer",
+                        "trackId": "tr-1" if accepted else None,
+                    }
+
+                runner.platform.get_challenge_status = fake_status  # type: ignore[method-assign]
+                runner.platform.submit_level = fake_submit_level  # type: ignore[method-assign]
+
+                summary = asyncio.run(
+                    runner.solve_challenge(
+                        game_id=7,
+                        challenge_id=201,
+                        target=cfg.repos[0],
+                        max_nodes=0,
+                        dry_run=False,
+                    )
+                )
+                self.assertEqual(submitted_l1, ["services/asset.cpp:12", "services/asset.cpp:3"])
+                self.assertIn("tr-1", summary["hit_tracks"])
+
+                # 2. Endgame (wrong_l1 >= 5): 2-pass consensus blocks broken refs, passes when both approve cleanly!
+                for idx in range(5):
+                    runner.db.record_submission(
+                        game_id=7,
+                        challenge_id=202,
+                        finding_id=f"FND-OLD-{idx}",
+                        level=1,
+                        answer=f"other/file_{idx}.cpp:{20 + idx}",
+                        status_label="WrongAnswer",
+                        accepted=False,
+                        counted=True,
+                    )
+                self.assertEqual(_count_challenge_l1_wrongs(runner.db, game_id=7, challenge_id=202), 5)
+
+                # Case A: Pass 1 cites a broken ref -> endgame gate MUST reject
+                called_tiers: list[int] = []
+
+                async def fake_complete_broken(**kwargs: Any) -> LLMResponse:
+                    called_tiers.append(int(kwargs["tier"]))
+                    return LLMResponse(
+                        text='```json\n{"approve": true, "verified_line": 3, "verified_confidence": 0.90, "evidence_refs": ["services/nonexistent.cpp:999"], "reason": "broken ref"}\n```',
+                        model_tier=int(kwargs["tier"]),
+                        model_name="mock",
+                        input_tokens=10,
+                        cached_tokens=0,
+                        output_tokens=10,
+                        cost_usd=0.0,
+                        latency_ms=1,
+                    )
+
+                runner.router.complete = fake_complete_broken  # type: ignore[method-assign]
+                endgame_pol = _adaptive_verification_policy(5, 0.65)
+                res_bad = asyncio.run(
+                    runner._presubmit_verify_l1_candidate(
+                        target=cfg.repos[0],
+                        finding={"finding_id": "FND-EG1", "file_path": "services/asset.cpp", "cwe_id": "CWE-22", "title": "t", "root_cause": "rc", "confidence": 0.90},
+                        candidate_line=3,
+                        game_id=7,
+                        challenge_id=202,
+                        policy=endgame_pol,
+                    )
+                )
+                self.assertFalse(res_bad["approved"])
+                self.assertIn("grounding_failed", res_bad["reason"])
+                self.assertEqual(called_tiers, [2])
+
+                # Case B: Both Pass 1 (Tier-2) and Pass 2 (Tier-3) approve with real code refs -> approved!
+                called_tiers.clear()
+
+                async def fake_complete_ok(**kwargs: Any) -> LLMResponse:
+                    called_tiers.append(int(kwargs["tier"]))
+                    return LLMResponse(
+                        text='```json\n{"approve": true, "verified_line": 3, "verified_confidence": 0.91, "evidence_refs": ["services/asset.cpp:3", "services/asset.cpp:12"], "reason": "verified"}\n```',
+                        model_tier=int(kwargs["tier"]),
+                        model_name="mock",
+                        input_tokens=10,
+                        cached_tokens=0,
+                        output_tokens=10,
+                        cost_usd=0.0,
+                        latency_ms=1,
+                    )
+
+                runner.router.complete = fake_complete_ok  # type: ignore[method-assign]
+                res_ok = asyncio.run(
+                    runner._presubmit_verify_l1_candidate(
+                        target=cfg.repos[0],
+                        finding={"finding_id": "FND-EG2", "file_path": "services/asset.cpp", "cwe_id": "CWE-22", "title": "t", "root_cause": "rc", "confidence": 0.90},
+                        candidate_line=3,
+                        game_id=7,
+                        challenge_id=202,
+                        policy=endgame_pol,
+                    )
+                )
+                self.assertTrue(res_ok["approved"])
+                self.assertEqual(called_tiers, [2, 3])
+                self.assertEqual(len(res_ok["passes"]), 2)
+            finally:
+                db.close()
+
+    def test_cookie_jar_path_specificity_prefers_longer_path(self) -> None:
+        """RFC 6265 path specificity prevents a stale `path=/` token from shadowing `/harmonyctf`."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            jar_path = root / "agent.cookies"
+            jar_path.write_text(
+                "# Netscape HTTP Cookie File\n"
+                "thuctf.tsinghua.edu.cn\tFALSE\t/\tFALSE\t\tHarmonyCTF_Token\tstale-root-token\n"
+                "thuctf.tsinghua.edu.cn\tFALSE\t/harmonyctf\tTRUE\t1999999999\tHarmonyCTF_Token\tfresh-subpath-token\n",
+                encoding="utf-8",
+            )
+            cfg = AppConfig()
+            cfg.platform.cookie_jar = jar_path
+            db = StateDB(root / "state.db")
+            try:
+                cli = CompetitionPlatformClient(cfg, db)
+                hc = cli._get_client()
+                req = hc.build_request("GET", "https://thuctf.tsinghua.edu.cn/harmonyctf/api/account/profile")
+                cookie_hdr = req.headers.get("cookie", "")
+                self.assertEqual(cookie_hdr, "HarmonyCTF_Token=fresh-subpath-token")
+                asyncio.run(cli.aclose())
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

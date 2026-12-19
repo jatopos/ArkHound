@@ -334,8 +334,19 @@ class CompetitionPlatformClient:
                 else:
                     try:
                         self.jar.load(ignore_discard=True, ignore_expires=True)
-                        # Re-inject host-only cookies explicitly (mirrors official contest_api.py fix)
-                        for c in self.jar:
+                        # Sort cookies by RFC 6265 path specificity descending (and newer expiry first)
+                        # and deduplicate per (domain, name) so a stale `path=/` cookie never shadows `/harmonyctf`.
+                        ordered = sorted(
+                            self.jar,
+                            key=lambda c: (len(str(c.path or "")), float(c.expires or 0)),
+                            reverse=True,
+                        )
+                        seen_keys: set[tuple[str, str]] = set()
+                        for c in ordered:
+                            key = (str(c.domain or "").lower(), str(c.name or ""))
+                            if key in seen_keys:
+                                continue
+                            seen_keys.add(key)
                             cookies.set(c.name, c.value, domain=c.domain, path=c.path)
                             loaded_any = True
                     except OSError:

@@ -167,6 +167,7 @@ Return ONLY one ```json``` block:
     {{
       "file_path": "relative/path.cpp",
       "trigger_line": 123,
+      "patch_line": null,
       "title": "简明中文漏洞标题（保留关键函数/类名）",
       "root_cause": "简体中文根因分析（保留函数名、变量名与行号）",
       "root_predicate": "precise boolean condition describing the flaw for git bisect",
@@ -241,7 +242,7 @@ Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{jso
 
 ### Instructions
 {deep_instr}
-- **L1 Trigger-Line Convention**: For memory/deref/OOB/crash bugs, set `trigger_line` to the exact faulting dereference/copy/cast/index statement (not an earlier allocation/declaration). For missing-check bugs (missing permission/null/lock/exception check), set `trigger_line` to the first unguarded sink line (or exact line where the missing check belongs).
+- **L1 Trigger-Line Convention**: Set `trigger_line` to the exact faulting dereference/copy/cast/index statement or first unguarded dangerous sink. Optionally also set `patch_line` ONLY when the natural security fix/validation/concatenation origin is in the **same function** and > 5 lines away from `trigger_line` (omit `patch_line` or set `null` otherwise).
 - {ZH_OUTPUT_RULE}
 
 Return ONLY one ```json``` block with the exact schema:
@@ -259,6 +260,7 @@ Return ONLY one ```json``` block with the exact schema:
     {{
       "file_path": "relative/path.cpp",
       "trigger_line": 123,
+      "patch_line": null,
       "title": "简明中文漏洞标题（保留关键函数/类名）",
       "root_cause": "简体中文漏洞根因与触发路径分析（保留准确代码符号与行号）",
       "root_predicate": "exact boolean statement of the defective code condition",
@@ -422,5 +424,81 @@ Return ONLY one ```json``` block:
   "patch_summary": "简体中文说明新增的防御性校验与修复要点",
   "unified_diff_suggestion": "--- a/{finding.file_path}\\n+++ b/{finding.file_path}\\n...",
   "regression_test_plan": "简体中文说明如何通过 OpenHarmony XTS/GTest 单测验证修复与正常路径"
+}}
+```"""
+
+
+def build_presubmit_verify_task(
+    *,
+    file_path: str,
+    candidate_line: int,
+    cwe_id: str,
+    title: str,
+    root_cause: str,
+    numbered_source: str,
+    rejected_l1_answers: list[str],
+    wrong_l1_count: int,
+    pass_role: str = "final_gate",
+    is_alt_anchor: bool = False,
+) -> str:
+    """Adaptive Pre-Submit L1 Verification Gate prompt (triggered when challenge wrong attempts rise).
+
+    `pass_role`:
+      - `"devils_advocate"`: Pass 1 in Endgame Dual-Pass Consensus (actively tries to disprove reachability/impact/line).
+      - `"final_gate"`: Single-pass Alert Gate (`wrong_l1 >= 3`) or Pass 2 Endgame Consensus Gate (`wrong_l1 >= 5`).
+    """
+    rejected_block = (
+        "\n".join(f"- `{ans}` (ALREADY REJECTED by platform)" for ans in rejected_l1_answers[-12:])
+        if rejected_l1_answers
+        else "- (none recorded locally yet)"
+    )
+    role_guidance = (
+        "You are the **Devil's Advocate Independent Verifier** (Pass 1 of 2 in high-stakes endgame). "
+        "Assume the candidate is a FALSE POSITIVE or wrong line unless the numbered source below proves an undeniable, "
+        "externally reachable memory-safety, path/command-injection, concurrency, or auth-bypass vulnerability."
+        if pass_role == "devils_advocate"
+        else "You are the **Final Pre-Submit Gatekeeper**. Submission budget is tight — every wrong answer risks cooldown or lockout. "
+        "Approve ONLY if the vulnerability is 100% grounded in the numbered source below AND the line number accurately pinpoints "
+        "the root-cause/missing-check/faulting line (not a speculative claim, internal-only helper, or safe guarded path)."
+    )
+    alt_note = (
+        "\n- **Dual-Shot Anchor Check**: The downstream sink line for this same vulnerability was just rejected by the platform. "
+        "Verify whether THIS upstream anchor line is the true missing-check / root-cause / patch line in the same function."
+        if is_alt_anchor
+        else ""
+    )
+    return f"""## Task: Adaptive Pre-Submit L1 Verification Gate (Prior Wrong L1 Attempts = {wrong_l1_count})
+{role_guidance}
+
+### Candidate Under Review
+- Target Location: `{file_path}:{candidate_line}`
+- Proposed CWE: `{cwe_id}`
+- Title: {title}
+- Claimed Root Cause: {root_cause}{alt_note}
+
+### Previously Rejected L1 Submissions on This Challenge (DO NOT repeat or submit within ±5 lines)
+{rejected_block}
+
+### Numbered Baseline Source Around `{file_path}:{candidate_line}`
+```cpp
+{numbered_source}
+```
+
+### Strict Checklist
+1. Is the flaw genuinely present in the numbered lines above (no hidden null check, bounds check, or mutex guard)?
+2. Is it a real security bug (not a harmless code smell, dead code, or unreachable internal-only assumption)?
+3. Is `{candidate_line}` the sharpest L1 coordinate (exact faulting/unguarded line or patch/concatenation origin), OR is there a strictly sharper executable line inside this SAME function (and not within ±5 lines of any rejected L1)? If sharper, set `verified_line` to that exact line; otherwise keep `verified_line` = `{candidate_line}`.
+4. Cite at least 2 exact `file:line` references from the numbered code above in `evidence_refs`.
+
+{ZH_OUTPUT_RULE}
+
+Return ONLY one ```json``` block:
+```json
+{{
+  "approve": true,
+  "verified_line": {candidate_line},
+  "verified_confidence": 0.88,
+  "evidence_refs": ["{file_path}:{candidate_line}"],
+  "reason": "简洁的简体中文核验结论（说明放行或拦截的核心依据）"
 }}
 ```"""

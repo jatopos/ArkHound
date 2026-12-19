@@ -34,11 +34,11 @@ from arkhound.adapters.platform_client import (
     _parse_timestamp_epoch,
 )
 from arkhound.config import AppConfig, RepoTarget
-from arkhound.controller.observer import extract_json_payload
+from arkhound.controller.observer import Observer, extract_json_payload, find_in_function_anchor_lines
 from arkhound.controller.scheduler import CyberneticScheduler
 from arkhound.controller.state_db import FindingRecord, StateDB
 from arkhound.harness.model_router import VOIModelRouter
-from arkhound.harness.patterns import build_cwe_prompt
+from arkhound.harness.patterns import build_cwe_prompt, build_presubmit_verify_task
 from arkhound.harness.tools import clear_code_files_cache
 from arkhound.infra.fs_walk import ALL_CODE_EXTS, ALWAYS_SKIP_DIRS, TEST_SKIP_DIRS, RepoFileIndex, walk_repo_files
 from arkhound.infra.git_archaeology.advisory_mirror import (
@@ -51,6 +51,68 @@ from arkhound.infra.l2_l3_explorer import EXPANDED_CWE_ADJACENT, _git_merge_pair
 from arkhound.infra.trust_slam import TrustSlamCartographer
 
 logger = logging.getLogger(__name__)
+
+
+def _adaptive_verification_policy(wrong_l1_count: int, base_min_conf: float) -> dict[str, Any]:
+    """Escalating pre-submit verification policy as wrong L1 attempts accumulate on a challenge.
+
+    - 0..2 wrong L1s (`normal`): fast lane, base confidence threshold, 0 extra LLM passes.
+    - 3..4 wrong L1s (`alert`): raise min confidence to 0.78 + 1 Tier-3 pre-submit gate pass.
+    - >= 5 wrong L1s (`endgame`): raise min confidence to 0.85 + 2-pass cross-model consensus
+      (Tier-2 devil's-advocate + Tier-3 final gate) requiring 0 broken code refs.
+    """
+    wc = max(0, int(wrong_l1_count))
+    if wc >= 5:
+        return {
+            "tier": "endgame",
+            "wrong_l1": wc,
+            "min_confidence": max(float(base_min_conf), 0.85),
+            "verify_passes": 2,
+            "require_zero_broken_refs": True,
+        }
+    if wc >= 3:
+        return {
+            "tier": "alert",
+            "wrong_l1": wc,
+            "min_confidence": max(float(base_min_conf), 0.78),
+            "verify_passes": 1,
+            "require_zero_broken_refs": False,
+        }
+    return {
+        "tier": "normal",
+        "wrong_l1": wc,
+        "min_confidence": float(base_min_conf),
+        "verify_passes": 0,
+        "require_zero_broken_refs": False,
+    }
+
+
+def _count_challenge_l1_wrongs(
+    db: StateDB,
+    *,
+    game_id: int,
+    challenge_id: int,
+    challenge_state: dict[str, Any] | None = None,
+) -> int:
+    """Estimate cumulative rejected L1 attempts on this challenge from local ledger + live status."""
+    db_rejected = len(db.list_rejected_l1_answers(game_id=game_id, challenge_id=challenge_id))
+    if not isinstance(challenge_state, dict):
+        return db_rejected
+    cd = challenge_state.get("cooldown") if isinstance(challenge_state.get("cooldown"), dict) else {}
+    cd_wrong = int(cd.get("wrongCount") or 0)
+    # If zero tracks have L1 solved yet, every counted attempt in challengeTotalTeam was an unsuccessful L1
+    tracks = challenge_state.get("tracks") or []
+    any_l1_solved = any(
+        _track_level_statuses(challenge_state, str(tr.get("trackId") or "")).get(1) == "Solved"
+        for tr in tracks
+        if isinstance(tr, dict) and tr.get("trackId")
+    )
+    extra_used = 0
+    if not any_l1_solved:
+        sc = challenge_state.get("submissionControl") if isinstance(challenge_state.get("submissionControl"), dict) else {}
+        ct = sc.get("challengeTotalTeam") if isinstance(sc.get("challengeTotalTeam"), dict) else {}
+        extra_used = int(ct.get("used") or 0)
+    return max(db_rejected, cd_wrong, extra_used)
 
 
 class CooldownDeferredError(SubmissionGuardError):
@@ -772,6 +834,192 @@ class CompetitionOrchestrator:
             logger.warning("[L3-RECLASSIFY] Fallback CWE classification failed for %s: %s", f_obj.finding_id, exc)
         return []
 
+    def _collect_alt_l1_lines(
+        self,
+        target: RepoTarget,
+        finding: dict[str, Any],
+        primary_line: int,
+    ) -> list[int]:
+        """Return validated in-function alternative L1 anchor lines (>5 lines from primary_line)."""
+        f_path = str(finding.get("file_path") or "")
+        repo_root = self.cfg.resolve_repo_path(target.name)
+        observer = Observer(self.db, repo_root, required_subdir=target.subdir)
+        candidates: list[int] = []
+
+        cap_edge = finding.get("capability_edge")
+        if isinstance(cap_edge, dict):
+            raw_alts = cap_edge.get("_alt_l1_lines")
+            if isinstance(raw_alts, list):
+                for item in raw_alts:
+                    try:
+                        ln = int(item)
+                    except (TypeError, ValueError):
+                        continue
+                    if 6 <= abs(ln - primary_line) <= 35 and ln not in candidates:
+                        ok, cal_ln, _ = observer.verify_trigger_line(f_path, ln, cwe_id=finding.get("cwe_id"))
+                        if ok and 6 <= abs(cal_ln - primary_line) <= 35 and cal_ln not in candidates:
+                            candidates.append(cal_ln)
+
+        for static_ln in find_in_function_anchor_lines(repo_root, f_path, primary_line):
+            if 6 <= abs(static_ln - primary_line) <= 35 and all(abs(static_ln - prev) > 5 for prev in candidates):
+                candidates.append(static_ln)
+
+        return candidates[:2]
+
+    async def _presubmit_verify_l1_candidate(
+        self,
+        *,
+        target: RepoTarget,
+        finding: dict[str, Any],
+        candidate_line: int,
+        game_id: int,
+        challenge_id: int,
+        policy: dict[str, Any],
+        is_alt_anchor: bool = False,
+    ) -> dict[str, Any]:
+        """Run 1-pass (alert) or 2-pass cross-model consensus (endgame) pre-submit verification."""
+        passes_required = int(policy.get("verify_passes") or 0)
+        if passes_required <= 0:
+            return {
+                "approved": True,
+                "verified_line": candidate_line,
+                "verified_confidence": float(finding.get("confidence") or 0.0),
+                "passes": [],
+                "reason": "normal_lane_skip",
+            }
+
+        repo_root = self.cfg.resolve_repo_path(target.name)
+        f_path = str(finding.get("file_path") or "")
+        cwe_id = str(finding.get("cwe_id") or "")
+        fid = str(finding.get("finding_id") or "")
+        observer = Observer(self.db, repo_root, required_subdir=target.subdir)
+        numbered_source = self.scheduler._read_source_slice(
+            repo_root, f_path, candidate_line, candidate_line, pad_before=38, pad_after=22
+        )
+        rejected_l1 = self.db.list_rejected_l1_answers(game_id=game_id, challenge_id=challenge_id)
+        min_conf = float(policy.get("min_confidence") or 0.78)
+        require_zero_broken = bool(policy.get("require_zero_broken_refs"))
+        wrong_l1 = int(policy.get("wrong_l1") or 0)
+
+        pass_plan: list[tuple[int, str]] = (
+            [(2, "devils_advocate"), (3, "final_gate")] if passes_required >= 2 else [(3, "final_gate")]
+        )
+        pass_reports: list[dict[str, Any]] = []
+        current_line = candidate_line
+        min_verified_conf = float(finding.get("confidence") or 0.0)
+
+        for pass_idx, (tier, role) in enumerate(pass_plan, start=1):
+            prompt = build_presubmit_verify_task(
+                file_path=f_path,
+                candidate_line=current_line,
+                cwe_id=cwe_id,
+                title=str(finding.get("title") or ""),
+                root_cause=str(finding.get("root_cause") or ""),
+                numbered_source=numbered_source,
+                rejected_l1_answers=rejected_l1,
+                wrong_l1_count=wrong_l1,
+                pass_role=role,
+                is_alt_anchor=is_alt_anchor,
+            )
+            try:
+                resp = await self.router.complete(
+                    tier=tier,
+                    system_prompt="You are a strict OpenHarmony C/C++ pre-submit security verifier. Reply ONLY in strict JSON.",
+                    cached_prefix="",
+                    messages=[{"role": "user", "content": prompt}],
+                    worker_session=f"presubmit-{role}-{fid}-{pass_idx}",
+                    pattern=f"presubmit_{role}",
+                    repo=target.name,
+                )
+                parsed = extract_json_payload(resp.text) or {}
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[PRESUBMIT-GATE] Verification pass %s failed on %s: %s", role, fid, exc)
+                # In endgame, fail closed on verifier error to protect last attempts; in alert mode, fall back cleanly
+                if passes_required >= 2:
+                    return {
+                        "approved": False,
+                        "verified_line": current_line,
+                        "verified_confidence": 0.0,
+                        "passes": pass_reports,
+                        "reason": f"endgame_verifier_error: {exc}",
+                    }
+                return {
+                    "approved": True,
+                    "verified_line": current_line,
+                    "verified_confidence": min_verified_conf,
+                    "passes": pass_reports,
+                    "reason": f"alert_verifier_error_bypass: {exc}",
+                }
+
+            approved = bool(parsed.get("approve"))
+            try:
+                v_conf = float(parsed.get("verified_confidence", min_verified_conf))
+            except (TypeError, ValueError):
+                v_conf = 0.0
+            ev_refs = parsed.get("evidence_refs") if isinstance(parsed.get("evidence_refs"), list) else []
+            verified_refs, broken_refs = observer.verify_evidence_refs(ev_refs, default_file=f_path)
+            reason = str(parsed.get("reason") or "")
+
+            # Optional sharper line refinement (bounded within ±35 lines and validated on disk)
+            raw_vline = parsed.get("verified_line")
+            if raw_vline is not None:
+                try:
+                    vl_int = int(raw_vline)
+                except (TypeError, ValueError):
+                    vl_int = current_line
+                if vl_int != current_line and abs(vl_int - candidate_line) <= 35:
+                    ok_vl, cal_vl, _ = observer.verify_trigger_line(f_path, vl_int, cwe_id=cwe_id)
+                    if ok_vl:
+                        current_line = cal_vl
+
+            pass_reports.append(
+                {
+                    "pass": pass_idx,
+                    "tier": tier,
+                    "role": role,
+                    "approve": approved,
+                    "verified_line": current_line,
+                    "verified_confidence": round(v_conf, 3),
+                    "verified_refs": verified_refs,
+                    "broken_refs": broken_refs,
+                    "reason": reason[:200],
+                }
+            )
+
+            if not approved:
+                return {
+                    "approved": False,
+                    "verified_line": current_line,
+                    "verified_confidence": v_conf,
+                    "passes": pass_reports,
+                    "reason": f"rejected_by_{role}: {reason}",
+                }
+            if v_conf < min_conf:
+                return {
+                    "approved": False,
+                    "verified_line": current_line,
+                    "verified_confidence": v_conf,
+                    "passes": pass_reports,
+                    "reason": f"confidence_below_{policy['tier']}_threshold ({v_conf:.2f} < {min_conf:.2f})",
+                }
+            if require_zero_broken and (broken_refs or verified_refs == 0):
+                return {
+                    "approved": False,
+                    "verified_line": current_line,
+                    "verified_confidence": v_conf,
+                    "passes": pass_reports,
+                    "reason": f"endgame_grounding_failed (verified_refs={verified_refs}, broken={broken_refs})",
+                }
+            min_verified_conf = min(min_verified_conf, v_conf) if pass_idx > 1 else v_conf
+
+        return {
+            "approved": True,
+            "verified_line": current_line,
+            "verified_confidence": round(min_verified_conf, 3),
+            "passes": pass_reports,
+            "reason": "approved",
+        }
+
     async def _complete_track_l2_l3(
         self,
         *,
@@ -1145,6 +1393,11 @@ class CompetitionOrchestrator:
                 min_conf = float(self.cfg.platform.min_submit_confidence or 0.0)
                 if min_conf > 0.0:
                     rows = [f for f in rows if float(f.get("confidence") or 0.0) >= min_conf]
+                rows = [
+                    f
+                    for f in rows
+                    if not (isinstance(f.get("capability_edge"), dict) and f["capability_edge"].get("_presubmit_rejected"))
+                ]
                 rows = filter_unsubmitted_locations(rows, line_tolerance=5)
                 filtered: list[dict[str, Any]] = []
                 for f in rows:
@@ -1235,24 +1488,29 @@ class CompetitionOrchestrator:
         hit_locs: list[tuple[str, int]] = []
         tried_locs: list[tuple[str, int]] = []
 
-        for finding in survived:
+        base_min_conf = float(self.cfg.platform.min_submit_confidence or 0.0)
+        for rank_idx, finding in enumerate(survived):
             fid = finding["finding_id"]
             f_path = str(finding["file_path"])
             f_line = int(finding["trigger_line"])
+            f_conf = float(finding.get("confidence") or 0.0)
             if any(hf == f_path and abs(hl - f_line) <= 15 for hf, hl in hit_locs):
                 continue
             if not dry_run and any(tf == f_path and abs(tl - f_line) <= 5 for tf, tl in tried_locs):
                 continue
+            alt_lines = self._collect_alt_l1_lines(target, finding, f_line)
             l1_answer = _format_l1_path(target, f_path, f_line)
             track_report: dict[str, Any] = {
                 "finding_id": fid,
                 "onsite_score": finding.get("_onsite_score"),
                 "l1": l1_answer,
+                "alt_l1_candidates": [_format_l1_path(target, f_path, aln) for aln in alt_lines],
                 "l2": finding.get("intro_commit"),
                 "l3": finding.get("cwe_id"),
                 "results": [],
             }
             try:
+                live_ch: dict[str, Any] | None = None
                 if not dry_run:
                     live_ch = await self.platform.get_challenge_status(game_id, challenge_id)
                     cd = live_ch.get("cooldown") if isinstance(live_ch.get("cooldown"), dict) else {}
@@ -1274,6 +1532,75 @@ class CompetitionOrchestrator:
                             submissions.append(track_report)
                             break
 
+                # Adaptive Wrong-Attempt Verification Gate: escalate strictness as wrong L1s accumulate
+                wrong_l1 = _count_challenge_l1_wrongs(
+                    self.db,
+                    game_id=game_id,
+                    challenge_id=challenge_id,
+                    challenge_state=live_ch,
+                )
+                gate_policy = _adaptive_verification_policy(wrong_l1, base_min_conf)
+                track_report["adaptive_gate"] = {
+                    "tier": gate_policy["tier"],
+                    "wrong_l1": gate_policy["wrong_l1"],
+                    "min_confidence": gate_policy["min_confidence"],
+                    "verify_passes": gate_policy["verify_passes"],
+                }
+
+                if not dry_run:
+                    if f_conf < float(gate_policy["min_confidence"]):
+                        track_report["skipped_by_adaptive_gate"] = (
+                            f"{gate_policy['tier']} gate: conf={f_conf:.2f} < {gate_policy['min_confidence']:.2f} "
+                            f"(wrong_l1={wrong_l1})"
+                        )
+                        submissions.append(track_report)
+                        continue
+                    if int(gate_policy["verify_passes"]) > 0:
+                        v_res = await self._presubmit_verify_l1_candidate(
+                            target=target,
+                            finding=finding,
+                            candidate_line=f_line,
+                            game_id=game_id,
+                            challenge_id=challenge_id,
+                            policy=gate_policy,
+                            is_alt_anchor=False,
+                        )
+                        track_report["presubmit_verification"] = v_res
+                        if not v_res.get("approved"):
+                            self.db.mark_finding_presubmit_rejected(fid, str(v_res.get("reason") or "rejected"))
+                            track_report["skipped_by_adaptive_gate"] = str(v_res.get("reason") or "presubmit_rejected")
+                            logger.info(
+                                "[ADAPTIVE-GATE][%s] Blocked %s (%s): %s",
+                                gate_policy["tier"],
+                                fid,
+                                l1_answer,
+                                v_res.get("reason"),
+                            )
+                            submissions.append(track_report)
+                            continue
+                        refined_ln = int(v_res.get("verified_line") or f_line)
+                        if refined_ln != f_line:
+                            refined_ans = _format_l1_path(target, f_path, refined_ln)
+                            already_near = any(tf == f_path and abs(tl - refined_ln) <= 5 for tf, tl in tried_locs) or (
+                                self.db.has_nearby_l1_submission(
+                                    game_id=game_id,
+                                    challenge_id=challenge_id,
+                                    answer=refined_ans,
+                                    reject_tolerance=5,
+                                    accepted_tolerance=15,
+                                )
+                            )
+                            if not already_near:
+                                logger.info(
+                                    "[ADAPTIVE-GATE] Refined L1 line for %s: %d -> %d",
+                                    fid,
+                                    f_line,
+                                    refined_ln,
+                                )
+                                f_line = refined_ln
+                                l1_answer = refined_ans
+                                track_report["l1"] = l1_answer
+
                 r1 = await self._submit_with_cooldown_retry(
                     game_id=game_id,
                     challenge_id=challenge_id,
@@ -1285,7 +1612,7 @@ class CompetitionOrchestrator:
                     max_l1_cap_override=wave_l1_cumulative_cap,
                 )
                 tried_locs.append((f_path, f_line))
-                track_report["results"].append({"level": 1, "response": r1})
+                track_report["results"].append({"level": 1, "answer": l1_answer, "response": r1})
 
                 if not dry_run:
                     if r1.get("banDetected"):
@@ -1294,6 +1621,109 @@ class CompetitionOrchestrator:
                         break
                     st1 = _extract_status_label(r1)
                     active_track = r1.get("trackId") or r1.get("activeTrackId") or r1.get("resolvedTrackId")
+
+                    # Top-2 High-Confidence Anchor Dual-Shot: if primary sink line was rejected, try at most 1
+                    # distinct in-function semantic origin/patch anchor (e.g. path concat line 593 vs open() line 608).
+                    if (
+                        (st1 not in {"Accepted", "FlagSubmitted"} or not active_track)
+                        and rank_idx < 2
+                        and f_conf >= 0.80
+                        and alt_lines
+                    ):
+                        chosen_alt: int | None = None
+                        for cand_ln in alt_lines:
+                            if abs(cand_ln - f_line) <= 5:
+                                continue
+                            if any(tf == f_path and abs(tl - cand_ln) <= 5 for tf, tl in tried_locs):
+                                continue
+                            cand_ans = _format_l1_path(target, f_path, cand_ln)
+                            if self.db.has_submitted_answer(
+                                game_id=game_id, challenge_id=challenge_id, level=1, answer=cand_ans
+                            ):
+                                continue
+                            if self.db.has_nearby_l1_submission(
+                                game_id=game_id,
+                                challenge_id=challenge_id,
+                                answer=cand_ans,
+                                reject_tolerance=5,
+                                accepted_tolerance=15,
+                            ):
+                                continue
+                            chosen_alt = cand_ln
+                            break
+
+                        if chosen_alt is not None:
+                            live_after = await self.platform.get_challenge_status(game_id, challenge_id)
+                            wrong_after = _count_challenge_l1_wrongs(
+                                self.db,
+                                game_id=game_id,
+                                challenge_id=challenge_id,
+                                challenge_state=live_after,
+                            )
+                            alt_policy = _adaptive_verification_policy(wrong_after, base_min_conf)
+                            alt_approved = True
+                            if int(alt_policy["verify_passes"]) > 0:
+                                alt_vres = await self._presubmit_verify_l1_candidate(
+                                    target=target,
+                                    finding=finding,
+                                    candidate_line=chosen_alt,
+                                    game_id=game_id,
+                                    challenge_id=challenge_id,
+                                    policy=alt_policy,
+                                    is_alt_anchor=True,
+                                )
+                                track_report["alt_l1_verification"] = alt_vres
+                                alt_approved = bool(alt_vres.get("approved"))
+                                if alt_approved and alt_vres.get("verified_line"):
+                                    chosen_alt = int(alt_vres["verified_line"])
+
+                            if alt_approved and abs(chosen_alt - f_line) > 5:
+                                alt_answer = _format_l1_path(target, f_path, chosen_alt)
+                                logger.info(
+                                    "[DUAL-SHOT] Primary L1 %s rejected on #%d (rank #%d, conf=%.2f); "
+                                    "retrying same-function anchor %s",
+                                    l1_answer,
+                                    challenge_id,
+                                    rank_idx + 1,
+                                    f_conf,
+                                    alt_answer,
+                                )
+                                r1_alt = await self._submit_with_cooldown_retry(
+                                    game_id=game_id,
+                                    challenge_id=challenge_id,
+                                    finding_id=fid,
+                                    level=1,
+                                    answer=alt_answer,
+                                    dry_run=dry_run,
+                                    allow_cooldown=(allow_cooldown and not defer_on_cooldown),
+                                    max_l1_cap_override=wave_l1_cumulative_cap,
+                                )
+                                tried_locs.append((f_path, chosen_alt))
+                                track_report["results"].append(
+                                    {"level": 1, "answer": alt_answer, "dual_shot_anchor": True, "response": r1_alt}
+                                )
+                                if r1_alt.get("banDetected"):
+                                    track_report["blocked_reason"] = (
+                                        "Ban indicator detected on Level 1 dual-shot anchor; halting challenge."
+                                    )
+                                    submissions.append(track_report)
+                                    break
+                                st_alt = _extract_status_label(r1_alt)
+                                tr_alt = (
+                                    r1_alt.get("trackId")
+                                    or r1_alt.get("activeTrackId")
+                                    or r1_alt.get("resolvedTrackId")
+                                )
+                                if st_alt in {"Accepted", "FlagSubmitted"} and tr_alt:
+                                    r1 = r1_alt
+                                    st1 = st_alt
+                                    active_track = tr_alt
+                                    f_line = chosen_alt
+                                    l1_answer = alt_answer
+                                    track_report["l1"] = alt_answer
+                                    finding = dict(finding)
+                                    finding["trigger_line"] = chosen_alt
+
                     if st1 not in {"Accepted", "FlagSubmitted"} or not active_track:
                         track_report["halted_after_l1"] = f"L1 status={st1!r}, trackId={active_track!r}"
                         submissions.append(track_report)
