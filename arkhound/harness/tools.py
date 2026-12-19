@@ -1006,7 +1006,11 @@ class RepoReadOnlyTools:
         root_sym = symbol.strip().split("::")[-1]
         if not re.fullmatch(r"[A-Za-z_]\w*", root_sym):
             return f"[ERROR] Invalid symbol for call-chain trace: {symbol!r}"
-        depth_cap = max(1, min(max_depth, 3))
+        generic_names = {
+            "init", "read", "write", "get", "set", "process", "run", "start", "stop",
+            "close", "open", "create", "destroy", "update", "clear", "reset", "add", "remove",
+        }
+        depth_cap = 1 if (root_sym.lower() in generic_names and not subdir.strip()) else max(1, min(max_depth, 3))
         visited_syms: set[str] = {root_sym}
         frontier: list[str] = [root_sym]
         report: list[str] = [f"Reverse Call-Chain Trace for `{symbol}` (max_depth={depth_cap}):"]
