@@ -75,7 +75,6 @@ HIGH_SIGNAL_NDAY_CWES: frozenset[str] = frozenset(
         "CWE-369",
         "CWE-415",
         "CWE-416",
-        "CWE-457",
         "CWE-476",
         "CWE-617",
         "CWE-639",
@@ -97,6 +96,7 @@ LOW_SIGNAL_SMELL_CWES: frozenset[str] = frozenset(
         "CWE-252",
         "CWE-253",
         "CWE-401",
+        "CWE-457",
         "CWE-561",
         "CWE-664",
         "CWE-668",
@@ -126,7 +126,9 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
     score = conf
     if cwe in {"CWE-862", "CWE-863"}:
         # Generic missing-auth claims are slightly more context-dependent than concrete memory/crash bugs
-        score += 0.06
+        score += 0.04
+        if "daemon" in fp_lower:
+            score -= 0.16
     elif cwe in HIGH_SIGNAL_NDAY_CWES:
         score += 0.16
     elif cwe in LOW_SIGNAL_SMELL_CWES:
