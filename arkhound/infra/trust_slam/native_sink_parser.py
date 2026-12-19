@@ -154,6 +154,14 @@ ASYNC_RAW_THIS_RE = re.compile(
     r"\b(?:PostTask|PostDelayTask|PostSyncTask|Schedule|std::thread|Submit|Async|AddDeathRecipient|SetCallback|RegisterCallback)\b"
     r"[^;]{0,180}\[(?:=|&|[^\]\n]*,)?\s*this\b"
 )
+# Async / NAPI / FFRT / thread raw pointer or stack-reference escape (dangling ref / async UAF / race)
+ASYNC_NAPI_OR_REF_ESCAPE_RE = re.compile(
+    r"(?:\b(?:napi_create_async_work|uv_queue_work|ffrt::submit|pthread_create)\s*\([^;]{0,600}"
+    r"(?:\.get\s*\(\s*\)|reinterpret_cast\s*<|static_cast\s*<\s*void\s*\*|&\s*[A-Za-z_]\w*)"
+    r"|\b(?:PostTask|PostDelayTask|Schedule|std::thread|ffrt::submit|Submit)\s*\([^;]{0,180}\[\s*&\s*(?:,|\])"
+    r")",
+    re.DOTALL,
+)
 # Cross-module re-entrant callback inside container iteration (iterator invalidation / UAF)
 REENTRANT_LOOP_CALLBACK_RE = re.compile(
     r"\bfor\s*\([^;{}]{0,140}\b(?:listeners?|observers?|callbacks?|handlers?|sessions?|clients?|GetListeners|GetObservers|GetCallbacks)\b[^{]*\{[^}]{0,400}"
@@ -507,6 +515,11 @@ def analyze_native_sinks(
             if ASYNC_RAW_THIS_RE.search(body) and "weak_from_this" not in body and "wptr<" not in body:
                 signals.append("async_raw_this_capture")
                 bonus += 35.0
+
+            # NAPI / uv_queue_work / ffrt / thread raw `.get()` or `[&]` stack-ref escape (async UAF / dangling ref / race)
+            if ASYNC_NAPI_OR_REF_ESCAPE_RE.search(body):
+                signals.append("async_raw_ptr_or_ref_escape")
+                bonus += 42.0
 
             # nlohmann::json unchecked `.at()` / `.get<T>()` without type check -> std::abort() under -fno-exceptions
             if (

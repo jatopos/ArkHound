@@ -65,12 +65,17 @@ HIGH_SIGNAL_NDAY_CWES: frozenset[str] = frozenset(
         "CWE-129",
         "CWE-190",
         "CWE-191",
+        "CWE-20",
+        "CWE-200",
         "CWE-22",
+        "CWE-276",
         "CWE-284",
         "CWE-362",
+        "CWE-367",
         "CWE-369",
         "CWE-415",
         "CWE-416",
+        "CWE-457",
         "CWE-476",
         "CWE-617",
         "CWE-639",
@@ -92,7 +97,6 @@ LOW_SIGNAL_SMELL_CWES: frozenset[str] = frozenset(
         "CWE-252",
         "CWE-253",
         "CWE-401",
-        "CWE-457",
         "CWE-561",
         "CWE-664",
         "CWE-668",
@@ -121,10 +125,8 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
 
     score = conf
     if cwe in {"CWE-862", "CWE-863"}:
-        # Generic missing-auth claims are slightly more context-dependent than concrete memory/race bugs
-        score += 0.04
-        if "daemon" in fp_lower:
-            score -= 0.16
+        # Generic missing-auth claims are slightly more context-dependent than concrete memory/crash bugs
+        score += 0.06
     elif cwe in HIGH_SIGNAL_NDAY_CWES:
         score += 0.16
     elif cwe in LOW_SIGNAL_SMELL_CWES:
@@ -146,8 +148,10 @@ def _onsite_precision_score(finding: dict[str, Any]) -> float:
         score += 0.08
     if is_ipc_proxy:
         score -= 0.14
-    if any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/", "_debug.")):
+    if "_debug." in fp_lower:
         score -= 0.22
+    elif any(tok in fp_lower for tok in ("/liteos/", "/liteos_m/", "/liteos_a/", "/mini/", "/lite/")):
+        score -= 0.06
     if "::HOT_SVC::" in str(finding.get("node_id") or ""):
         score -= 0.10
 
