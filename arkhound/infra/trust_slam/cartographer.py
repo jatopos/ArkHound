@@ -326,6 +326,7 @@ class TrustSlamCartographer:
                 )
             if nodes:
                 self._apply_git_heat(target, nodes)
+                self._apply_info_theoretic_priors(nodes)
                 self.db.upsert_surface_nodes(nodes)
             return nodes
 

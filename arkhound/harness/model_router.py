@@ -161,8 +161,9 @@ class VOIModelRouter:
         tier_cfg = self.cfg.get_tier_config(tier)
         last_exc: Exception | None = None
         rate_limit_hits = 0
-        max_rate_limit_retries = 6
+        max_rate_limit_retries = 8
         error_attempts = 0
+        hard_timeout = max(15.0, float(tier_cfg.timeout_s) + 10.0)
 
         while error_attempts < max_retries:
             await self._wait_pacing_slot()
@@ -171,28 +172,35 @@ class VOIModelRouter:
             try:
                 parsed_tools: list[dict[str, Any]] = []
                 if tier_cfg.provider == "anthropic":
-                    text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_anthropic(
-                        tier_cfg,
-                        api_key,
-                        system_prompt,
-                        cached_prefix,
-                        messages,
-                        tools=tools,
-                        tool_choice=tool_choice,
+                    text, in_tok, cache_tok, out_tok, parsed_tools = await asyncio.wait_for(
+                        self._call_anthropic(
+                            tier_cfg,
+                            api_key,
+                            system_prompt,
+                            cached_prefix,
+                            messages,
+                            tools=tools,
+                            tool_choice=tool_choice,
+                        ),
+                        timeout=hard_timeout,
                     )
                 elif tier_cfg.provider == "gemini":
-                    text, in_tok, cache_tok, out_tok = await self._call_gemini(
-                        tier_cfg, api_key, system_prompt, cached_prefix, messages
+                    text, in_tok, cache_tok, out_tok = await asyncio.wait_for(
+                        self._call_gemini(tier_cfg, api_key, system_prompt, cached_prefix, messages),
+                        timeout=hard_timeout,
                     )
                 else:
-                    text, in_tok, cache_tok, out_tok, parsed_tools = await self._call_openai_compat(
-                        tier_cfg,
-                        api_key,
-                        system_prompt,
-                        cached_prefix,
-                        messages,
-                        tools=tools,
-                        tool_choice=tool_choice,
+                    text, in_tok, cache_tok, out_tok, parsed_tools = await asyncio.wait_for(
+                        self._call_openai_compat(
+                            tier_cfg,
+                            api_key,
+                            system_prompt,
+                            cached_prefix,
+                            messages,
+                            tools=tools,
+                            tool_choice=tool_choice,
+                        ),
+                        timeout=hard_timeout,
                     )
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 cost = self.compute_cost(tier_cfg, in_tok, cache_tok, out_tok)
@@ -269,7 +277,8 @@ class VOIModelRouter:
                 error_attempts += 1
                 await asyncio.sleep(min(20.0, 2.0 * (2 ** (error_attempts - 1))))
 
-        raise RuntimeError(f"Tier {tier} ({tier_cfg.model}) failed after {max_retries} attempts: {last_exc}")
+        err_detail = f"{type(last_exc).__name__}: {last_exc}" if last_exc is not None else "unknown error"
+        raise RuntimeError(f"Tier {tier} ({tier_cfg.model}) failed after {max_retries} attempts: {err_detail}")
 
     async def _call_openai_compat(
         self,

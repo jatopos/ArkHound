@@ -220,6 +220,32 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "inspect_module_shard",
+            "description": (
+                "Inspect the repository's zero-copy virtual mini-repo shards (sub-modules) and their "
+                "2D Structural Entropy cross-module coupled partners. Pass empty `path` to list top shards "
+                "in a large repo, or pass a file/directory path to get its mini-repo file list, `subdir` "
+                "root, and coupled cross-directory partner files."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Optional repo-relative file or directory path (empty lists top shards)",
+                    },
+                    "max_items": {
+                        "type": "integer",
+                        "description": "Max shards or files to display (default 24)",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "read_skill_card",
             "description": "Read a distilled OpenHarmony audit skill card (pass 'list' to see available cards).",
             "parameters": {
@@ -248,12 +274,14 @@ OPENAI_TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 _CODE_FILES_CACHE: dict[Path, list[Path]] = {}
+_SHARDS_CACHE: dict[Path, dict[str, Any]] = {}
 _MAX_CODE_FILES_CACHE_ENTRIES = 8
 
 
 def clear_code_files_cache() -> None:
-    """Release cached file lists and git ref caches to keep RSS bounded on 16 GB onsite machines."""
+    """Release cached file lists, virtual shards, and git ref caches to keep RSS bounded on 16 GB onsite machines."""
     _CODE_FILES_CACHE.clear()
+    _SHARDS_CACHE.clear()
     _VALID_GIT_REF_CACHE.clear()
 
 
@@ -336,6 +364,11 @@ class RepoReadOnlyTools:
                 variables=raw_vars if isinstance(raw_vars, dict) else {},
                 expressions=raw_exprs if isinstance(raw_exprs, dict) else {},
                 checks=raw_checks if isinstance(raw_checks, list) else [],
+            )
+        if name == "inspect_module_shard":
+            return self.inspect_module_shard(
+                str(args.get("path", "")),
+                max_items=int(args.get("max_items", 24)),
             )
         if name == "read_skill_card":
             return self.read_skill_card(str(args.get("card_name", "")))
@@ -1162,4 +1195,68 @@ class RepoReadOnlyTools:
 
         if checks:
             lines.append(f"VERDICT: {'ALL_CHECKS_SAT' if all_ok else 'CHECK_FAILED'}")
+        return "\n".join(lines)
+
+    def inspect_module_shard(self, path: str = "", *, max_items: int = 24) -> str:
+        """Expose zero-copy virtual mini-repo sharding & 2D Structural Entropy couplings directly to LLM workers."""
+        from arkhound.infra.trust_slam.repo_sharding import assign_file_to_shard, partition_repo_into_shards
+
+        shards = _SHARDS_CACHE.get(self.repo_root)
+        if shards is None:
+            shards = partition_repo_into_shards(self.repo_root)
+            if len(_SHARDS_CACHE) >= _MAX_CODE_FILES_CACHE_ENTRIES:
+                _SHARDS_CACHE.clear()
+            _SHARDS_CACHE[self.repo_root] = shards
+
+        cap = max(5, min(int(max_items or 24), 48))
+        norm = path.strip().replace("\\", "/").strip("/")
+        if not norm or norm == ".":
+            ordered = sorted(shards.values(), key=lambda s: (-s.src_count, s.shard_id))
+            lines = [f"Repository Zero-Copy Virtual Mini-Repos ({len(shards)} total shards):"]
+            for s in ordered[:cap]:
+                c_part = f" | coupled={s.coupled_shards[:3]}" if s.coupled_shards else ""
+                lines.append(f"  - `{s.shard_id}` ({s.src_count} src, {s.header_count} hdr{c_part})")
+            if len(ordered) > cap:
+                lines.append(f"  ... (+{len(ordered) - cap} more shards)")
+            return "\n".join(lines)
+
+        # Resolve direct shard key, directory prefix, or file path -> owning shard
+        target_sid = None
+        if norm in shards:
+            target_sid = norm
+        else:
+            cand_file = self.repo_root / norm
+            if cand_file.is_file():
+                target_sid = assign_file_to_shard(norm, shards)
+            else:
+                # Try longest shard prefix or child shards under `norm`
+                prefix_matches = [s for sid, s in shards.items() if sid == norm or sid.startswith(norm + "/")]
+                if len(prefix_matches) == 1:
+                    target_sid = prefix_matches[0].shard_id
+                elif len(prefix_matches) > 1:
+                    prefix_matches.sort(key=lambda s: (-s.src_count, s.shard_id))
+                    lines = [f"Sub-Shards under `{norm}` ({len(prefix_matches)} shards):"]
+                    for s in prefix_matches[:cap]:
+                        c_part = f" | coupled={s.coupled_shards[:3]}" if s.coupled_shards else ""
+                        lines.append(f"  - `{s.shard_id}` ({s.src_count} src, {s.header_count} hdr{c_part})")
+                    return "\n".join(lines)
+                else:
+                    target_sid = assign_file_to_shard(norm + "/placeholder.cpp", shards)
+
+        shard = shards.get(target_sid or ".")
+        if shard is None:
+            return f"[NO SHARD FOUND] No virtual mini-repo matched `{path}`."
+
+        lines = [
+            f"Virtual Mini-Repo Shard: `{shard.shard_id}` ({shard.src_count} src, {shard.header_count} hdr)",
+            f"Recommended search subdir: `{shard.shard_id}`",
+        ]
+        if shard.coupled_shards or shard.coupled_files:
+            lines.append(f"2D Structural Entropy Coupled Shards (ΔH<0): {shard.coupled_shards}")
+            lines.append(f"Key Coupled Cross-Module Files: {shard.coupled_files[:10]}")
+        lines.append(f"Files in Mini-Repo (showing {min(len(shard.files), cap)}/{len(shard.files)}):")
+        for fp in shard.files[:cap]:
+            lines.append(f"  - {fp}")
+        if len(shard.files) > cap:
+            lines.append(f"  ... (+{len(shard.files) - cap} more files)")
         return "\n".join(lines)

@@ -74,6 +74,22 @@ TYPE_CAST_DEREF_RE = re.compile(
 FATAL_OR_ASSERT_RE = re.compile(
     r"\b(?:LOG_ECMA\s*\(\s*FATAL|UNREACHABLE\s*\(|CHECK_NO_GC|FATAL_IF|ASSERT_PRINT|ASSERT\s*\()"
 )
+# General VM/container structural-invariant risk patterns:
+# 1) Weak `!IsUndefined()` / `!IsNull()` guard followed by subtype handle/Cast without exact runtime type check (CWE-843)
+WEAK_GUARD_SUBTYPE_CAST_RE = re.compile(
+    r"!\s*[A-Za-z_]\w*\.(?:IsUndefined|IsNull|IsHole)\s*\(\s*\)[^{]{0,60}\{[^}]{0,260}"
+    r"(?:JSHandle<\s*(?:JSFunction|EcmaString|JSArray|JSObject|JSTypedArray|TaggedArray)\s*>|"
+    r"(?:JSFunction|EcmaString|JSArray|JSTypedArray|TaggedArray|Method)::Cast\s*\()",
+    re.DOTALL,
+)
+EXACT_TYPE_GUARD_RE = re.compile(
+    r"\.(?:IsJSFunction|IsString|IsEcmaString|IsJSArray|IsTaggedArray|IsTypedArray|IsJSProxy|IsBoundFunction)\s*\("
+)
+# 2) Paired container / grow-before-write / resize invariants (CWE-125 / CWE-787)
+CONTAINER_RESIZE_MUTATE_RE = re.compile(
+    r"\b(?:AdjustArray|EnsureCapacity|IncreaseCapacity|CopyArray|NewAndCopyTaggedArray|"
+    r"SetHashes|SetValues|SetKeys|BinarySearch\w*)\s*\("
+)
 
 
 def _iter_engine_files(scan_root: Path) -> list[Path]:
@@ -132,6 +148,14 @@ def _score_code_block(body: str, func_names: list[str]) -> tuple[float, list[str
         signals.append("vm_fatal_or_unreachable_guard")
         score += 12.0
 
+    if WEAK_GUARD_SUBTYPE_CAST_RE.search(body) and not EXACT_TYPE_GUARD_RE.search(body):
+        signals.append("vm_weak_guard_subtype_cast")
+        score += 34.0
+
+    if CONTAINER_RESIZE_MUTATE_RE.search(body):
+        signals.append("vm_container_resize_or_paired_invariant")
+        score += 26.0
+
     return round(score, 2), signals
 
 
@@ -181,8 +205,9 @@ def analyze_engine_subdir(
     repo_root: Path,
     *,
     subdir: str | None = None,
-    target_window_lines: int = 300,
-    max_window_lines: int = 400,
+    target_window_lines: int = 165,
+    max_window_lines: int = 230,
+    max_funcs_per_window: int = 6,
     explicit_files: list[Path] | None = None,
     archetype: str = "ENGINE_SUBDIR",
 ) -> list[GenericEntryInfo]:
@@ -231,14 +256,17 @@ def analyze_engine_subdir(
                     break
                 cur = end - 25
         else:
-            # Group consecutive functions into windows of ~target_window_lines (never exceeding max_window_lines unless 1 huge func)
-            w_start = max(1, funcs[0][0] - 5)
+            # Group consecutive functions into Rate-Distortion bounded windows (<= target_window_lines & <= max_funcs_per_window)
+            # to prevent LLM attention dilution across 15+ unrelated functions in one prompt.
+            w_start = max(1, funcs[0][0] - 4)
             w_end = funcs[0][1]
             w_syms = [funcs[0][2]]
             for sl, el, sym in funcs[1:]:
                 proposed_end = max(w_end, el)
-                if (proposed_end - w_start + 1) <= target_window_lines or (
-                    (w_end - w_start + 1) < 110 and (proposed_end - w_start + 1) <= max_window_lines
+                can_add_func = len(w_syms) < max_funcs_per_window
+                if can_add_func and (
+                    (proposed_end - w_start + 1) <= target_window_lines
+                    or ((w_end - w_start + 1) < 75 and (proposed_end - w_start + 1) <= max_window_lines)
                 ):
                     w_end = proposed_end
                     w_syms.append(sym)

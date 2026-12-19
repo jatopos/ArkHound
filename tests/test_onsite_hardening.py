@@ -1519,6 +1519,16 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                     root_predicate="HallucinatedManager::FakeBufferWrite corrupts phantom_array_len_",
                 )
                 self.assertFalse(vera_bad["grounded"])
+
+                # 9. LLM-callable `inspect_module_shard` tool returns zero-copy shards + 2D Structural Entropy couplings
+                it_tools = RepoReadOnlyTools(repo)
+                top_sh = it_tools.dispatch("inspect_module_shard", {"path": ""})
+                self.assertIn("Zero-Copy Virtual Mini-Repos", top_sh)
+                self.assertIn("mod_a", top_sh)
+                mod_a_sh = it_tools.dispatch("inspect_module_shard", {"path": "mod_a/src/mod_a_0.cpp"})
+                self.assertIn("Virtual Mini-Repo Shard: `mod_a`", mod_a_sh)
+                self.assertIn("2D Structural Entropy Coupled Shards", mod_a_sh)
+                self.assertIn("mod_b", mod_a_sh)
             finally:
                 db.close()
 

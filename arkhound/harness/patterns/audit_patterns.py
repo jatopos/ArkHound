@@ -81,8 +81,9 @@ def build_module_prefix(
                 f"- Scoping & Contract Rule: Treat `{s_root}` as your primary mini-repo first — pass `subdir=\"{s_root}\"` "
                 f"to `search_code`/`find_definition`/`find_callers` for fast, low-noise lookups, and verify cross-file "
                 f"`requires`/`ensures` invariants (nullability, lock discipline, buffer ownership/bounds, integer range) "
-                f"across sibling files (and any Structural-Entropy coupled partners above). Widen to full-repo search "
-                f"(omit `subdir`) ONLY when tracing external callers, IPC entry points, or shared headers outside this scope.\n"
+                f"across sibling files (and any Structural-Entropy coupled partners above). You may also call "
+                f"`inspect_module_shard` on any other directory/file to view its mini-repo map & coupled partners before "
+                f"widening to full-repo search (omit `subdir`).\n"
             )
     return (
         f"## Cached Module Context (Immutable Prefix)\n"
@@ -221,13 +222,14 @@ def build_deep_audit_task(
     """Tier-2 deep interprocedural source audit prompt (general, minimal-intrusion first principles)."""
     if node.archetype == "ENGINE_SUBDIR":
         deep_instr = (
-            "1. Systematically audit EVERY function in this code window end-to-end (do not stop after finding only 1 defect).\n"
-            "2. Look for concrete, externally-reachable crash, memory-safety, or security defects:\n"
+            "1. Systematically audit EVERY function in this focused code window end-to-end (do not stop after finding only 1 defect).\n"
+            "2. Check BOTH classic memory bugs AND subtle structural/invariant violations:\n"
             "   - Out-of-bounds read/write, buffer overflow, cursor/length/capacity mismatch (`CWE-125`/`787`/`119`/`121`/`122`).\n"
-            "   - Lifetime/re-entrancy hazards: UAF, detached/resized buffers, stale length/pointer across allocation or user callbacks (`CWE-416`/`415`).\n"
-            "   - Unchecked null, pending-exception, or type-confusion dereferences (`CWE-476`/`755`/`843`) — prove an untrusted path can actually violate the assumption rather than flagging guarded internal casts.\n"
-            "   - Integer overflow/underflow/signedness truncation, div-by-zero, unbounded recursion, infinite loop, or reachable fatal assertion (`CWE-190`/`191`/`369`/`617`/`674`/`835`).\n"
-            "3. Use `read_lines`, `search_code`, `find_definition`, and `find_callers` to verify helper contracts and caller guards before reporting.\n"
+            "   - **Order-of-operations & Paired-Container Invariants**: verify capacity/growth checks run *before* shifting/writing elements, and when an object maintains paired backing arrays/fields (e.g. keys+values, hashes+values, ptr+len), verify resize/copy updates ALL paired fields consistently!\n"
+            "   - **Exact Runtime Type-Tag vs Weak Guard (`CWE-843`)**: verify subtype casts (`::Cast`, `JSHandle<SubType>`, `static_cast<Derived*>`) are guarded by the *exact* type check (e.g. `IsJSFunction()`), NOT merely `!IsUndefined()`/`!= nullptr` (which admits `JSProxy`/`JSBoundFunction`/sibling subclasses).\n"
+            "   - Lifetime/re-entrancy hazards: UAF, detached/resized buffers, stale length/pointer across allocation/GC or user callbacks (`CWE-416`/`415`).\n"
+            "   - Unchecked null, pending-exception (`RETURN_EXCEPTION_IF_ABRUPT_COMPLETION`), integer overflow/signedness truncation, div-by-zero, or unbounded recursion (`CWE-476`/`755`/`190`/`191`/`369`/`674`).\n"
+            "3. Use `read_lines`, `search_code`, `find_definition`, `find_callers`, and `inspect_module_shard` to verify helper contracts and caller guards before reporting.\n"
             "4. Report ONLY genuine reachable defects (skip harmless formatting/spec nits and dead debug code). Keep `file_path` inside `"
             + node.file_path
             + "` and report up to 5 distinct defects."
@@ -283,7 +285,7 @@ Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{jso
 
 ### Instructions
 {deep_instr}
-- **Deterministic Verification Tools**: Do NOT guess macro/struct sizes, multi-hop caller guards, or integer overflow/underflow math — use `resolve_constant_or_type`, `trace_call_chain`, and `verify_bounds_math` to verify tricky bounds and cross-file contracts directly. If complex multi-hop invariants remain unresolved when turns run low, set `"needs_escalation": true` and list the exact callee/question in `uncertainties`.
+- **Deterministic Verification & Sharding Tools**: Do NOT guess macro/struct sizes, multi-hop caller guards, or integer overflow/underflow math — use `resolve_constant_or_type`, `trace_call_chain`, `verify_bounds_math`, and `inspect_module_shard` (to inspect any sub-module's zero-copy mini-repo file list & 2D Structural Entropy coupled partners) directly. If complex multi-hop invariants remain unresolved when turns run low, set `"needs_escalation": true` and list the exact callee/question in `uncertainties`.
 - **L1 Trigger-Line Convention**: For memory/deref/OOB/crash bugs, set `trigger_line` to the exact faulting dereference/copy/cast/index statement (not an earlier allocation/declaration). For missing-check bugs (missing permission/null/lock/exception check), set `trigger_line` to the first unguarded sink line (or exact line where the missing check belongs).{concise_note}
 - {ZH_OUTPUT_RULE}
 
