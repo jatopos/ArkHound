@@ -1529,6 +1529,59 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                 self.assertIn("Virtual Mini-Repo Shard: `mod_a`", mod_a_sh)
                 self.assertIn("2D Structural Entropy Coupled Shards", mod_a_sh)
                 self.assertIn("mod_b", mod_a_sh)
+
+                # 10. Regression: IB log state machine NEVER swallows real code after unclosed log macro
+                unclosed_log = ["1: void Foo(uint8_t *dst, const uint8_t *src, size_t n) {"]
+                unclosed_log.extend(f'{ln}:     HILOG_INFO("pad {ln}");' for ln in range(2, 115))
+                unclosed_log.append('115:     HILOG_INFO("unclosed macro without semicolon"')
+                unclosed_log.append("116:     memcpy(dst, src, n);")
+                unclosed_log.append("117: }")
+                ib_safe, _ = ib_compress_source_slice("\n".join(unclosed_log), compress_threshold=80)
+                self.assertIn("116:     memcpy(dst, src, n);", ib_safe)
+
+                # 11. Regression: TrustSlamCartographer._apply_git_heat genuinely applies pre_baseline_git_heat
+                from arkhound.infra.trust_slam import TrustSlamCartographer
+
+                heat_repo = root / "src" / "heat_repo"
+                heat_repo.mkdir(parents=True)
+                _git(heat_repo, "init")
+                _git(heat_repo, "config", "user.email", "t@example.com")
+                _git(heat_repo, "config", "user.name", "T")
+                for ci in range(3):
+                    (heat_repo / "hot.cpp").write_text(
+                        f"// rev {ci}\nvoid Hot(uint8_t *d, const uint8_t *s, uint32_t n) {{\n    memcpy(d, s, n);\n}}\n",
+                        encoding="utf-8",
+                    )
+                    _git(heat_repo, "add", "hot.cpp")
+                    _git(heat_repo, "commit", "-m", f"fix: bug {ci}")
+                h_cfg = AppConfig(
+                    workspace_root=root / "ws_heat",
+                    ohos_source_root=root / "src",
+                    release_tag="HEAD",
+                    offline_mode=True,
+                    repos=[RepoTarget("heat_repo", "heat_repo", "NATIVE_LIB")],
+                )
+                h_db = StateDB(h_cfg.db_path)
+                try:
+                    h_carto = TrustSlamCartographer(h_cfg, h_db)
+                    h_node = SurfaceNode(
+                        node_id="heat_repo::Hot",
+                        repo="heat_repo",
+                        module_group="hot.cpp",
+                        archetype="NATIVE_SINK",
+                        file_path="hot.cpp",
+                        start_line=2,
+                        end_line=4,
+                        symbol="Hot",
+                        auth_summary={},
+                        priority_score=50.0,
+                    )
+                    hm = h_carto._apply_git_heat(h_cfg.repos[0], [h_node])
+                    self.assertTrue(hm)
+                    self.assertGreater(h_node.priority_score, 50.0)
+                    self.assertGreater(float(h_node.auth_summary.get("pre_baseline_git_heat", 0.0)), 0.0)
+                finally:
+                    h_db.close()
             finally:
                 db.close()
 

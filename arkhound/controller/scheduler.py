@@ -436,18 +436,23 @@ class CyberneticScheduler:
                     if jsd_budget is not None:
                         jsd_budget[0] -= 1
                     deep_uncertainties.append(
-                        f"High static-vs-Tier2 disagreement entropy (JSD={jsd_bits:.2f} bits, "
-                        f"P_static={p_stat:.2f}, P_llm={p_llm:.2f}, H_code={code_h:.2f}, signals={risk_sigs[:4]}): "
-                        "independently verify cross-file caller/callee invariants and bounds before clearing."
+                        "Independent second-pass verification requested: trace caller/callee guards, "
+                        "bounds, and object lifetimes neutrally, and return CLEAN if properly guarded."
                     )
 
             wants_hard_escalation = (
                 not candidates
                 and (explicit_escalation or jsd_escalation)
-                and (not onsite or node.priority_score >= 55.0)
+                and (not onsite or node.priority_score >= 78.0)
+                and (jsd_budget is None or jsd_budget[0] >= 0)
             )
+            if wants_hard_escalation and explicit_escalation and onsite and jsd_budget is not None:
+                if jsd_budget[0] <= 0:
+                    wants_hard_escalation = False
+                else:
+                    jsd_budget[0] -= 1
             if wants_hard_escalation:
-                esc_turns = min(10, max(8, self.cfg.budget.max_worker_turns))
+                esc_turns = min(7, self.cfg.budget.max_worker_turns) if onsite else min(10, max(8, self.cfg.budget.max_worker_turns))
                 esc_tag = f"JSD={jsd_bits:.2f}" if jsd_escalation else f"uncertainties={len(deep_uncertainties)}"
                 logger.info(
                     "[ESCALATE->T3] %s:%s (P=%.1f, turns=%d, %s)",

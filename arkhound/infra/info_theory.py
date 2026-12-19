@@ -285,6 +285,8 @@ def ib_compress_source_slice(
     # Pass 1: Identify high-MI anchor lines & collect security-relevant identifiers
     anchor_idents: set[str] = set()
     in_log_stmt = False
+    log_paren_depth = 0
+    log_cont_lines = 0
     low_mi_flags = [False] * n
 
     for i, (_, code) in enumerate(parsed):
@@ -293,14 +295,33 @@ def ib_compress_source_slice(
             low_mi_flags[i] = True
             continue
         if in_log_stmt:
-            low_mi_flags[i] = True
-            if ");" in stripped:
+            # Never swallow code across braces, control-flow/high-MI lines, or >4 continuation lines
+            if (
+                log_cont_lines >= 4
+                or "{" in stripped
+                or "}" in stripped
+                or _HIGH_MI_LINE_RE.search(stripped)
+            ):
                 in_log_stmt = False
-            continue
+                log_paren_depth = 0
+                log_cont_lines = 0
+            else:
+                low_mi_flags[i] = True
+                log_cont_lines += 1
+                log_paren_depth += stripped.count("(") - stripped.count(")")
+                if ";" in stripped or log_paren_depth <= 0:
+                    in_log_stmt = False
+                    log_paren_depth = 0
+                    log_cont_lines = 0
+                continue
         if _LOW_MI_LOG_RE.match(stripped) and not _HIGH_MI_LINE_RE.search(stripped):
             low_mi_flags[i] = True
-            if "(" in stripped and ");" not in stripped and not stripped.startswith(("//", "/*", "*")):
-                in_log_stmt = True
+            if not stripped.startswith(("//", "/*", "*")) and "(" in stripped:
+                depth = stripped.count("(") - stripped.count(")")
+                if depth > 0 and ";" not in stripped:
+                    in_log_stmt = True
+                    log_paren_depth = depth
+                    log_cont_lines = 0
             continue
         if _HIGH_MI_LINE_RE.search(stripped) or stripped in ("{", "}", "};"):
             keep[i] = True
