@@ -1035,30 +1035,39 @@ class CompetitionOrchestrator:
             ok, reason = self.platform.check_challenge_state_guards(challenge_state, level=1)
             if not ok:
                 raise SubmissionGuardError(f"Aborted before audit: {reason}")
-            tracks_list = challenge_state.get("tracks") or []
+            tracks_list = [
+                t for t in (challenge_state.get("tracks") or []) if isinstance(t, dict) and t.get("isEnabled", True) is not False
+            ]
             had_unsolved_initially = _count_unsolved_tracks(challenge_state) > 0
             hard_cap = self.cfg.platform.max_attempts_per_vuln
             num_tracks = max(1, len(tracks_list))
+            sc = challenge_state.get("submissionControl") if isinstance(challenge_state.get("submissionControl"), dict) else {}
+            sc_total = sc.get("challengeTotalTeam") if isinstance(sc.get("challengeTotalTeam"), dict) else {}
+            live_challenge_limit = (
+                int(sc_total["limit"])
+                if (sc_total.get("limit") is not None and not sc_total.get("unlimited"))
+                else (hard_cap * num_tracks)
+            )
             # Progressive multi-wave L1 pacing: reserve ammo across waves (e.g. 5 -> 8 -> 10 on 3-wave single-track),
-            # while ALWAYS unlocking the full hard cap (10) on the final wave (or single-wave run) so 0 attempts go wasted!
+            # while ALWAYS unlocking the full challenge limit on the final wave (or single-wave run) so 0 attempts go wasted!
             if num_tracks == 1:
                 if total_waves >= 3 and wave == 1:
-                    wave_l1_cumulative_cap = min(hard_cap, max(1, round(hard_cap * 0.5)))
+                    wave_l1_cumulative_cap = min(live_challenge_limit, max(1, round(live_challenge_limit * 0.5)))
                 elif total_waves >= 3 and wave == 2:
-                    wave_l1_cumulative_cap = min(hard_cap, max(1, round(hard_cap * 0.8)))
+                    wave_l1_cumulative_cap = min(live_challenge_limit, max(1, round(live_challenge_limit * 0.8)))
                 elif total_waves == 2 and wave == 1:
-                    wave_l1_cumulative_cap = min(hard_cap, max(1, round(hard_cap * 0.6)))
+                    wave_l1_cumulative_cap = min(live_challenge_limit, max(1, round(live_challenge_limit * 0.6)))
                 else:
-                    wave_l1_cumulative_cap = hard_cap
+                    wave_l1_cumulative_cap = live_challenge_limit
                 already_l1 = self.db.count_challenge_submissions(game_id=game_id, challenge_id=challenge_id, level=1)
                 eff_max_l1 = min(max_l1_submissions, max(0, wave_l1_cumulative_cap - already_l1))
             else:
                 if total_waves >= 3 and wave == 1:
-                    wave_l1_cumulative_cap = min(40, 4 * num_tracks)
+                    wave_l1_cumulative_cap = min(live_challenge_limit, max(4, round(live_challenge_limit * 0.4)))
                 elif total_waves >= 3 and wave == 2:
-                    wave_l1_cumulative_cap = min(40, 7 * num_tracks)
+                    wave_l1_cumulative_cap = min(live_challenge_limit, max(7, round(live_challenge_limit * 0.7)))
                 else:
-                    wave_l1_cumulative_cap = min(40, hard_cap * num_tracks)
+                    wave_l1_cumulative_cap = live_challenge_limit
                 already_l1 = self.db.count_challenge_submissions(game_id=game_id, challenge_id=challenge_id, level=1)
                 eff_max_l1 = max(0, wave_l1_cumulative_cap - already_l1)
 
@@ -1349,19 +1358,28 @@ class CompetitionOrchestrator:
             except SubmissionGuardError as exc:
                 logger.warning("Submission guard halted track %s: %s", fid, exc)
                 err_low = str(exc).lower()
-                if not dry_run and defer_on_cooldown and "cooldown" in err_low:
-                    live_cd = await self.platform.get_challenge_status(game_id, challenge_id)
-                    cd_obj = live_cd.get("cooldown") if isinstance(live_cd.get("cooldown"), dict) else {}
-                    until_ts = _parse_timestamp_epoch(cd_obj.get("cooldownUntil")) or (time.time() + 60.0)
-                    raise CooldownDeferredError(str(exc), ready_at=until_ts + 2.0) from exc
-                if not dry_run and allow_cooldown and "cooldown" in err_low and "exceeds safety cap" not in err_low:
+                err_scope = str(getattr(exc, "scope", "") or "").lower()
+                is_cooldown = (err_scope == "cooldown") or ("cooldown" in err_low)
+                if not dry_run and defer_on_cooldown and is_cooldown:
+                    until_ts = getattr(exc, "resets_at", None)
+                    if until_ts is None:
+                        live_cd = await self.platform.get_challenge_status(game_id, challenge_id)
+                        cd_obj = live_cd.get("cooldown") if isinstance(live_cd.get("cooldown"), dict) else {}
+                        until_ts = _parse_timestamp_epoch(cd_obj.get("cooldownUntil")) or (time.time() + 60.0)
+                    raise CooldownDeferredError(str(exc), ready_at=float(until_ts) + 2.0) from exc
+                if not dry_run and allow_cooldown and is_cooldown and "exceeds safety cap" not in err_low:
                     await self._wait_for_cooldown_if_needed(game_id, challenge_id)
                     track_report["blocked_reason"] = f"Cooldown encountered (waited & continued): {exc}"
                     submissions.append(track_report)
                     continue
                 track_report["blocked_reason"] = str(exc)
                 submissions.append(track_report)
-                if "cooldown" in err_low or "locked" in err_low:
+                if (
+                    is_cooldown
+                    or "locked" in err_low
+                    or "quota exceeded" in err_low
+                    or err_scope in {"challengetotalteam", "challengedailyteam", "gamedailyteam"}
+                ):
                     break
                 continue
 
@@ -1577,7 +1595,7 @@ class CompetitionOrchestrator:
                             reexplore_covered=(wave >= 2),
                             wave=wave,
                             total_waves=total_waves,
-                            max_challenge_seconds=900.0 if wave == 1 else 600.0,
+                            max_challenge_seconds=600.0 if wave == 1 else 480.0,
                         )
                         res["wave"] = wave
                         results.append(res)

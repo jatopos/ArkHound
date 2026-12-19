@@ -397,7 +397,8 @@ class OnsiteAutoLauncher:
                 logger.info("[ONSITE] Using already-decrypted source directory %s.", target_dir)
 
         # If archive unpacked into a single non-git wrapper folder (e.g. `target/`), unwrap automatically
-        if target_dir.is_dir():
+        # NEVER unwrap if `.repo/` exists at target_dir root (sub-repo `.git` relative symlinks depend on `.repo/`!)
+        if target_dir.is_dir() and not (target_dir / ".repo").exists():
             visible_children = [
                 p for p in target_dir.iterdir() if p.name != DECRYPT_MARKER_NAME and not p.name.startswith(".")
             ]

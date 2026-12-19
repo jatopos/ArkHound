@@ -1207,7 +1207,7 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
         self.assertEqual(cfg.budget.budget_currency, "CNY")
         self.assertEqual(cfg.budget.max_concurrency, 8)
         self.assertEqual(cfg.tier1.model, "glm-5.3")
-        self.assertEqual(cfg.tier3.model, "deepseek-v4-pro")
+        self.assertEqual(cfg.tier3.model, "deepseek-v4-pro-0813")
         self.assertAlmostEqual(cfg.platform.min_submit_confidence, 0.65)
         # Tilde paths in example YAML must be expanded to real home paths
         self.assertFalse(str(cfg.ohos_source_root).startswith("~"))
@@ -1949,6 +1949,8 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
     def test_tier1_pr1_state_db_monotonic_attempts_and_observer_evidence_refs(self) -> None:
         """StateDB preserves monotonic submit_attempts on upsert; Observer verifies basename evidence refs."""
         with tempfile.TemporaryDirectory() as td:
+            from arkhound.adapters.platform_client import compact_challenge
+
             root = Path(td)
             repo = root / "repo"
             (repo / "services" / "sub").mkdir(parents=True)
@@ -2027,6 +2029,74 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             self.assertNotIn("member_", by_sym)
             self.assertIn("reentrant_callback_in_container_loop", by_sym.get("NotifyAll", []))
             self.assertIn("widening_ptr_cast_unit_mismatch_risk", by_sym.get("CopySamples", []))
+
+    def test_finals_2026_submission_control_ohctf_session_and_config_spec(self) -> None:
+        """Verify 2026-12-20 finals spec: submissionControl quotas, isEnabled, ohctf_session.json fallback, and configs."""
+        with tempfile.TemporaryDirectory() as td:
+            from arkhound.adapters.platform_client import compact_challenge
+
+            root = Path(td)
+            # 1. compact_challenge preserves submissionControl & isEnabled; guard blocks exceeded quotas
+            raw_ch = {
+                "id": 1,
+                "title": "demo",
+                "tracks": [
+                    {"trackId": "tr-1", "isEnabled": True, "levels": [{"level": 1, "status": "Unsolved", "attemptsUsed": 0}]},
+                    {"trackId": "tr-dis", "isEnabled": False, "levels": [{"level": 1, "status": "Unsolved", "attemptsUsed": 0}]},
+                ],
+                "submissionControl": {
+                    "gameDailyTeam": {"limit": 500, "used": 10, "remaining": 490, "unlimited": False, "exceeded": False},
+                    "challengeDailyTeam": {"limit": 10, "used": 2, "remaining": 8, "unlimited": False, "exceeded": False},
+                    "challengeTotalTeam": {"limit": 10, "used": 10, "remaining": 0, "unlimited": False, "exceeded": True},
+                },
+            }
+            comp = compact_challenge(raw_ch)
+            self.assertIn("submissionControl", comp)
+            self.assertFalse(comp["tracks"][1]["isEnabled"])
+            ok, reason = CompetitionPlatformClient.check_challenge_state_guards(comp, level=1)
+            self.assertFalse(ok)
+            self.assertIn("ChallengeTotalTeam", reason)
+
+            # Reset total quota -> disabled track must still be rejected
+            comp["submissionControl"]["challengeTotalTeam"] = {
+                "limit": 10, "used": 1, "remaining": 9, "unlimited": False, "exceeded": False
+            }
+            ok2, reason2 = CompetitionPlatformClient.check_challenge_state_guards(comp, level=1, track_id="tr-dis")
+            self.assertFalse(ok2)
+            self.assertIn("disabled", reason2.lower())
+            ok3, _ = CompetitionPlatformClient.check_challenge_state_guards(comp, level=1, track_id="tr-1")
+            self.assertTrue(ok3)
+
+            # 2. JSON session fallback (`~/.ohctf_session.json`) loads HarmonyCTF_Token seamlessly
+            sess_file = root / "ohctf_session.json"
+            sess_file.write_text(
+                json.dumps({
+                    "base_url": "https://thuctf.tsinghua.edu.cn/harmonyctf",
+                    "cookies": {"HarmonyCTF_Token": "dummy-session-tok"},
+                }),
+                encoding="utf-8",
+            )
+            cfg = AppConfig()
+            cfg.platform.cookie_jar = sess_file
+            db = StateDB(root / "state.db")
+            try:
+                cli = CompetitionPlatformClient(cfg, db)
+                c = cli._get_client()
+                self.assertEqual(c.cookies.get("HarmonyCTF_Token"), "dummy-session-tok")
+                asyncio.run(cli.aclose())
+            finally:
+                db.close()
+
+            # 3. Official onsite & pretest config templates align with 2026-12-20 manual
+            repo_root = Path(__file__).resolve().parents[1]
+            onsite_cfg = load_config(repo_root / "config.onsite.example.yaml")
+            self.assertEqual(onsite_cfg.platform.game_id, 7)
+            self.assertEqual(onsite_cfg.tier1.model, "glm-5.3")
+            self.assertEqual(onsite_cfg.tier3.model, "deepseek-v4-pro-0813")
+            self.assertEqual(onsite_cfg.budget.max_total_usd, 2850.0)
+            pretest_cfg = load_config(repo_root / "config.pretest.example.yaml")
+            self.assertEqual(pretest_cfg.platform.game_id, 6)
+            self.assertEqual(pretest_cfg.tier3.model, "deepseek-v4-pro-0813")
 
 
 if __name__ == "__main__":

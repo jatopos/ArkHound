@@ -64,6 +64,23 @@ SENSITIVE_KEY_PARTS: tuple[str, ...] = (
 class SubmissionGuardError(RuntimeError):
     """Raised when a submission fails validation, cooldown/ban/lock, attempt cap, or falsifier gates."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        scope: str | None = None,
+        resets_at: float | None = None,
+        used: int | None = None,
+        limit: int | None = None,
+        remaining: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.scope = scope
+        self.resets_at = resets_at
+        self.used = used
+        self.limit = limit
+        self.remaining = remaining
+
 
 class CaptchaRequiredError(SubmissionGuardError):
     """Raised when the platform requires interactive CAPTCHA / PoW authentication by the user."""
@@ -236,6 +253,7 @@ def compact_challenge(payload: Any) -> dict[str, Any]:
         {
             "trackId": t.get("trackId"),
             "title": t.get("title"),
+            "isEnabled": t.get("isEnabled", True),
             "levels": [_compact_level(lv) for lv in (t.get("levels") or [])],
         }
         for t in (payload.get("tracks") or [])
@@ -263,6 +281,15 @@ def compact_challenge(payload: Any) -> dict[str, Any]:
             "bannedLevel": lock.get("bannedLevel"),
         }
 
+    sc = payload.get("submissionControl")
+    compact_sc: dict[str, Any] | None = None
+    if isinstance(sc, dict):
+        compact_sc = {
+            k: sc.get(k)
+            for k in ("gameDailyTeam", "challengeDailyTeam", "challengeTotalTeam", "cooldown")
+            if k in sc
+        }
+
     return {
         "id": payload.get("id"),
         "title": payload.get("title"),
@@ -273,6 +300,7 @@ def compact_challenge(payload: Any) -> dict[str, Any]:
         "activeTrackId": payload.get("activeTrackId"),
         "cooldown": payload.get("cooldown"),
         "challengeLock": lock,
+        "submissionControl": compact_sc,
         "tracks": tracks,
         "visibleFlags": visible_flags,
     }
@@ -299,22 +327,59 @@ class CompetitionPlatformClient:
                 raise SubmissionGuardError("Live platform calls require httpx (`pip install httpx`).") from exc
 
             cookies = httpx.Cookies()
+            loaded_any = False
             if self.cookie_jar_path.is_file():
-                try:
-                    self.jar.load(ignore_discard=True, ignore_expires=True)
-                    # Re-inject host-only cookies explicitly (mirrors official contest_api.py fix)
-                    for c in self.jar:
-                        cookies.set(c.name, c.value, domain=c.domain, path=c.path)
-                except OSError:
-                    pass
+                if self.cookie_jar_path.suffix.lower() == ".json":
+                    loaded_any = self._load_json_session_cookies(self.cookie_jar_path, cookies)
+                else:
+                    try:
+                        self.jar.load(ignore_discard=True, ignore_expires=True)
+                        # Re-inject host-only cookies explicitly (mirrors official contest_api.py fix)
+                        for c in self.jar:
+                            cookies.set(c.name, c.value, domain=c.domain, path=c.path)
+                            loaded_any = True
+                    except OSError:
+                        pass
+            if not loaded_any:
+                # Seamless fallback to official `ohctf_cli.py` JSON session (`~/.ohctf_session.json`)
+                ohctf_sess = Path(os.environ.get("OHCTF_SESSION_FILE") or "~/.ohctf_session.json").expanduser()
+                if ohctf_sess.is_file():
+                    self._load_json_session_cookies(ohctf_sess, cookies)
 
+            no_proxy = str(os.environ.get("OHCTF_NO_PROXY") or "").strip().lower() in {"1", "true", "yes"}
             self._client = httpx.AsyncClient(
                 headers={"Accept": "application/json"},
                 cookies=cookies,
                 timeout=self.cfg.platform.timeout_s,
                 follow_redirects=True,
+                trust_env=(not no_proxy),
             )
         return self._client
+
+    def _load_json_session_cookies(self, session_path: Path, cookies: Any) -> bool:
+        """Load `HarmonyCTF_Token` and sibling cookies from an `ohctf_cli.py` JSON session file."""
+        try:
+            data = json.loads(session_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        raw_cookies = data.get("cookies")
+        if not isinstance(raw_cookies, dict) or not raw_cookies:
+            return False
+        saved_base = str(data.get("base_url") or "").strip().rstrip("/")
+        if saved_base and saved_base != self.base_url.rstrip("/"):
+            # Only reuse cookies when host matches
+            from urllib.parse import urlparse
+
+            if urlparse(saved_base).netloc != urlparse(self.base_url).netloc:
+                return False
+        loaded = False
+        for k, v in raw_cookies.items():
+            if isinstance(k, str) and isinstance(v, str) and v:
+                cookies.set(k, v)
+                loaded = True
+        return loaded
 
     def _save_cookies(self) -> None:
         if self._client is None:
@@ -355,11 +420,30 @@ class CompetitionPlatformClient:
             break
         assert resp is not None
         if resp.status_code >= 400:
+            scope: str | None = None
+            resets_at: float | None = None
+            used_v: int | None = None
+            limit_v: int | None = None
+            rem_v: int | None = None
             try:
-                body = redact_sensitive(resp.json())
+                raw_json = resp.json()
+                body = redact_sensitive(raw_json)
+                if isinstance(raw_json, dict) and raw_json.get("scope"):
+                    scope = str(raw_json.get("scope"))
+                    resets_at = _parse_timestamp_epoch(raw_json.get("resetsAt") or raw_json.get("cooldownUntil"))
+                    used_v = int(raw_json["used"]) if raw_json.get("used") is not None else None
+                    limit_v = int(raw_json["limit"]) if raw_json.get("limit") is not None else None
+                    rem_v = int(raw_json["remaining"]) if raw_json.get("remaining") is not None else None
             except ValueError:
                 body = resp.text[:400]
-            raise SubmissionGuardError(f"HTTP {resp.status_code} on {method_up} {path}: {json.dumps(body, ensure_ascii=False)}")
+            raise SubmissionGuardError(
+                f"HTTP {resp.status_code} on {method_up} {path}: {json.dumps(body, ensure_ascii=False)}",
+                scope=scope,
+                resets_at=resets_at,
+                used=used_v,
+                limit=limit_v,
+                remaining=rem_v,
+            )
         if not resp.content:
             return None
         try:
@@ -548,7 +632,27 @@ class CompetitionPlatformClient:
         max_attempts_per_vuln: int = 10,
         safe_attempt_cap: int = 10,
     ) -> tuple[bool, str]:
-        """Inspect live compact challenge state for cooldowns, challenge locks, trap bans, attempt caps, or already-solved levels."""
+        """Inspect live compact challenge state for cooldowns, submissionControl quotas, challenge locks, trap bans, or solved levels."""
+        sc = challenge_state.get("submissionControl")
+        if isinstance(sc, dict):
+            for q_key, label in (
+                ("gameDailyTeam", "GameDailyTeam"),
+                ("challengeDailyTeam", "ChallengeDailyTeam"),
+                ("challengeTotalTeam", "ChallengeTotalTeam"),
+            ):
+                q = sc.get(q_key)
+                if isinstance(q, dict) and not q.get("unlimited"):
+                    exceeded = bool(q.get("exceeded"))
+                    rem = q.get("remaining")
+                    if exceeded or (rem is not None and int(rem) <= 0):
+                        return (
+                            False,
+                            f"{label} quota exceeded ({q.get('used')}/{q.get('limit')}, resetsAt={q.get('resetsAt')})",
+                        )
+            sc_cd = sc.get("cooldown")
+            if isinstance(sc_cd, dict) and _parse_timestamp_is_future(sc_cd.get("cooldownUntil")):
+                return False, f"Challenge is in cooldown until {sc_cd.get('cooldownUntil')}"
+
         cooldown = challenge_state.get("cooldown")
         if isinstance(cooldown, dict) and _parse_timestamp_is_future(cooldown.get("cooldownUntil")):
             return False, f"Challenge is in cooldown until {cooldown.get('cooldownUntil')}"
@@ -569,6 +673,8 @@ class CompetitionPlatformClient:
             for tr in challenge_state.get("tracks") or []:
                 if tr.get("trackId") != track_id:
                     continue
+                if tr.get("isEnabled") is False:
+                    return False, f"Track {track_id} is disabled on platform"
                 track_used = 0
                 for lv in tr.get("levels") or []:
                     used = int(lv.get("attemptsUsed") or 0)
@@ -709,8 +815,13 @@ class CompetitionPlatformClient:
         # Mandatory live preflight check before burning an attempt
         ch_state = await self.get_challenge_status(gid, challenge_id)
         if not ignore_attempt_cap and level == 1:
-            num_tracks = max(1, len(ch_state.get("tracks") or []))
-            hard_l1 = self.cfg.platform.max_attempts_per_vuln if num_tracks == 1 else min(40, self.cfg.platform.max_attempts_per_vuln * num_tracks)
+            enabled_tracks = [t for t in (ch_state.get("tracks") or []) if t.get("isEnabled", True) is not False]
+            num_tracks = max(1, len(enabled_tracks))
+            sc_total = (ch_state.get("submissionControl") or {}).get("challengeTotalTeam") if isinstance(ch_state.get("submissionControl"), dict) else None
+            if isinstance(sc_total, dict) and sc_total.get("limit") and not sc_total.get("unlimited"):
+                hard_l1 = int(sc_total["limit"])
+            else:
+                hard_l1 = self.cfg.platform.max_attempts_per_vuln * num_tracks
             l1_challenge_cap = min(hard_l1, max(1, int(max_l1_cap_override))) if max_l1_cap_override is not None else hard_l1
             local_l1_cnt = self.db.count_challenge_submissions(
                 game_id=gid,

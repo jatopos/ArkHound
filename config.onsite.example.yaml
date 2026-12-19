@@ -1,25 +1,30 @@
-# ArkHound Onsite Finals Configuration Template (OpenHarmony CTF 2nd Finals)
-# Aligned with official onsite technical manual:
+# ArkHound Onsite Finals Configuration Template (OpenHarmony CTF 2nd Finals — Official 2026-12-20 Spec)
+# Aligned with latest onsite environment manual & platform skill:
 # - Strict offline network whitelist (no external LLM APIs, no git fetch/clone)
-# - Unified Tsinghua LLM Gateway: http://openharmonyctf.tsinghua.edu.cn/
-# - Allowed official models: glm-5.3, deepseek-v4-pro (gateway has no concurrency cap)
-# - 16 GB RAM budget: balanced concurrency (8 async workers across 2 parallel challenges, systemd capped at 13G)
-# - 5,000 CNY team quota (set conservative local ceiling e.g. 4800 CNY)
+# - Unified Tsinghua LLM Gateway: http://openharmonyctf.tsinghua.edu.cn (HTTP)
+# - Official available models:
+#     * glm-5.3                 (5,000,000 TPM | ¥8 in / ¥2 cached / ¥28 out per 1M)
+#     * glm-5.4                 (1,200,000 TPM | ¥8 in / ¥2 cached / ¥28 out per 1M)
+#     * deepseek-v4.1-flash-1214 (1,200,000 TPM | ¥1 in / ¥0.02 cached / ¥4 out idle per 1M)
+#     * deepseek-v4-pro-0813    (1,200,000 TPM | ¥4.5 in / ¥0.45 cached / ¥13.5 out idle per 1M)
+# - 16 GB RAM + 4 GB Swap: balanced concurrency (8 async workers across 2 parallel challenges, systemd MemoryMax=13G)
+# - 3,000 CNY team quota (local hard safety cap set to 2,850 CNY)
+# - Official Finals Contest: game_id=7 (11 challenges / 50 tracks / 500 pts, 3h window 09:00-12:00 CST)
+# - Target source: ~/openharmony_target (OpenHarmony-v6.1-LTS, preserve `.repo/` for relative `.git` symlinks!)
 #
-# Store your team gateway key in `.env` as `ONSITE_LLM_API_KEY=<team_key>` (never commit keys!).
+# Store your team gateway key in `.env` as `ONSITE_LLM_API_KEY=<team_key>` (chmod 600, never commit keys!).
 
 workspace_root: "./runs/onsite_finals"
 ohos_source_root: "~/openharmony_target"
 sepolicy_root: "~/openharmony_target/base/security/selinux_adapter"
 # Optional offline local clone of `https://gitcode.com/openharmony/security.git` (used for 0day dedup;
-# post-audit Nday calibration activates ONLY when `release_tag` specifies a concrete version matching bulletins,
-# so `release_tag: "HEAD"` on OpenHarmony 6.1 stays 100% blind with zero stale-CVE bias).
+# `release_tag: "HEAD"` on OpenHarmony-v6.1-LTS stays 100% blind with zero stale-CVE bias).
 advisory_mirror_root: "~/advisories/security"
 release_tag: "HEAD"
 upstream_ref: "HEAD"
 offline_mode: true
 
-# Leave `repos` empty or minimal; `compete-all` / `onsite-run` auto-infers every live challenge target.
+# Leave `repos` empty; `compete-all` / `onsite-run` auto-infers all 11 live challenge targets.
 repos: []
 
 models:
@@ -28,49 +33,49 @@ models:
     model: "glm-5.3"
     base_url: "http://openharmonyctf.tsinghua.edu.cn/v1"
     api_key_envs: ["ONSITE_LLM_API_KEY", "LLM_GATEWAY_API_KEY", "OPENAI_API_KEY"]
-    # Calibrate unit prices in CNY per 1M tokens per onsite gateway billing table
-    input_cost_per_1m: 4.0
-    cached_input_cost_per_1m: 1.0
-    output_cost_per_1m: 16.0
+    # Official gateway CNY prices per 1M tokens (5M TPM high-throughput)
+    input_cost_per_1m: 8.0
+    cached_input_cost_per_1m: 2.0
+    output_cost_per_1m: 28.0
     max_tokens: 8192
     temperature: 0.1
     timeout_s: 150.0
     thinking: "disabled"
-    supports_prompt_cache: false
+    supports_prompt_cache: true
     supports_tool_choice_none: false
   tier2:
     provider: "openai_compat"
     model: "glm-5.3"
     base_url: "http://openharmonyctf.tsinghua.edu.cn/v1"
     api_key_envs: ["ONSITE_LLM_API_KEY", "LLM_GATEWAY_API_KEY", "OPENAI_API_KEY"]
-    input_cost_per_1m: 4.0
-    cached_input_cost_per_1m: 1.0
-    output_cost_per_1m: 16.0
+    input_cost_per_1m: 8.0
+    cached_input_cost_per_1m: 2.0
+    output_cost_per_1m: 28.0
     max_tokens: 8192
     temperature: 0.1
     timeout_s: 150.0
     thinking: "disabled"
-    supports_prompt_cache: false
+    supports_prompt_cache: true
     supports_tool_choice_none: false
   tier3:
     provider: "openai_compat"
-    # Heterogeneous cross-model Cold-Start Falsifier using official deepseek-v4-pro to cut single-model false positives
-    model: "deepseek-v4-pro"
+    # Heterogeneous cross-model Cold-Start Falsifier using official deepseek-v4-pro-0813
+    model: "deepseek-v4-pro-0813"
     base_url: "http://openharmonyctf.tsinghua.edu.cn/v1"
     api_key_envs: ["ONSITE_LLM_API_KEY", "LLM_GATEWAY_API_KEY", "OPENAI_API_KEY"]
-    input_cost_per_1m: 4.0
-    cached_input_cost_per_1m: 1.0
-    output_cost_per_1m: 16.0
+    input_cost_per_1m: 4.5
+    cached_input_cost_per_1m: 0.45
+    output_cost_per_1m: 13.5
     max_tokens: 8192
     temperature: 0.0
     timeout_s: 150.0
     thinking: "disabled"
-    supports_prompt_cache: false
+    supports_prompt_cache: true
     supports_tool_choice_none: false
 
 budget:
   budget_currency: "CNY"
-  max_total_budget: 4800.0
+  max_total_budget: 2850.0
   max_concurrency: 8
   max_worker_turns: 10
   max_context_chars: 120000
@@ -80,12 +85,11 @@ budget:
 
 platform:
   base_url: "https://thuctf.tsinghua.edu.cn/harmonyctf/"
-  cookie_jar: "~/.cache/harmony_ctf_platform/agent.cookies"
-  # REQUIRED before starting systemd/onsite-run: set to the live finals gameId (verify via `arkhound onsite-selftest`)
-  game_id: null
+  # Supports both MozillaCookieJar and automatic fallback to official `ohctf_cli.py` `~/.ohctf_session.json`
+  cookie_jar: "~/.ohctf_session.json"
+  # Official Finals Contest ID (2026-12-20 09:00-12:00 CST, 11 challenges / 50 tracks)
+  game_id: 7
   max_attempts_per_vuln: 10
-  # Chain-unlocked L1->L2->L3 never wastes attempts holding back an un-unlocked level;
-  # 3-wave L1 pacing (5 -> 8 -> 10) + exact/proximity dedup manages budget across waves.
   safe_attempt_cap: 10
   min_submit_confidence: 0.65
   auto_submit: false
