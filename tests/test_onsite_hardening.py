@@ -1885,6 +1885,151 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
         self.assertIn("causal_chain", prompt)
         self.assertIn("loop overwrites (*retObj)[0]", prompt)
 
+    def test_adaptive_coverage_and_wrong_answer_recovery(self) -> None:
+        from arkhound.controller.competition_mode import CompetitionOrchestrator
+        from arkhound.controller.state_db import FindingRecord, SurfaceNode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src" / "adapt_repo"
+            src.mkdir(parents=True)
+            (src / "a.cpp").write_text("void A() {}\n", encoding="utf-8")
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root / "src",
+                repos=[RepoTarget("adapt_repo", "adapt_repo", "NATIVE_LIB")],
+            )
+            db = StateDB(cfg.db_path)
+            try:
+                # Seed 60 mapped nodes: 10 covered, 50 unvisited (16.7% coverage -> should trigger expand_coverage!)
+                nodes = [
+                    SurfaceNode(
+                        node_id=f"adapt_repo::fn_{i}",
+                        repo="adapt_repo",
+                        module_group="a.cpp",
+                        archetype="NATIVE_SINK",
+                        file_path="a.cpp",
+                        start_line=1,
+                        end_line=1,
+                        symbol=f"fn_{i}",
+                        priority_score=80.0 - i * 0.1,
+                        status="AUDITED_CLEAN" if i < 10 else "UNVISITED",
+                    )
+                    for i in range(60)
+                ]
+                db.upsert_surface_nodes(nodes)
+                # Initial 2 Wave-1 SURVIVED candidates (both will return WrongAnswer on L1)
+                db.upsert_finding(
+                    FindingRecord(
+                        finding_id="FND-w1-a",
+                        node_id="adapt_repo::fn_0",
+                        repo="adapt_repo",
+                        file_path="a.cpp",
+                        trigger_line=10,
+                        title="wave1 candidate a",
+                        root_cause="a",
+                        cwe_id="CWE-787",
+                        severity_est="HIGH",
+                        confidence=0.85,
+                        falsify_verdict="SURVIVED",
+                    )
+                )
+                db.upsert_finding(
+                    FindingRecord(
+                        finding_id="FND-w1-b",
+                        node_id="adapt_repo::fn_1",
+                        repo="adapt_repo",
+                        file_path="b.cpp",
+                        trigger_line=20,
+                        title="wave1 candidate b",
+                        root_cause="b",
+                        cwe_id="CWE-787",
+                        severity_est="HIGH",
+                        confidence=0.82,
+                        falsify_verdict="SURVIVED",
+                    )
+                )
+
+                router = VOIModelRouter(cfg, db)
+                orch = CompetitionOrchestrator(cfg, db, router)
+                orch.cartographer.map_repository = lambda _t: []  # type: ignore[method-assign]
+
+                audit_calls: list[dict] = []
+
+                async def _fake_audit_loop(**kwargs):
+                    audit_calls.append(kwargs)
+                    if len(audit_calls) == 2:
+                        # Adaptive expansion discovers the real bug in c.cpp:30!
+                        db.upsert_finding(
+                            FindingRecord(
+                                finding_id="FND-w2-real",
+                                node_id="adapt_repo::fn_15",
+                                repo="adapt_repo",
+                                file_path="c.cpp",
+                                trigger_line=30,
+                                title="real bug found after expansion",
+                                root_cause="real",
+                                cwe_id="CWE-787",
+                                severity_est="HIGH",
+                                confidence=0.92,
+                                falsify_verdict="SURVIVED",
+                            )
+                        )
+                        return {"processed_nodes": kwargs["max_nodes"], "confirmed_findings": 1}
+                    return {"processed_nodes": 5, "confirmed_findings": 0}
+
+                orch.scheduler.run_audit_loop = _fake_audit_loop  # type: ignore[method-assign]
+
+                submitted_answers: list[str] = []
+
+                async def _fake_status(_gid, _cid):
+                    return {
+                        "id": 999,
+                        "cooldown": {"wrongCount": 0, "wrongAnswerLimit": 5, "cooldownUntil": None},
+                        "tracks": [
+                            {
+                                "trackId": "trk-real",
+                                "levels": [
+                                    {"level": 1, "status": "Solved" if "c.cpp:30" in submitted_answers else "Unsolved", "attemptsUsed": 0},
+                                    {"level": 2, "status": "Solved", "attemptsUsed": 0},
+                                    {"level": 3, "status": "Solved", "attemptsUsed": 0},
+                                ],
+                            }
+                        ],
+                    }
+
+                async def _fake_submit(**kwargs):
+                    ans = str(kwargs["answer"])
+                    submitted_answers.append(ans)
+                    if ans == "c.cpp:30":
+                        return {"polledStatus": "Accepted", "trackId": "trk-real"}
+                    return {"polledStatus": "WrongAnswer", "trackId": None}
+
+                orch.platform.get_challenge_status = _fake_status  # type: ignore[method-assign]
+                orch.platform.check_challenge_state_guards = lambda _st, level=1: (True, "ok")  # type: ignore[method-assign]
+                orch._submit_with_cooldown_retry = _fake_submit  # type: ignore[method-assign]
+
+                res = asyncio.run(
+                    orch.solve_challenge(
+                        game_id=7,
+                        challenge_id=999,
+                        target=cfg.repos[0],
+                        max_nodes=20,
+                        min_priority=25.0,
+                        dry_run=False,
+                    )
+                )
+                # Must have paused after 2 consecutive wrongs, triggered expand_coverage, then hit trk-real!
+                self.assertEqual(len(audit_calls), 2)
+                self.assertTrue(audit_calls[1]["variant_hunt"])
+                self.assertLess(audit_calls[1]["min_priority"], 25.0)
+                self.assertEqual(len(res["adaptive_actions"]), 1)
+                self.assertEqual(res["adaptive_actions"][0]["action"], "expand_coverage")
+                self.assertEqual(res["hit_tracks"], ["trk-real"])
+                self.assertEqual(submitted_answers, ["a.cpp:10", "b.cpp:20", "c.cpp:30"])
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

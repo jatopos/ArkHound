@@ -656,7 +656,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_call.add_argument("--max-nodes", type=int, default=45, help="Max entry nodes per challenge")
     p_call.add_argument("--min-priority", type=float, default=25.0, help="Minimum static priority threshold")
     p_call.add_argument("--max-challenges", type=int, default=None, help="Optional cap on number of challenges to process")
-    p_call.add_argument("--max-waves", type=int, default=1, help="Number of progressive contest waves (wave >= 2 expands coverage)")
+    p_call.add_argument("--max-waves", type=int, default=3, help="Number of progressive contest waves (default: 3; wave >= 2 expands coverage)")
     p_call.add_argument("--include-solved", action="store_true", help="Also re-run already solved challenges")
     p_call.add_argument("--variant-hunt", action="store_true", help="Enable bounded sibling/twin variant expansion")
     p_call.add_argument("--live", action="store_true", help="Enable live platform submissions (otherwise dry-run)")

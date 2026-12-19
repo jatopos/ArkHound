@@ -1065,6 +1065,28 @@ class CompetitionOrchestrator:
         else:
             mapped_nodes = self.cartographer.map_repository(target)
 
+        def _repo_coverage_counts() -> tuple[int, int]:
+            for row in self.db.get_coverage_summary():
+                if str(row.get("repo")) == target.name:
+                    return int(row.get("total") or 0), int(row.get("covered") or 0)
+            return 0, 0
+
+        # Coverage-aware auto-sizing: small/medium repos (<=50 mapped nodes) get 100% full coverage in Wave 1
+        # so multi-function files (e.g. NAPI/CAPI handlers) are never left half-scanned before submitting.
+        if eff_max_nodes > 0:
+            cov_total_init, cov_done_init = _repo_coverage_counts()
+            unvisited_init = max(0, cov_total_init - cov_done_init)
+            if 0 < cov_total_init <= 50 and eff_max_nodes < unvisited_init:
+                logger.info(
+                    "[ADAPTIVE-COVERAGE] Small repo %s (%d mapped nodes, %d unvisited): auto-expanding wave budget %d -> %d",
+                    target.name,
+                    cov_total_init,
+                    unvisited_init,
+                    eff_max_nodes,
+                    unvisited_init,
+                )
+                eff_max_nodes = unvisited_init
+
         # Fast onsite mode with LAZY L2 bisect: skip expensive git bisect until a finding's L1 hits a real Track!
         if eff_max_nodes == 0:
             audit_summary = {
@@ -1097,21 +1119,33 @@ class CompetitionOrchestrator:
                 deadline_monotonic=audit_deadline,
             )
 
-        raw_survived = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
-        if target.subdir:
-            prefix = target.subdir.replace("\\", "/").strip("/") + "/"
-            raw_survived = [f for f in raw_survived if str(f["file_path"]).startswith(prefix)]
-        # In live multi-wave runs, skip findings already submitted in earlier waves (including new finding_ids at the same file:line)
-        if not dry_run:
-            raw_survived = filter_unsubmitted_locations(raw_survived, line_tolerance=3)
+        def _refresh_ranked_candidates(exclude_fids: set[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+            raw_list = self.db.list_findings(repo=target.name, falsify_verdict="SURVIVED")
+            if target.subdir:
+                prefix = target.subdir.replace("\\", "/").strip("/") + "/"
+                raw_list = [f for f in raw_list if str(f["file_path"]).startswith(prefix)]
+            if not dry_run:
+                raw_list = filter_unsubmitted_locations(raw_list, line_tolerance=3)
+            filtered = [f for f in raw_list if str(f["finding_id"]) not in exclude_fids]
+            return raw_list, rank_onsite_candidates(filtered, max_per_cluster=2, max_total=eff_max_l1)
 
-        survived = rank_onsite_candidates(raw_survived, max_per_cluster=2, max_total=eff_max_l1)
+        attempted_fids: set[str] = set()
+        raw_survived, candidate_queue = _refresh_ranked_candidates(attempted_fids)
         submissions: list[dict[str, Any]] = []
         hit_tracks: set[str] = set()
         hit_locs: list[tuple[str, int]] = []
+        consecutive_l1_wrongs = 0
+        adaptive_expansions = 0
+        max_adaptive_expansions = 2
+        adaptive_actions: list[dict[str, Any]] = []
+        l1_submitted_count = 0
 
-        for finding in survived:
-            fid = finding["finding_id"]
+        while candidate_queue and l1_submitted_count < eff_max_l1:
+            finding = candidate_queue.pop(0)
+            fid = str(finding["finding_id"])
+            if fid in attempted_fids:
+                continue
+            attempted_fids.add(fid)
             f_path = str(finding["file_path"])
             f_line = int(finding["trigger_line"])
             if any(hf == f_path and abs(hl - f_line) <= 15 for hf, hl in hit_locs):
@@ -1158,6 +1192,7 @@ class CompetitionOrchestrator:
                     allow_cooldown=(allow_cooldown and not defer_on_cooldown),
                     prefetched_state=live_ch,
                 )
+                l1_submitted_count += 1
                 track_report["results"].append({"level": 1, "response": r1})
 
                 if not dry_run:
@@ -1170,8 +1205,84 @@ class CompetitionOrchestrator:
                     if st1 not in {"Accepted", "FlagSubmitted"} or not active_track:
                         track_report["halted_after_l1"] = f"L1 status={st1!r}, trackId={active_track!r}"
                         submissions.append(track_report)
+                        consecutive_l1_wrongs += 1
+                        # Closed-loop Wrong-Answer -> Adaptive Coverage / Mode-Shift Controller:
+                        # After 2 consecutive L1 misses, stop burning attempts on low-coverage Wave-1 findings;
+                        # automatically expand uncovered nodes (or switch to deep 0day mode if coverage >= 85%)!
+                        if max_nodes > 0 and consecutive_l1_wrongs >= 2 and adaptive_expansions < max_adaptive_expansions:
+                            cov_total, cov_done = _repo_coverage_counts()
+                            unvisited_cnt = max(0, cov_total - cov_done)
+                            cov_ratio = (cov_done / cov_total) if cov_total > 0 else 1.0
+                            adaptive_expansions += 1
+                            consecutive_l1_wrongs = 0
+                            if unvisited_cnt > 0 and cov_ratio < 0.85:
+                                expand_n = min(unvisited_cnt, max(20, min(35, eff_max_nodes or 30)))
+                                expand_prio = max(0.0, min_priority - 15.0 * adaptive_expansions)
+                                logger.warning(
+                                    "[ADAPTIVE-RECOVER] 2 consecutive L1 misses on #%d (%s, coverage=%d/%d=%.0f%%); "
+                                    "pausing submits to expand coverage (+%d nodes, min_priority=%.1f, variant_hunt=True)",
+                                    challenge_id,
+                                    target.name,
+                                    cov_done,
+                                    cov_total,
+                                    cov_ratio * 100.0,
+                                    expand_n,
+                                    expand_prio,
+                                )
+                                exp_res = await self.scheduler.run_audit_loop(
+                                    repo_filter=target.name,
+                                    max_nodes=expand_n,
+                                    min_priority=expand_prio,
+                                    mode="onsite",
+                                    run_bisect=False,
+                                    check_upstream=False,
+                                    generate_remediation=False,
+                                    variant_hunt=True,
+                                    reexplore_covered=False,
+                                )
+                                adaptive_actions.append(
+                                    {
+                                        "trigger": "2_consecutive_l1_wrong",
+                                        "action": "expand_coverage",
+                                        "coverage_before": f"{cov_done}/{cov_total}",
+                                        "added_nodes": exp_res.get("processed_nodes", 0),
+                                        "new_confirmed": exp_res.get("confirmed_findings", 0),
+                                    }
+                                )
+                            else:
+                                logger.warning(
+                                    "[ADAPTIVE-RECOVER] 2 consecutive L1 misses on #%d (%s, coverage=%d/%d=%.0f%%); "
+                                    "switching detection mode to deep 0day re-exploration (excluding prior locations)",
+                                    challenge_id,
+                                    target.name,
+                                    cov_done,
+                                    cov_total,
+                                    cov_ratio * 100.0,
+                                )
+                                exp_res = await self.scheduler.run_audit_loop(
+                                    repo_filter=target.name,
+                                    max_nodes=12,
+                                    min_priority=0.0,
+                                    mode="0day",
+                                    run_bisect=False,
+                                    check_upstream=False,
+                                    generate_remediation=False,
+                                    variant_hunt=True,
+                                    reexplore_covered=True,
+                                )
+                                adaptive_actions.append(
+                                    {
+                                        "trigger": "2_consecutive_l1_wrong",
+                                        "action": "mode_shift_deep_0day_reexplore",
+                                        "coverage_before": f"{cov_done}/{cov_total}",
+                                        "added_nodes": exp_res.get("processed_nodes", 0),
+                                        "new_confirmed": exp_res.get("confirmed_findings", 0),
+                                    }
+                                )
+                            raw_survived, candidate_queue = _refresh_ranked_candidates(attempted_fids)
                         continue
 
+                    consecutive_l1_wrongs = 0
                     track_str = str(active_track)
                     hit_tracks.add(track_str)
                     hit_locs.append((f_path, f_line))
@@ -1268,6 +1379,7 @@ class CompetitionOrchestrator:
             "survived_total": len(raw_survived),
             "submitted_candidates": len(submissions),
             "hit_tracks": sorted(hit_tracks),
+            "adaptive_actions": adaptive_actions,
             "submissions": submissions,
         }
 
