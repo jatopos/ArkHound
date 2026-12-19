@@ -281,11 +281,11 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         except ModuleNotFoundError as exc:
             raise RuntimeError("Loading YAML config requires PyYAML (`pip install pyyaml`) or a .json config file.") from exc
         data = yaml.safe_load(raw_text) or {}
-    cfg.workspace_root = Path(data.get("workspace_root", cfg.workspace_root))
-    cfg.ohos_source_root = Path(data.get("ohos_source_root", cfg.ohos_source_root))
-    cfg.sepolicy_root = Path(data.get("sepolicy_root", cfg.sepolicy_root))
+    cfg.workspace_root = Path(data.get("workspace_root", cfg.workspace_root)).expanduser()
+    cfg.ohos_source_root = Path(data.get("ohos_source_root", cfg.ohos_source_root)).expanduser()
+    cfg.sepolicy_root = Path(data.get("sepolicy_root", cfg.sepolicy_root)).expanduser()
     if data.get("advisory_mirror_root"):
-        cfg.advisory_mirror_root = Path(data["advisory_mirror_root"])
+        cfg.advisory_mirror_root = Path(data["advisory_mirror_root"]).expanduser()
     cfg.release_tag = str(data.get("release_tag", cfg.release_tag))
     cfg.upstream_ref = str(data.get("upstream_ref", cfg.upstream_ref))
     cfg.offline_mode = bool(data.get("offline_mode", cfg.offline_mode))
