@@ -1483,6 +1483,42 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                 self.assertEqual(rmap[intro_sha].file_path, "storage.c")
                 self.assertFalse(eng.commit_modifies_symbol_body(neighbor_sha, "storage.c", "StorageGet"))
                 self.assertTrue(eng.commit_modifies_symbol_body(intro_sha, "storage.c", "StorageGet"))
+
+                # 8. Control-theory closed-loop primitives (SignalReliability, CyberneticPID, VERA grounding)
+                from arkhound.infra.control_theory import (
+                    CyberneticPIDController,
+                    SignalReliabilityController,
+                    audit_reasoning_grounding,
+                )
+
+                sig_ctrl = SignalReliabilityController()
+                sig_ctrl.record_node_feedback(["noisy_sig"], survived_count=0, killed_fp_count=3)
+                sig_ctrl.record_node_feedback(["good_sig"], survived_count=2, killed_fp_count=0)
+                self.assertLess(sig_ctrl.node_gain(["noisy_sig"]), 0.0)
+                self.assertGreater(sig_ctrl.node_gain(["good_sig"]), 0.0)
+
+                pid = CyberneticPIDController(target_precision=0.65, base_conf_gate=0.50)
+                for _ in range(4):
+                    pid.record_step(survived=0, killed_fp=2, duration_s=18.0)
+                act_fp = pid.compute_action(remaining_nodes=12, concurrency=4, deadline_monotonic=100.0, now_monotonic=80.0)
+                self.assertGreater(act_fp.candidate_conf_gate, 0.50)
+                self.assertEqual(act_fp.falsify_turn_delta, 1)
+                self.assertEqual(act_fp.deep_turn_delta, -1)
+
+                vera_ok = audit_reasoning_grounding(
+                    grepo,
+                    file_path="storage.c",
+                    trigger_line=43,
+                    root_predicate="StorageGet returns sz even when ReadIt returns short read",
+                )
+                self.assertTrue(vera_ok["grounded"])
+                vera_bad = audit_reasoning_grounding(
+                    grepo,
+                    file_path="storage.c",
+                    trigger_line=43,
+                    root_predicate="HallucinatedManager::FakeBufferWrite corrupts phantom_array_len_",
+                )
+                self.assertFalse(vera_bad["grounded"])
             finally:
                 db.close()
 

@@ -26,6 +26,12 @@ from arkhound.harness.patterns import (
     build_triage_task,
 )
 from arkhound.harness.runner import WorkerRunner
+from arkhound.infra.control_theory import (
+    ControlAction,
+    CyberneticPIDController,
+    SignalReliabilityController,
+    audit_reasoning_grounding,
+)
 from arkhound.infra.git_archaeology import (
     AdvisoryMirror,
     BisectResult,
@@ -275,6 +281,8 @@ class CyberneticScheduler:
         skip_triage: bool = False,
         exclude_locations: list[tuple[str, int]] | None = None,
         jsd_budget: list[int] | None = None,
+        control_action: ControlAction | None = None,
+        telemetry_out: dict[str, int] | None = None,
     ) -> list[FindingRecord]:
         """Run VOI-escalated audit pipeline with pre-loaded surrounding context & parallel tool calls."""
         repo_root = self.cfg.resolve_repo_path(node.repo)
@@ -365,6 +373,8 @@ class CyberneticScheduler:
                     deep_turns = min(6, self.cfg.budget.max_worker_turns)
             else:
                 deep_turns = self.cfg.budget.max_worker_turns
+            if control_action is not None and control_action.deep_turn_delta != 0:
+                deep_turns = max(4, min(self.cfg.budget.max_worker_turns, deep_turns + control_action.deep_turn_delta))
             deep_prompt = build_deep_audit_task(node, src_slice, prior_evidence, concise=onsite)
             if exclude_locations:
                 rel_excl = [
@@ -484,8 +494,9 @@ class CyberneticScheduler:
         deduped: list[FindingRecord] = []
         seen_loc: set[tuple[str, int]] = set()
         excl_list = exclude_locations or []
+        conf_gate = control_action.candidate_conf_gate if control_action is not None else 0.50
         for c in sorted(candidates, key=lambda x: x.confidence, reverse=True):
-            if onsite and c.confidence < 0.50:
+            if onsite and c.confidence < conf_gate:
                 continue
             if any(efp == c.file_path and abs(eln - c.trigger_line) <= 2 for efp, eln in excl_list):
                 continue
@@ -506,7 +517,14 @@ class CyberneticScheduler:
         survived: list[FindingRecord] = []
         git_root = self.cfg.resolve_git_repo_path(node.repo)
         git_engine = SemBisectEngine(git_root)
-        falsify_turns = min(5, self.cfg.budget.max_worker_turns) if onsite else min(8, self.cfg.budget.max_worker_turns)
+        base_falsify_turns = min(5, self.cfg.budget.max_worker_turns) if onsite else min(8, self.cfg.budget.max_worker_turns)
+        falsify_turns = max(
+            4,
+            min(
+                self.cfg.budget.max_worker_turns,
+                base_falsify_turns + (control_action.falsify_turn_delta if control_action is not None else 0),
+            ),
+        )
         kept_ids: set[str] = {f.finding_id for f in candidates}
         falsify_sem = asyncio.Semaphore(max(1, min(len(candidates), self.cfg.budget.max_concurrency)))
 
@@ -606,7 +624,7 @@ class CyberneticScheduler:
                     finding.remediation = str(parsed["remediation"])
                 if parsed.get("confidence") is not None:
                     finding.confidence = float(parsed["confidence"])
-                # Programmatic grounding check on Falsifier's cited file:line proof evidence
+                # Programmatic grounding check on Falsifier's cited file:line proof evidence + VERA symbol audit
                 if verdict == "SURVIVED":
                     ev_items = parsed.get("disproof_or_proof_evidence") or []
                     v_cnt, broken_refs = observer.verify_evidence_refs(ev_items, default_file=finding.file_path)
@@ -620,6 +638,25 @@ class CyberneticScheduler:
                         )
                         penalty = 0.20 if (v_cnt == 0 and len(broken_refs) >= 2) else min(0.12, 0.05 * len(broken_refs))
                         finding.confidence = round(max(0.10, finding.confidence - penalty), 2)
+                    vera = audit_reasoning_grounding(
+                        repo_root,
+                        file_path=finding.file_path,
+                        trigger_line=finding.trigger_line,
+                        root_predicate=finding.root_predicate or "",
+                        root_cause=finding.root_cause or "",
+                    )
+                    if not vera["grounded"]:
+                        logger.warning(
+                            "[VERA-CHECK] %s ungrounded reasoning (%s, missing=%s); penalizing confidence",
+                            finding.finding_id,
+                            vera["reason"],
+                            vera["missing_symbols"][:4],
+                        )
+                        finding.confidence = round(max(0.10, finding.confidence - 0.18), 2)
+                elif verdict == "KILLED_FP" and telemetry_out is not None:
+                    telemetry_out["killed_fp"] = telemetry_out.get("killed_fp", 0) + 1
+                elif verdict == "NEEDS_CONTEXT" and telemetry_out is not None:
+                    telemetry_out["needs_context"] = telemetry_out.get("needs_context", 0) + 1
                 logger.info(
                     "[FALSIFY] %s %s %s:%d -> %s (conf=%.2f)",
                     finding.finding_id,
@@ -837,6 +874,8 @@ class CyberneticScheduler:
         confirmed_records: list[FindingRecord] = []
         stop_event = asyncio.Event()
         eig_tracker = OnlineShardEntropyTracker()
+        sig_ctrl = SignalReliabilityController()
+        pid_ctrl = CyberneticPIDController()
         jsd_budget = [3 if mode == "onsite" else 6]
 
         # Streamed zero-barrier pipeline with Online EIG priority pool:
@@ -912,8 +951,9 @@ class CyberneticScheduler:
                         best_key: tuple[float, float, int] | None = None
                         for idx, (cand, _, seq) in enumerate(pending_pool):
                             sid = _node_shard_id(cand)
+                            cand_sigs = list((cand.auth_summary or {}).get("risk_signals") or [])
                             f_pen = 12.0 * file_dispatched.get(cand.file_path, 0)
-                            eff = cand.priority_score + eig_tracker.priority_delta(sid) - f_pen
+                            eff = cand.priority_score + eig_tracker.priority_delta(sid) + sig_ctrl.node_gain(cand_sigs) - f_pen
                             key_t = (eff, cand.priority_score, -seq)
                             if best_key is None or key_t > best_key:
                                 best_key = key_t
@@ -987,6 +1027,14 @@ class CyberneticScheduler:
                     continue
                 pfx = cluster_prefixes[(node.repo, node.module_group)]
                 sid = _node_shard_id(node)
+                node_sigs = list((node.auth_summary or {}).get("risk_signals") or [])
+                ctrl_action = pid_ctrl.compute_action(
+                    remaining_nodes=max(0, max_audit_budget - processed),
+                    concurrency=worker_count,
+                    deadline_monotonic=deadline_monotonic,
+                )
+                node_tel: dict[str, int] = {}
+                t_node_start = time.monotonic()
                 try:
                     surv = await self.audit_single_node(
                         node,
@@ -998,8 +1046,27 @@ class CyberneticScheduler:
                         skip_triage=skip_triage,
                         exclude_locations=exclude_locs,
                         jsd_budget=jsd_budget,
+                        control_action=ctrl_action,
+                        telemetry_out=node_tel,
                     )
-                    eig_tracker.record_outcome(sid, survived_count=len(surv), is_clean=(len(surv) == 0))
+                    killed_cnt = node_tel.get("killed_fp", 0)
+                    eig_tracker.record_outcome(
+                        sid,
+                        survived_count=len(surv),
+                        is_clean=(len(surv) == 0),
+                        falsified_count=killed_cnt,
+                    )
+                    sig_ctrl.record_node_feedback(
+                        node_sigs,
+                        survived_count=len(surv),
+                        killed_fp_count=killed_cnt,
+                        is_clean=(len(surv) == 0),
+                    )
+                    pid_ctrl.record_step(
+                        survived=len(surv),
+                        killed_fp=killed_cnt,
+                        duration_s=time.monotonic() - t_node_start,
+                    )
                     if surv and sid != ".":
                         logger.info(
                             "[EIG-BOOST] Shard %s yielded %d finding(s) -> live priority delta %+.1f",
