@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -31,8 +32,23 @@ from arkhound.infra.git_archaeology import (
     SemBisectEngine,
     async_ensure_git_repo_ready,
 )
+from arkhound.infra.trust_slam.repo_sharding import (
+    SubModuleShard,
+    assign_file_to_shard,
+    build_shard_context_summary,
+    partition_repo_into_shards,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _node_shard_id(node: SurfaceNode) -> str:
+    if isinstance(node.auth_summary, dict):
+        sid = str(node.auth_summary.get("shard_id") or "").strip()
+        if sid:
+            return sid
+    mg = str(node.module_group or "").split("::", 1)[0].strip()
+    return mg or "."
 
 
 def diversify_frontier(
@@ -41,30 +57,53 @@ def diversify_frontier(
     max_nodes: int | None,
     per_file_decay: float = 15.0,
     max_per_file: int | None = 4,
+    per_shard_decay: float = 8.0,
+    max_per_shard: int | None = None,
 ) -> list[SurfaceNode]:
-    """Active SLAM spatial diversity: apply per-file repeat decay + soft per-file cap so one huge stub file cannot starve sibling files."""
+    """Active SLAM two-level spatial diversity (per-file + per-shard).
+
+    Prevents both a single noisy stub file and a single giant subsystem shard from
+    starving sibling subsystems in large repositories.
+    """
     if not nodes:
         return []
+    distinct_shards = {_node_shard_id(n) for n in nodes if _node_shard_id(n) != "."}
+    use_shard_div = len(distinct_shards) >= 2 and (per_shard_decay > 0.0 or (max_per_shard is not None and max_per_shard > 0))
+
     file_counts: dict[str, int] = {}
+    shard_counts: dict[str, int] = {}
     scored: list[tuple[float, float, int, SurfaceNode]] = []
     for idx, node in enumerate(nodes):
-        seen = file_counts.get(node.file_path, 0)
-        file_counts[node.file_path] = seen + 1
-        eff_score = node.priority_score - per_file_decay * seen
+        seen_file = file_counts.get(node.file_path, 0)
+        file_counts[node.file_path] = seen_file + 1
+        eff_score = node.priority_score - per_file_decay * seen_file
+        if use_shard_div:
+            sid = _node_shard_id(node)
+            seen_shard = shard_counts.get(sid, 0)
+            shard_counts[sid] = seen_shard + 1
+            eff_score -= per_shard_decay * seen_shard
         scored.append((eff_score, node.priority_score, -idx, node))
     scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
 
-    if max_per_file is None or max_per_file <= 0:
+    has_file_cap = max_per_file is not None and max_per_file > 0
+    has_shard_cap = use_shard_div and max_per_shard is not None and max_per_shard > 0
+    if not has_file_cap and not has_shard_cap:
         ordered = [t[3] for t in scored]
         return ordered[:max_nodes] if max_nodes is not None else ordered
 
     primary: list[SurfaceNode] = []
     overflow: list[SurfaceNode] = []
     picked_per_file: dict[str, int] = {}
+    picked_per_shard: dict[str, int] = {}
     for _, _, _, node in scored:
-        cnt = picked_per_file.get(node.file_path, 0)
-        if cnt < max_per_file:
-            picked_per_file[node.file_path] = cnt + 1
+        f_cnt = picked_per_file.get(node.file_path, 0)
+        sid = _node_shard_id(node)
+        s_cnt = picked_per_shard.get(sid, 0)
+        file_ok = (not has_file_cap) or (f_cnt < max_per_file)  # type: ignore[operator]
+        shard_ok = (not has_shard_cap) or (s_cnt < max_per_shard)  # type: ignore[operator]
+        if file_ok and shard_ok:
+            picked_per_file[node.file_path] = f_cnt + 1
+            picked_per_shard[sid] = s_cnt + 1
             primary.append(node)
         else:
             overflow.append(node)
@@ -627,7 +666,7 @@ class CyberneticScheduler:
         deadline_monotonic: float | None = None,
     ) -> dict[str, Any]:
         """Drive the Active SLAM frontier via a continuous asyncio.Queue worker pool (zero batch barriers)."""
-        fetch_limit = (max_nodes * 3) if (max_nodes is not None and mode == "onsite") else max_nodes
+        fetch_limit = max(max_nodes * 6, 120) if (max_nodes is not None and mode == "onsite") else max_nodes
         frontier = self.db.fetch_frontier_queue(
             status="UNVISITED",
             repo=repo_filter,
@@ -637,7 +676,20 @@ class CyberneticScheduler:
         is_reexplore = False
         exclude_locs: list[tuple[str, int]] | None = None
         if mode == "onsite" and max_nodes is not None and len(frontier) > max_nodes:
-            frontier = diversify_frontier(frontier, max_nodes=max_nodes, per_file_decay=15.0, max_per_file=4)
+            distinct_shards = {_node_shard_id(n) for n in frontier if _node_shard_id(n) != "."}
+            shard_cap = (
+                max(2, math.ceil(max_nodes / min(len(distinct_shards), 5)))
+                if len(distinct_shards) >= 3
+                else None
+            )
+            frontier = diversify_frontier(
+                frontier,
+                max_nodes=max_nodes,
+                per_file_decay=15.0,
+                max_per_file=4,
+                per_shard_decay=10.0 if len(distinct_shards) >= 2 else 0.0,
+                max_per_shard=shard_cap,
+            )
         if not frontier and reexplore_covered:
             # All mapped nodes already visited: switch to exclusion-based deep re-exploration
             is_reexplore = True
@@ -669,14 +721,27 @@ class CyberneticScheduler:
                 "coverage": self.db.get_coverage_summary(),
             }
 
-        # Precompute shared KV-cacheable prefix per (repo, module_group) cluster
+        # Precompute shared KV-cacheable prefix per (repo, module_group) cluster (with zero-copy mini-repo shard map)
         cluster_nodes: dict[tuple[str, str], list[SurfaceNode]] = {}
         for n in frontier:
             cluster_nodes.setdefault((n.repo, n.module_group), []).append(n)
-        cluster_prefixes: dict[tuple[str, str], str] = {
-            key: build_module_prefix(key[0], key[1], grp[0].archetype, grp)
-            for key, grp in cluster_nodes.items()
-        }
+        repo_shards: dict[str, dict[str, SubModuleShard]] = {}
+        for rname in {k[0] for k in cluster_nodes}:
+            rpath = self.cfg.resolve_repo_path(rname)
+            if rpath.is_dir():
+                repo_shards[rname] = partition_repo_into_shards(rpath)
+        cluster_prefixes: dict[tuple[str, str], str] = {}
+        for key, grp in cluster_nodes.items():
+            shards_map = repo_shards.get(key[0]) or {}
+            shard_ctx = None
+            if len(shards_map) > 1:
+                sid = _node_shard_id(grp[0])
+                shard_obj = shards_map.get(sid) or shards_map.get(assign_file_to_shard(grp[0].file_path, shards_map))
+                if shard_obj is not None and shard_obj.shard_id != ".":
+                    shard_ctx = build_shard_context_summary(shard_obj)
+            cluster_prefixes[key] = build_module_prefix(
+                key[0], key[1], grp[0].archetype, grp, shard_context=shard_ctx
+            )
 
         processed = 0
         batch_cleaned = 0

@@ -1032,6 +1032,152 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_zero_copy_virtual_sharding_and_two_level_frontier_diversity(self) -> None:
+        from arkhound.controller.scheduler import diversify_frontier
+        from arkhound.harness.patterns import build_module_prefix
+        from arkhound.infra.trust_slam import (
+            TrustSlamCartographer,
+            assign_file_to_shard,
+            build_shard_context_summary,
+            partition_repo_into_shards,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Small repo stays as a single `.` shard
+            small_repo = root / "src" / "small_repo"
+            (small_repo / "src").mkdir(parents=True)
+            for i in range(5):
+                (small_repo / "src" / f"mod_{i}.cpp").write_text(f"int f{i}() {{ return {i}; }}\n", encoding="utf-8")
+            small_shards = partition_repo_into_shards(small_repo)
+            self.assertEqual(list(small_shards.keys()), ["."])
+            self.assertEqual(small_shards["."].src_count, 5)
+
+            # 2. Large multi-subsystem repo splits cleanly by BUILD.gn & subdivides oversized modules
+            big_repo = root / "src" / "big_repo"
+            # Subsystem A: auth (BUILD.gn + src/ + include/ should share ONE shard `core/auth`)
+            (big_repo / "core" / "auth" / "src").mkdir(parents=True)
+            (big_repo / "core" / "auth" / "include").mkdir(parents=True)
+            (big_repo / "core" / "auth" / "BUILD.gn").write_text("# auth build\n", encoding="utf-8")
+            (big_repo / "core" / "auth" / "include" / "auth.h").write_text("int AuthParse(const uint8_t *p, int n);\n", encoding="utf-8")
+            for i in range(6):
+                (big_repo / "core" / "auth" / "src" / f"auth_{i}.cpp").write_text(
+                    f"void AuthSink{i}(uint8_t *dst, const uint8_t *src, uint32_t n) {{\n"
+                    f"    uint8_t *buf = static_cast<uint8_t *>(malloc(n * 4));\n"
+                    f"    memcpy(buf, src, n * 4);\n"
+                    f"    memcpy(dst, buf, n);\n"
+                    f"}}\n",
+                    encoding="utf-8",
+                )
+            # Subsystem B: oversized `core/bus` (32 src files across sub1 & sub2 -> auto-splits into 2 shards)
+            (big_repo / "core" / "bus").mkdir(parents=True)
+            (big_repo / "core" / "bus" / "BUILD.gn").write_text("# bus build\n", encoding="utf-8")
+            for sub_name in ("sub1", "sub2"):
+                (big_repo / "core" / "bus" / "src" / sub_name).mkdir(parents=True)
+                for i in range(16):
+                    (big_repo / "core" / "bus" / "src" / sub_name / f"bus_{i}.cpp").write_text(
+                        f"void Bus{sub_name}{i}(uint8_t *dst, const uint8_t *src, uint32_t n) {{\n"
+                        f"    uint8_t *buf = static_cast<uint8_t *>(malloc(n * 4));\n"
+                        f"    memcpy(buf, src, n * 4);\n"
+                        f"    memcpy(dst, buf, n);\n"
+                        f"}}\n",
+                        encoding="utf-8",
+                    )
+            # Subsystem C: codec plugin (BUILD.gn + 4 src files)
+            (big_repo / "plugins" / "avif" / "src").mkdir(parents=True)
+            (big_repo / "plugins" / "avif" / "BUILD.gn").write_text("# avif build\n", encoding="utf-8")
+            for i in range(4):
+                (big_repo / "plugins" / "avif" / "src" / f"avif_{i}.cpp").write_text(
+                    f"void AvifDec{i}(uint8_t *dst, const uint8_t *src, uint32_t n) {{\n"
+                    f"    uint8_t *buf = static_cast<uint8_t *>(malloc(n * 4));\n"
+                    f"    memcpy(buf, src, n * 4);\n"
+                    f"    memcpy(dst, buf, n);\n"
+                    f"}}\n",
+                    encoding="utf-8",
+                )
+
+            shards = partition_repo_into_shards(big_repo, small_repo_threshold=35, max_src_files=28)
+            self.assertIn("core/auth", shards)
+            self.assertIn("plugins/avif", shards)
+            # Oversized core/bus (32 files > 28) subdivided into sub1 & sub2
+            self.assertTrue(any("sub1" in k for k in shards), f"Expected sub1 split in {list(shards.keys())}")
+            self.assertTrue(any("sub2" in k for k in shards), f"Expected sub2 split in {list(shards.keys())}")
+            # Header + source in core/auth belong to the SAME shard
+            self.assertEqual(assign_file_to_shard("core/auth/include/auth.h", shards), "core/auth")
+            self.assertEqual(assign_file_to_shard("core/auth/src/auth_0.cpp", shards), "core/auth")
+
+            # 3. Cartographer tags shard_id & aligns module_group on NATIVE_LIB
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root / "src",
+                repos=[RepoTarget("big_repo", "big_repo", "NATIVE_LIB")],
+            )
+            db = StateDB(cfg.db_path)
+            try:
+                carto = TrustSlamCartographer(cfg, db)
+                nodes = carto.map_repository(cfg.repos[0])
+                self.assertTrue(nodes)
+                node_shards = {str(n.auth_summary.get("shard_id")) for n in nodes}
+                self.assertIn("core/auth", node_shards)
+                self.assertIn("plugins/avif", node_shards)
+                auth_node = next(n for n in nodes if n.auth_summary.get("shard_id") == "core/auth")
+                self.assertEqual(auth_node.module_group, "core/auth")
+
+                # 4. Two-level diversify_frontier prevents 1 noisy shard from starving siblings
+                fake_nodes: list[SurfaceNode] = []
+                for i in range(10):
+                    fake_nodes.append(
+                        SurfaceNode(
+                            node_id=f"bus-{i}",
+                            repo="big_repo",
+                            module_group="core/bus/src/sub1",
+                            archetype="NATIVE_SINK",
+                            file_path=f"core/bus/src/sub1/bus_{i}.cpp",
+                            start_line=1,
+                            end_line=10,
+                            symbol=f"Bus{i}",
+                            auth_summary={"shard_id": "core/bus/src/sub1"},
+                            priority_score=95.0 - i * 0.5,
+                        )
+                    )
+                for sid, base_p in (("core/auth", 86.0), ("plugins/avif", 84.0), ("core/bus/src/sub2", 82.0)):
+                    for j in range(3):
+                        fake_nodes.append(
+                            SurfaceNode(
+                                node_id=f"{sid}-{j}",
+                                repo="big_repo",
+                                module_group=sid,
+                                archetype="NATIVE_SINK",
+                                file_path=f"{sid}/f_{j}.cpp",
+                                start_line=1,
+                                end_line=10,
+                                symbol=f"Sym{j}",
+                                auth_summary={"shard_id": sid},
+                                priority_score=base_p - j,
+                            )
+                        )
+                picked = diversify_frontier(
+                    fake_nodes,
+                    max_nodes=8,
+                    per_file_decay=15.0,
+                    max_per_file=4,
+                    per_shard_decay=10.0,
+                    max_per_shard=2,
+                )
+                self.assertEqual(len(picked), 8)
+                picked_shards = {str(n.auth_summary.get("shard_id")) for n in picked}
+                self.assertEqual(picked_shards, {"core/bus/src/sub1", "core/auth", "plugins/avif", "core/bus/src/sub2"})
+
+                # 5. build_module_prefix includes Virtual Mini-Repo Scope + subdir/contract guidance
+                ctx = build_shard_context_summary(shards["core/auth"])
+                prefix = build_module_prefix("big_repo", "core/auth", "NATIVE_SINK", [auth_node], shard_context=ctx)
+                self.assertIn("Virtual Mini-Repo Scope", prefix)
+                self.assertIn('subdir="core/auth"', prefix)
+                self.assertIn("requires`/`ensures", prefix)
+                self.assertIn("core/auth/include/auth.h", prefix)
+            finally:
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

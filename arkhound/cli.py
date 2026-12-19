@@ -25,7 +25,7 @@ from arkhound.eval import evaluate_nday_benchmark, render_stats_html, render_sta
 from arkhound.harness import VOIModelRouter
 from arkhound.harness.patterns import build_sem_bisect_prompt
 from arkhound.infra.git_archaeology import AdvisoryMirror, SemBisectEngine, ensure_git_repo_ready
-from arkhound.infra.trust_slam import TrustSlamCartographer
+from arkhound.infra.trust_slam import TrustSlamCartographer, partition_repo_into_shards
 
 
 def _cmd_map(args: argparse.Namespace) -> int:
@@ -548,6 +548,34 @@ def _cmd_stats(args: argparse.Namespace) -> int:
         db.close()
 
 
+def _cmd_shards(args: argparse.Namespace) -> int:
+    repo_path = Path(args.path).resolve()
+    if not repo_path.is_dir():
+        print(f"error: directory does not exist: {repo_path}", file=sys.stderr)
+        return 1
+    shards = partition_repo_into_shards(
+        repo_path,
+        small_repo_threshold=args.small_threshold,
+        max_src_files=args.max_src_files,
+    )
+    payload = {
+        "repo_path": str(repo_path),
+        "shard_count": len(shards),
+        "shards": [
+            {
+                "shard_id": s.shard_id,
+                "src_count": s.src_count,
+                "header_count": s.header_count,
+                "has_build_file": s.has_build_file,
+                "sample_files": s.files[:6],
+            }
+            for s in sorted(shards.values(), key=lambda x: (-x.src_count, x.shard_id))
+        ],
+    }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_ui(args: argparse.Namespace) -> int:
     try:
         from arkhound.web import run_server
@@ -738,6 +766,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_stats.add_argument("-o", "--output", default=None, help="Optional Markdown output path")
     p_stats.add_argument("--html", default=None, help="Optional single-file HTML dashboard output path")
     p_stats.set_defaults(func=_cmd_stats)
+
+    p_sh = sub.add_parser("shards", help="Inspect zero-copy virtual mini-repo shards for a large repository")
+    p_sh.add_argument("path", help="Local repository directory path")
+    p_sh.add_argument("--small-threshold", type=int, default=35, help="Max source files kept as single shard")
+    p_sh.add_argument("--max-src-files", type=int, default=28, help="Max source files per virtual shard before splitting")
+    p_sh.set_defaults(func=_cmd_shards)
 
     p_ui = sub.add_parser("ui", help="Launch the ArkHound Cybernetic Observatory web frontend & API server")
     p_ui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")

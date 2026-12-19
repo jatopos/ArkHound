@@ -33,7 +33,14 @@ def _load_skill_text(archetype: str) -> str:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
-def build_module_prefix(repo: str, module_group: str, archetype: str, sibling_nodes: list[SurfaceNode]) -> str:
+def build_module_prefix(
+    repo: str,
+    module_group: str,
+    archetype: str,
+    sibling_nodes: list[SurfaceNode],
+    *,
+    shard_context: dict[str, Any] | None = None,
+) -> str:
     """Build an immutable KV-cacheable prefix shared by all workers auditing the same SA/module cluster."""
     skill_card = _load_skill_text(archetype)
     node_overview = [
@@ -47,11 +54,32 @@ def build_module_prefix(repo: str, module_group: str, archetype: str, sibling_no
         }
         for n in sibling_nodes[:25]
     ]
+    shard_block = ""
+    if isinstance(shard_context, dict):
+        s_root = str(shard_context.get("shard_root") or "").strip()
+        if s_root and s_root != ".":
+            shown = list(shard_context.get("files_shown") or [])
+            total_files = int(shard_context.get("total_files") or len(shown))
+            src_c = int(shard_context.get("src_count") or 0)
+            hdr_c = int(shard_context.get("header_count") or 0)
+            more_note = f" (+{total_files - len(shown)} more)" if total_files > len(shown) else ""
+            shard_block = (
+                f"\n### Virtual Mini-Repo Scope (Zero-Copy Sub-Module)\n"
+                f"- Sub-Module Root: `{s_root}` ({src_c} source files, {hdr_c} headers{more_note})\n"
+                f"- Sibling Files in Mini-Repo:\n```json\n"
+                f"{json.dumps(shown, ensure_ascii=False)}\n```\n"
+                f"- Scoping & Contract Rule: Treat `{s_root}` as your primary mini-repo first — pass `subdir=\"{s_root}\"` "
+                f"to `search_code`/`find_definition`/`find_callers` for fast, low-noise lookups, and verify cross-file "
+                f"`requires`/`ensures` invariants (nullability, lock discipline, buffer ownership/bounds, integer range) "
+                f"across sibling files here. Widen to full-repo search (omit `subdir`) ONLY when tracing external callers, "
+                f"IPC entry points, or shared headers outside `{s_root}`.\n"
+            )
     return (
         f"## Cached Module Context (Immutable Prefix)\n"
         f"- Repository: `{repo}`\n"
         f"- Module Cluster: `{module_group}`\n"
-        f"- Archetype: `{archetype}`\n\n"
+        f"- Archetype: `{archetype}`\n"
+        f"{shard_block}\n"
         f"### Distilled Reference Card\n{skill_card}\n\n"
         f"### Sibling Entry Points in Cluster\n```json\n"
         f"{json.dumps(node_overview, ensure_ascii=False, indent=2)}\n```"

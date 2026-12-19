@@ -9,6 +9,7 @@ Includes:
 
 from __future__ import annotations
 
+import logging
 import re
 import subprocess
 from pathlib import Path
@@ -28,8 +29,11 @@ from .ipc_stub_parser import (
 )
 from .native_sink_parser import analyze_multilang_sinks, analyze_native_sinks
 from .net_media_parser import analyze_dsoftbus_repo, analyze_media_repo
+from .repo_sharding import SubModuleShard, assign_file_to_shard, partition_repo_into_shards
 from .selinux_parser import SelinuxPolicyIndex
 from .service_resolver import ServiceImplIndex
+
+logger = logging.getLogger(__name__)
 
 DIFF_FILE_RE = re.compile(r"^\+\+\+\s+b/(.+)$")
 DIFF_HUNK_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,(\d+))?\s+@@")
@@ -59,6 +63,38 @@ class TrustSlamCartographer:
         heat_map = compute_pre_baseline_git_heat(git_root, baseline_ref) if baseline_ref else {}
         if not nodes or not heat_map:
             return heat_map
+
+    @staticmethod
+    def _apply_virtual_shards(
+        target_name: str,
+        repo_root: Path,
+        file_index: RepoFileIndex,
+        nodes: list[SurfaceNode],
+    ) -> dict[str, SubModuleShard]:
+        """Assign zero-copy logical mini-repo shard IDs and shard-aligned module groups for large repositories."""
+        all_files = [
+            *file_index.all_c_cpp_files,
+            *file_index.header_files,
+            *file_index.rust_files,
+            *file_index.js_ts_files,
+        ]
+        shards = partition_repo_into_shards(repo_root, files=all_files)
+        if not nodes:
+            return shards
+        multi = len(shards) > 1
+        for n in nodes:
+            sid = assign_file_to_shard(n.file_path, shards)
+            if isinstance(n.auth_summary, dict):
+                n.auth_summary["shard_id"] = sid
+            if multi and sid != ".":
+                if n.archetype == "SA_IPC" and "::" in n.module_group:
+                    cls_suffix = n.module_group.rsplit("::", 1)[-1]
+                    n.module_group = f"{sid}::{cls_suffix}"
+                elif n.archetype != "ENGINE_SUBDIR":
+                    n.module_group = sid
+        if multi:
+            logger.info("[SHARD] %s partitioned into %d zero-copy virtual mini-repos", target_name, len(shards))
+        return shards
         for n in nodes:
             h = heat_map.get(n.file_path, 0.0)
             if h > 0.0:
@@ -66,6 +102,38 @@ class TrustSlamCartographer:
                 if isinstance(n.auth_summary, dict):
                     n.auth_summary["pre_baseline_git_heat"] = h
         return heat_map
+
+    @staticmethod
+    def _apply_virtual_shards(
+        target_name: str,
+        repo_root: Path,
+        file_index: RepoFileIndex,
+        nodes: list[SurfaceNode],
+    ) -> dict[str, SubModuleShard]:
+        """Assign zero-copy logical mini-repo shard IDs and shard-aligned module groups for large repositories."""
+        all_files = [
+            *file_index.all_c_cpp_files,
+            *file_index.header_files,
+            *file_index.rust_files,
+            *file_index.js_ts_files,
+        ]
+        shards = partition_repo_into_shards(repo_root, files=all_files)
+        if not nodes:
+            return shards
+        multi = len(shards) > 1
+        for n in nodes:
+            sid = assign_file_to_shard(n.file_path, shards)
+            if isinstance(n.auth_summary, dict):
+                n.auth_summary["shard_id"] = sid
+            if multi and sid != ".":
+                if n.archetype == "SA_IPC" and "::" in n.module_group:
+                    cls_suffix = n.module_group.rsplit("::", 1)[-1]
+                    n.module_group = f"{sid}::{cls_suffix}"
+                elif n.archetype != "ENGINE_SUBDIR":
+                    n.module_group = sid
+        if multi:
+            logger.info("[SHARD] %s partitioned into %d zero-copy virtual mini-repos", target_name, len(shards))
+        return shards
 
     def map_repository(self, target: RepoTarget) -> list[SurfaceNode]:
         repo_root = self.cfg.resolve_repo_path(target.name)
@@ -217,6 +285,7 @@ class TrustSlamCartographer:
                         )
                     )
             if nodes:
+                self._apply_virtual_shards(target.name, repo_root, file_index, nodes)
                 self.db.upsert_surface_nodes(nodes)
             return nodes
 
@@ -540,6 +609,7 @@ class TrustSlamCartographer:
                 )
 
         if nodes:
+            self._apply_virtual_shards(target.name, repo_root, file_index, nodes)
             self.db.upsert_surface_nodes(nodes)
         return nodes
 
