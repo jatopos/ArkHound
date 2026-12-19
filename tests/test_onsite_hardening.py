@@ -1585,6 +1585,216 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_rate_limit_and_stream_disconnect_self_healing(self) -> None:
+        import os
+
+        from arkhound.controller.scheduler import CyberneticScheduler
+        from arkhound.controller.state_db import FindingRecord, SurfaceNode
+        from arkhound.harness.model_router import (
+            TransientLLMError,
+            classify_transient_error,
+            is_transient_llm_exception,
+        )
+
+        # 1. Classification of Zhipu 1302/1305, HTTP 429, and stream disconnect errors
+        is_t, is_rl, is_disc, code, _ = classify_transient_error(
+            ValueError('Gateway error payload: {"code": "1302", "message": "并发数过高"}')
+        )
+        self.assertTrue(is_t and is_rl and not is_disc)
+        self.assertEqual(code, 429)
+
+        class _FakeResp:
+            def __init__(self, status_code: int, headers: dict[str, str] | None = None) -> None:
+                self.status_code = status_code
+                self.headers = headers or {}
+
+        class _FakeHTTPStatusError(Exception):
+            def __init__(self, status_code: int, headers: dict[str, str] | None = None) -> None:
+                super().__init__(f"HTTP {status_code}")
+                self.response = _FakeResp(status_code, headers)
+
+        class RemoteProtocolError(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src" / "heal_repo"
+            src.mkdir(parents=True)
+            (src / "a.cpp").write_text("void Alpha() {}\n", encoding="utf-8")
+            (src / "b.cpp").write_text("void Beta() {}\n", encoding="utf-8")
+            cfg = AppConfig(
+                workspace_root=root / "ws",
+                ohos_source_root=root / "src",
+                repos=[RepoTarget("heal_repo", "heal_repo", "NATIVE_LIB")],
+                tier1=ModelTierConfig(
+                    provider="openai_compat",
+                    base_url="http://gateway.local",
+                    model="model-t1",
+                    api_key_envs=["FAKE_KEY"],
+                ),
+                tier2=ModelTierConfig(
+                    provider="openai_compat",
+                    base_url="http://gateway.local",
+                    model="model-t2",
+                    api_key_envs=["FAKE_KEY"],
+                ),
+                tier3=ModelTierConfig(
+                    provider="openai_compat",
+                    base_url="http://gateway.local",
+                    model="model-t3",
+                    api_key_envs=["FAKE_KEY"],
+                ),
+            )
+            cfg.budget.dispatch_interval_s = 0.0
+            db = StateDB(cfg.db_path)
+            orig_key = os.environ.get("FAKE_KEY")
+            os.environ["FAKE_KEY"] = "test-key"
+            try:
+                router = VOIModelRouter(cfg, db)
+                router._backoff_scale = 0.001
+
+                class _DummyClient:
+                    def __init__(self) -> None:
+                        self.closed = False
+
+                    async def aclose(self) -> None:
+                        self.closed = True
+
+                # 2. HTTP 429 Retry-After + stream disconnect pool reset recover seamlessly
+                calls: list[str] = []
+                dummy_client = _DummyClient()
+                router._client = dummy_client
+
+                async def _flaky_oai(tier_cfg, *_args, **_kwargs):
+                    calls.append(tier_cfg.model)
+                    if len(calls) == 1:
+                        raise _FakeHTTPStatusError(429, {"Retry-After": "2"})
+                    if len(calls) == 2:
+                        raise RemoteProtocolError("Server disconnected without sending a response.")
+                    return ('{"verdict": "CLEAN", "confidence": 0.9}', 100, 0, 20, [])
+
+                router._call_openai_compat = _flaky_oai  # type: ignore[method-assign]
+                resp = asyncio.run(
+                    router.complete(
+                        tier=2,
+                        system_prompt="sys",
+                        cached_prefix="",
+                        messages=[{"role": "user", "content": "hi"}],
+                        worker_session="s1",
+                        pattern="deep_audit",
+                        repo="heal_repo",
+                    )
+                )
+                self.assertEqual(resp.model_tier, 2)
+                self.assertTrue(dummy_client.closed)
+                snap = router.get_health_snapshot()
+                self.assertEqual(snap["rate_limit_events"], 1)
+                self.assertEqual(snap["disconnect_events"], 1)
+                self.assertEqual(snap["client_resets"], 1)
+                self.assertGreater(snap["dynamic_interval_s"], 0.0)
+
+                # 3. Cross-tier automatic fallback when Tier 3 exhausts 429 retries -> Tier 2 succeeds
+                async def _tier3_429_tier2_ok(tier_cfg, *_args, **_kwargs):
+                    if tier_cfg.model == "model-t3":
+                        raise _FakeHTTPStatusError(429, {"Retry-After": "1"})
+                    return ('{"verdict": "SURVIVED", "confidence": 0.9}', 80, 0, 15, [])
+
+                router._call_openai_compat = _tier3_429_tier2_ok  # type: ignore[method-assign]
+                fb_resp = asyncio.run(
+                    router.complete(
+                        tier=3,
+                        system_prompt="sys",
+                        cached_prefix="",
+                        messages=[{"role": "user", "content": "falsify"}],
+                        worker_session="s2",
+                        pattern="falsify",
+                        repo="heal_repo",
+                    )
+                )
+                self.assertEqual(fb_resp.model_tier, 2)
+                self.assertEqual(fb_resp.model_name, "model-t2")
+                self.assertEqual(router.get_health_snapshot()["tier_fallbacks"], 1)
+
+                # 4. Scheduler startup ERROR recovery + in-flight transient auto-requeue + PENDING cleanup
+                n_err = SurfaceNode(
+                    node_id="heal_repo::Alpha",
+                    repo="heal_repo",
+                    module_group="a.cpp",
+                    archetype="NATIVE_SINK",
+                    file_path="a.cpp",
+                    start_line=1,
+                    end_line=1,
+                    symbol="Alpha",
+                    priority_score=90.0,
+                    status="ERROR",
+                )
+                n_new = SurfaceNode(
+                    node_id="heal_repo::Beta",
+                    repo="heal_repo",
+                    module_group="b.cpp",
+                    archetype="NATIVE_SINK",
+                    file_path="b.cpp",
+                    start_line=1,
+                    end_line=1,
+                    symbol="Beta",
+                    priority_score=85.0,
+                    status="UNVISITED",
+                )
+                db.upsert_surface_nodes([n_err, n_new])
+                # Plant an orphaned PENDING draft on the previously ERROR node
+                db.upsert_finding(
+                    FindingRecord(
+                        node_id=n_err.node_id,
+                        repo="heal_repo",
+                        file_path="a.cpp",
+                        trigger_line=1,
+                        title="orphaned draft",
+                        root_cause="draft before disconnect",
+                        falsify_verdict="PENDING",
+                    )
+                )
+
+                sched = CyberneticScheduler(cfg, db, router)
+                sched._transient_requeue_base_s = 0.005
+                sched._max_node_transient_retries = 2
+                attempts_by_node: dict[str, int] = {}
+
+                async def _flaky_audit(node: SurfaceNode, **_kwargs):
+                    attempts_by_node[node.node_id] = attempts_by_node.get(node.node_id, 0) + 1
+                    if node.node_id == n_new.node_id and attempts_by_node[node.node_id] == 1:
+                        # Simulate partial write of PENDING finding right before stream break
+                        db.upsert_finding(
+                            FindingRecord(
+                                node_id=node.node_id,
+                                repo="heal_repo",
+                                file_path="b.cpp",
+                                trigger_line=1,
+                                title="mid-stream draft",
+                                root_cause="interrupted",
+                                falsify_verdict="PENDING",
+                            )
+                        )
+                        raise TransientLLMError("429 burst", tier=2, status_code=429, is_rate_limit=True)
+                    db.update_node_status(node.node_id, "AUDITED_CLEAN", assigned_tier=2)
+                    return []
+
+                sched.audit_single_node = _flaky_audit  # type: ignore[method-assign]
+                res = asyncio.run(sched.run_audit_loop(repo_filter="heal_repo", max_nodes=2, mode="0day"))
+                self.assertEqual(res["recovered_error_nodes"], 1)
+                self.assertEqual(res["transient_recoveries"], 1)
+                self.assertEqual(res["processed_nodes"], 2)
+                self.assertEqual(attempts_by_node[n_err.node_id], 1)
+                self.assertEqual(attempts_by_node[n_new.node_id], 2)
+                self.assertEqual(db.list_findings(repo="heal_repo", falsify_verdict="PENDING"), [])
+                self.assertEqual(db.fetch_frontier_queue(status="ERROR", repo="heal_repo"), [])
+                self.assertTrue(is_transient_llm_exception(TransientLLMError("x", is_disconnect=True)))
+            finally:
+                if orig_key is None:
+                    os.environ.pop("FAKE_KEY", None)
+                else:
+                    os.environ["FAKE_KEY"] = orig_key
+                db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

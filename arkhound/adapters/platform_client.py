@@ -336,23 +336,32 @@ class CompetitionPlatformClient:
     async def _request_json(self, method: str, path: str, **kwargs: Any) -> Any:
         url = urljoin(self.base_url, path.lstrip("/"))
         method_up = method.upper()
-        # Only retry idempotent GET requests on transient transport/5xx hiccups; NEVER auto-retry POST submissions
-        max_attempts = 3 if method_up == "GET" else 1
-        last_exc: Exception | None = None
+        # Only retry idempotent GET requests on transient transport/429/5xx hiccups; NEVER auto-retry POST submissions
+        max_attempts = 5 if method_up == "GET" else 1
         resp: Any = None
         for attempt in range(max_attempts):
             try:
                 resp = await self._get_client().request(method_up, url, **kwargs)
             except Exception as exc:  # noqa: BLE001
-                last_exc = exc
                 if attempt + 1 < max_attempts:
-                    await asyncio.sleep(0.8 * (attempt + 1))
+                    # Save cookies and recycle broken keep-alive socket pool before retrying GET
+                    self._save_cookies()
+                    await self.aclose()
+                    await asyncio.sleep(min(8.0, 1.0 * (2 ** attempt)))
                     continue
                 raise SubmissionGuardError(f"Network error on {method_up} {path}: {exc}") from exc
             if resp.headers.get_list("set-cookie"):
                 self._save_cookies()
-            if resp.status_code in {502, 503, 504} and attempt + 1 < max_attempts:
-                await asyncio.sleep(0.8 * (attempt + 1))
+            if resp.status_code == 429 and attempt + 1 < max_attempts:
+                ra_raw = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
+                try:
+                    wait_s = max(1.0, min(15.0, float(ra_raw))) if ra_raw else min(10.0, 1.5 * (2 ** attempt))
+                except ValueError:
+                    wait_s = min(10.0, 1.5 * (2 ** attempt))
+                await asyncio.sleep(wait_s)
+                continue
+            if resp.status_code in {500, 502, 503, 504} and attempt + 1 < max_attempts:
+                await asyncio.sleep(min(8.0, 1.0 * (2 ** attempt)))
                 continue
             break
         assert resp is not None

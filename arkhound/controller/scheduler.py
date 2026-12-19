@@ -13,7 +13,12 @@ from arkhound.config import AppConfig
 from arkhound.controller.observer import Observer, extract_json_payload
 from arkhound.controller.state_db import FindingRecord, StateDB, SurfaceNode
 from arkhound.controller.variant_hunter import find_variant_nodes
-from arkhound.harness.model_router import BudgetExceededError, VOIModelRouter
+from arkhound.harness.model_router import (
+    BudgetExceededError,
+    TransientLLMError,
+    VOIModelRouter,
+    is_transient_llm_exception,
+)
 from arkhound.harness.patterns import (
     build_batch_triage_task,
     build_cwe_prompt,
@@ -132,6 +137,8 @@ class CyberneticScheduler:
         self.router = router
         self.runner = WorkerRunner(cfg, db, router)
         self.advisory_mirror = AdvisoryMirror.from_env_or_path(cfg.resolve_advisory_mirror_root())
+        self._transient_requeue_base_s: float = 10.0
+        self._max_node_transient_retries: int = 2
 
     @staticmethod
     def _read_source_slice(
@@ -784,8 +791,17 @@ class CyberneticScheduler:
         target_new_findings: int | None = None,
         reexplore_covered: bool = False,
         deadline_monotonic: float | None = None,
+        auto_recover_errors: bool = True,
     ) -> dict[str, Any]:
         """Drive the Active SLAM frontier via a continuous asyncio.Queue worker pool (zero batch barriers)."""
+        recovered_error_nodes = 0
+        if auto_recover_errors and not reexplore_covered:
+            recovered_error_nodes = self.db.reset_error_nodes(repo=repo_filter)
+            if recovered_error_nodes > 0:
+                logger.info(
+                    "[SELF-HEAL] Reset %d previously ERROR node(s) -> UNVISITED for automatic recovery",
+                    recovered_error_nodes,
+                )
         fetch_limit = max(max_nodes * 6, 120) if (max_nodes is not None and mode == "onsite") else max_nodes
         frontier = self.db.fetch_frontier_queue(
             status="UNVISITED",
@@ -922,6 +938,21 @@ class CyberneticScheduler:
         pool_seq = len(pending_pool)
         producer_done = False
         pool_cond = asyncio.Condition()
+        node_transient_retries: dict[str, int] = {}
+        max_node_retries = max(0, int(self._max_node_transient_retries))
+        outage_cooldown_until = 0.0
+        outage_streak = 0
+        transient_recoveries = 0
+
+        async def _wait_outage_cooldown() -> None:
+            while not stop_event.is_set():
+                now_m = time.monotonic()
+                if deadline_monotonic is not None and now_m >= deadline_monotonic:
+                    return
+                rem = outage_cooldown_until - now_m
+                if rem <= 0.0:
+                    return
+                await asyncio.sleep(min(0.5, rem))
 
         worker_count = max(1, min(self.cfg.budget.max_concurrency, max(1, min(max_audit_budget, len(pending_pool) + len(packs) * 2))))
         logger.info(
@@ -1012,12 +1043,16 @@ class CyberneticScheduler:
                     pool_cond.notify_all()
 
         async def _worker() -> None:
-            nonlocal processed, total_confirmed
+            nonlocal processed, total_confirmed, dispatched_deep, pool_seq
+            nonlocal outage_cooldown_until, outage_streak, transient_recoveries
             while True:
                 item = await _pop_next_eig()
                 if item is None:
                     return
                 node, skip_triage = item
+                if stop_event.is_set():
+                    continue
+                await _wait_outage_cooldown()
                 if stop_event.is_set():
                     continue
                 if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
@@ -1050,6 +1085,7 @@ class CyberneticScheduler:
                         control_action=ctrl_action,
                         telemetry_out=node_tel,
                     )
+                    outage_streak = 0
                     killed_cnt = node_tel.get("killed_fp", 0)
                     eig_tracker.record_outcome(
                         sid,
@@ -1069,11 +1105,14 @@ class CyberneticScheduler:
                         duration_s=time.monotonic() - t_node_start,
                     )
                     if surv and sid != ".":
+                        eig_delta = eig_tracker.priority_delta(sid)
+                        eig_tag = "EIG-BOOST" if eig_delta >= 0 else "EIG-UPDATE"
                         logger.info(
-                            "[EIG-BOOST] Shard %s yielded %d finding(s) -> live priority delta %+.1f",
+                            "[%s] Shard %s yielded %d finding(s) -> live priority delta %+.1f",
+                            eig_tag,
                             sid,
                             len(surv),
-                            eig_tracker.priority_delta(sid),
+                            eig_delta,
                         )
                     processed += 1
                     total_confirmed += len(surv)
@@ -1095,11 +1134,50 @@ class CyberneticScheduler:
                             pool_cond.notify_all()
                 except BudgetExceededError:
                     logger.warning("Stopping audit pool cleanly: budget ceiling reached.")
+                    self.db.delete_pending_findings_for_node(node.node_id)
                     self.db.update_node_status(node.node_id, "UNVISITED")
                     stop_event.set()
                     async with pool_cond:
                         pool_cond.notify_all()
                 except Exception as exc:  # noqa: BLE001
+                    self.db.delete_pending_findings_for_node(node.node_id)
+                    if is_transient_llm_exception(exc):
+                        outage_streak += 1
+                        now_m = time.monotonic()
+                        past_deadline = deadline_monotonic is not None and now_m >= deadline_monotonic
+                        retries_so_far = node_transient_retries.get(node.node_id, 0)
+                        if not past_deadline and retries_so_far < max_node_retries:
+                            attempt_no = retries_so_far + 1
+                            node_transient_retries[node.node_id] = attempt_no
+                            transient_recoveries += 1
+                            self.db.update_node_status(node.node_id, "UNVISITED")
+                            base_cool = max(0.0, float(self._transient_requeue_base_s))
+                            ra_hint = exc.retry_after_s if isinstance(exc, TransientLLMError) else 0.0
+                            cool_s = min(45.0, max(base_cool * outage_streak, ra_hint if base_cool > 0 else 0.0))
+                            if deadline_monotonic is not None:
+                                cool_s = min(cool_s, max(0.0, deadline_monotonic - now_m - 1.0))
+                            outage_cooldown_until = max(outage_cooldown_until, now_m + cool_s)
+                            async with pool_cond:
+                                dispatched_deep = max(0, dispatched_deep - 1)
+                                file_dispatched[node.file_path] = max(0, file_dispatched.get(node.file_path, 1) - 1)
+                                pending_pool.append((node, skip_triage, pool_seq))
+                                pool_seq += 1
+                                pool_cond.notify(1)
+                            logger.warning(
+                                "[SELF-HEAL] Transient 429/disconnect on %s (%s); requeued attempt %d/%d after %.1fs shared cooldown",
+                                node.node_id,
+                                exc,
+                                attempt_no,
+                                max_node_retries,
+                                cool_s,
+                            )
+                            continue
+                        if past_deadline:
+                            self.db.update_node_status(node.node_id, "UNVISITED")
+                            stop_event.set()
+                            async with pool_cond:
+                                pool_cond.notify_all()
+                            continue
                     logger.error("Worker error on %s: %s", node.node_id, exc)
                     self.db.update_node_status(node.node_id, "ERROR")
                 finally:
@@ -1205,6 +1283,8 @@ class CyberneticScheduler:
             "confirmed_findings": total_confirmed,
             "variant_nodes_audited": variant_nodes_audited,
             "variant_confirmed": variant_confirmed,
+            "recovered_error_nodes": recovered_error_nodes,
+            "transient_recoveries": transient_recoveries,
             "total_spend_usd": round(self.db.get_total_spend_usd(), 4),
             "coverage": self.db.get_coverage_summary(),
         }

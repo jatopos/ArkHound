@@ -397,6 +397,34 @@ class StateDB:
                 )
             self._conn.commit()
 
+    def reset_error_nodes(self, *, repo: str | None = None) -> int:
+        """Reset previously ERROR nodes back to UNVISITED (and clean their stale PENDING drafts) for self-healing."""
+        now = time.time()
+        with self._lock:
+            if repo:
+                err_rows = self._conn.execute(
+                    "SELECT node_id FROM surface_nodes WHERE status = 'ERROR' AND repo = ?",
+                    (repo,),
+                ).fetchall()
+            else:
+                err_rows = self._conn.execute(
+                    "SELECT node_id FROM surface_nodes WHERE status = 'ERROR'"
+                ).fetchall()
+            if not err_rows:
+                return 0
+            node_ids = [str(r["node_id"]) for r in err_rows]
+            placeholders = ",".join("?" for _ in node_ids)
+            self._conn.execute(
+                f"DELETE FROM findings WHERE falsify_verdict = 'PENDING' AND node_id IN ({placeholders})",
+                node_ids,
+            )
+            cur = self._conn.execute(
+                f"UPDATE surface_nodes SET status = 'UNVISITED', updated_at = ? WHERE node_id IN ({placeholders})",
+                [now, *node_ids],
+            )
+            self._conn.commit()
+            return cur.rowcount
+
     def get_surface_node(self, node_id: str) -> SurfaceNode | None:
         with self._lock:
             row = self._conn.execute(

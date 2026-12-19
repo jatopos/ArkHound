@@ -12,8 +12,10 @@ token usage, cached token ratio, USD cost, and latency into SQLite (`llm_telemet
 from __future__ import annotations
 
 import asyncio
+import email.utils
 import itertools
 import json
+import logging
 import random
 import threading
 import time
@@ -23,6 +25,8 @@ from urllib.parse import urlparse
 
 from arkhound.config import AppConfig, BudgetConfig, ModelTierConfig
 from arkhound.controller.state_db import StateDB
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -42,17 +46,173 @@ class BudgetExceededError(RuntimeError):
     """Raised when cumulative LLM spend reaches the configured hard ceiling."""
 
 
+class TransientLLMError(RuntimeError):
+    """Recoverable rate-limit (429/503/529) or stream/transport disconnect error."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        tier: int = 0,
+        status_code: int = 0,
+        is_rate_limit: bool = False,
+        is_disconnect: bool = False,
+        retry_after_s: float = 0.0,
+    ) -> None:
+        super().__init__(message)
+        self.tier = tier
+        self.status_code = status_code
+        self.is_rate_limit = is_rate_limit
+        self.is_disconnect = is_disconnect
+        self.retry_after_s = retry_after_s
+
+
+_TRANSIENT_EXC_NAMES: frozenset[str] = frozenset(
+    {
+        "TimeoutError",
+        "ConnectError",
+        "ConnectTimeout",
+        "ReadTimeout",
+        "WriteTimeout",
+        "PoolTimeout",
+        "ReadError",
+        "WriteError",
+        "CloseError",
+        "RemoteProtocolError",
+        "LocalProtocolError",
+        "NetworkError",
+        "TransportError",
+        "StreamError",
+        "ProxyError",
+        "ProtocolError",
+        "ConnectionResetError",
+        "ConnectionAbortedError",
+        "ConnectionRefusedError",
+        "BrokenPipeError",
+        "JSONDecodeError",
+    }
+)
+
+
+def parse_retry_after_seconds(resp_obj: Any, *, max_seconds: float = 60.0) -> float:
+    """Parse HTTP `Retry-After` (numeric seconds or RFC-7231 date) or rate-limit reset headers."""
+    headers = getattr(resp_obj, "headers", None)
+    if headers is None:
+        return 0.0
+    raw = (
+        headers.get("retry-after")
+        or headers.get("Retry-After")
+        or headers.get("x-ratelimit-reset-after")
+        or headers.get("X-RateLimit-Reset-After")
+    )
+    if not raw:
+        return 0.0
+    text = str(raw).strip()
+    try:
+        return max(0.0, min(max_seconds, float(text)))
+    except ValueError:
+        pass
+    try:
+        dt_val = email.utils.parsedate_to_datetime(text)
+        if dt_val is not None:
+            delta = dt_val.timestamp() - time.time()
+            return max(0.0, min(max_seconds, delta))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return 0.0
+
+
+def classify_transient_error(exc: Exception) -> tuple[bool, bool, bool, int, float]:
+    """Classify an LLM exception as `(is_transient, is_rate_limit, is_disconnect, status_code, retry_after_s)`."""
+    if isinstance(exc, TransientLLMError):
+        return True, exc.is_rate_limit, exc.is_disconnect, exc.status_code, exc.retry_after_s
+
+    resp_obj = getattr(exc, "response", None)
+    status = int(getattr(resp_obj, "status_code", 0) or 0)
+    retry_after = parse_retry_after_seconds(resp_obj) if resp_obj is not None else 0.0
+
+    if status in {420, 429, 503, 529}:
+        return True, True, False, status, retry_after
+    if status in {408, 500, 502, 504, 520, 521, 522, 523, 524}:
+        return True, False, True, status, retry_after
+
+    exc_name = type(exc).__name__
+    if (
+        isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError, json.JSONDecodeError))
+        or exc_name in _TRANSIENT_EXC_NAMES
+    ):
+        return True, False, True, status, retry_after
+
+    msg = str(exc).lower()
+    if any(
+        tok in msg
+        for tok in (
+            "429",
+            "rate limit",
+            "rate_limit",
+            "too many requests",
+            "overloaded",
+            "quota exceeded",
+            "throttl",
+            "1302",
+            "1305",
+            "并发",
+            "限流",
+            "频繁",
+        )
+    ):
+        return True, True, False, status or 429, retry_after
+    if any(
+        tok in msg
+        for tok in (
+            "server disconnected",
+            "connection reset",
+            "broken pipe",
+            "eof occurred",
+            "premature end",
+            "incomplete chunked",
+            "timed out",
+            "timeout",
+            "bad gateway",
+            "gateway timeout",
+            "service unavailable",
+            "temporarily unavailable",
+            "busy",
+        )
+    ):
+        return True, False, True, status, retry_after
+
+    return False, False, False, status, retry_after
+
+
+def is_transient_llm_exception(exc: Exception) -> bool:
+    """Return True if an exception represents a recoverable 429/5xx/stream-disconnect failure."""
+    if isinstance(exc, BudgetExceededError):
+        return False
+    is_trans, _, _, _, _ = classify_transient_error(exc)
+    return is_trans
+
+
 class VOIModelRouter:
-    """Cost-aware multi-tier LLM client with uncertainty-driven escalation decisions."""
+    """Cost-aware multi-tier LLM client with uncertainty-driven escalation and 429/stream self-healing."""
 
     def __init__(self, cfg: AppConfig, db: StateDB) -> None:
         self.cfg = cfg
         self.db = db
         self._key_cycles: dict[int, itertools.cycle[str]] = {}
         self._client: Any = None
+        self._client_reset_lock: asyncio.Lock | None = None
         self._pace_lock: asyncio.Lock | None = None
         self._last_dispatch_ts: float = 0.0
         self._rate_limit_until: float = 0.0
+        self._dynamic_interval_s: float = max(0.0, float(cfg.budget.dispatch_interval_s))
+        self._consecutive_ok: int = 0
+        self._consecutive_transient: int = 0
+        self._rate_limit_events: int = 0
+        self._disconnect_events: int = 0
+        self._client_resets: int = 0
+        self._tier_fallbacks: int = 0
+        self._backoff_scale: float = 1.0  # Test hook: scale sleep durations cleanly in unit tests
         self._audit_log_lock = threading.Lock()
 
     def _append_llm_audit_log(self, event: dict[str, Any]) -> None:
@@ -72,15 +232,55 @@ class VOIModelRouter:
             self._pace_lock = asyncio.Lock()
         return self._pace_lock
 
+    def _get_client_reset_lock(self) -> asyncio.Lock:
+        if self._client_reset_lock is None:
+            self._client_reset_lock = asyncio.Lock()
+        return self._client_reset_lock
+
+    def get_health_snapshot(self) -> dict[str, Any]:
+        """Return live self-healing telemetry (429 hits, stream disconnects, pool resets, tier fallbacks)."""
+        return {
+            "dynamic_interval_s": round(self._dynamic_interval_s, 3),
+            "consecutive_transient": self._consecutive_transient,
+            "rate_limit_events": self._rate_limit_events,
+            "disconnect_events": self._disconnect_events,
+            "client_resets": self._client_resets,
+            "tier_fallbacks": self._tier_fallbacks,
+        }
+
     async def _wait_pacing_slot(self, min_interval_s: float | None = None) -> None:
-        """Stagger concurrent dispatches and honor shared 429 cooldowns to avoid thundering-herd rate limits."""
-        interval = self.cfg.budget.dispatch_interval_s if min_interval_s is None else min_interval_s
+        """Stagger concurrent dispatches and honor AIMD + shared 429 cooldowns to prevent thundering herds."""
+        base_interval = self.cfg.budget.dispatch_interval_s if min_interval_s is None else min_interval_s
+        interval = max(0.0, base_interval, self._dynamic_interval_s) * self._backoff_scale
         async with self._get_pace_lock():
             now = time.monotonic()
-            target_ts = max(self._rate_limit_until, self._last_dispatch_ts + max(0.0, interval))
+            target_ts = max(self._rate_limit_until, self._last_dispatch_ts + interval)
             if target_ts > now:
                 await asyncio.sleep(target_ts - now)
             self._last_dispatch_ts = time.monotonic()
+
+    def _record_success_health(self) -> None:
+        """Additive recovery: smoothly tighten dispatch pacing once calls stabilize."""
+        self._consecutive_transient = 0
+        self._consecutive_ok += 1
+        base = max(0.0, float(self.cfg.budget.dispatch_interval_s))
+        if self._consecutive_ok >= 3 and self._dynamic_interval_s > base:
+            self._dynamic_interval_s = max(base, self._dynamic_interval_s * 0.75)
+            self._consecutive_ok = 0
+
+    def _record_transient_health(self, *, is_rate_limit: bool, shared_cooldown_s: float) -> None:
+        """Multiplicative backoff: widen AIMD dispatch interval and pause peer workers together."""
+        self._consecutive_ok = 0
+        self._consecutive_transient += 1
+        if is_rate_limit:
+            self._rate_limit_events += 1
+            self._dynamic_interval_s = min(6.0, max(0.6, max(self._dynamic_interval_s, 0.4) * 1.65))
+        else:
+            self._disconnect_events += 1
+            self._dynamic_interval_s = min(4.0, max(0.4, max(self._dynamic_interval_s, 0.3) * 1.35))
+        scaled_cool = max(0.0, shared_cooldown_s * self._backoff_scale)
+        if scaled_cool > 0.0:
+            self._rate_limit_until = max(self._rate_limit_until, time.monotonic() + scaled_cool)
 
     def _get_client(self) -> Any:
         if self._client is None:
@@ -92,6 +292,18 @@ class VOIModelRouter:
                 limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
             )
         return self._client
+
+    async def _reset_client(self) -> None:
+        """Recycle the httpx AsyncClient pool after stream/TCP disconnects to drop broken keep-alive sockets."""
+        async with self._get_client_reset_lock():
+            old = self._client
+            self._client = None
+            if old is not None:
+                self._client_resets += 1
+                try:
+                    await old.aclose()
+                except Exception:  # noqa: BLE001
+                    pass
 
     async def aclose(self) -> None:
         if self._client is not None:
@@ -138,6 +350,30 @@ class VOIModelRouter:
             return True
         return budget.escalate_confidence_min <= confidence <= budget.escalate_confidence_max
 
+    def _fallback_tiers_for(self, primary_tier: int) -> list[int]:
+        """Return distinct alternate tiers whose `(provider, base_url, model)` differs and has valid API keys."""
+        if primary_tier == 3:
+            order = [2, 1]
+        elif primary_tier == 2:
+            order = [3, 1]
+        else:
+            order = [2, 3]
+        primary_cfg = self.cfg.get_tier_config(primary_tier)
+        seen_sigs: set[tuple[str, str, str]] = {
+            (primary_cfg.provider, primary_cfg.base_url.rstrip("/"), primary_cfg.model)
+        }
+        out: list[int] = []
+        for cand in order:
+            c_cfg = self.cfg.get_tier_config(cand)
+            sig = (c_cfg.provider, c_cfg.base_url.rstrip("/"), c_cfg.model)
+            if sig in seen_sigs:
+                continue
+            if not c_cfg.resolve_api_keys():
+                continue
+            seen_sigs.add(sig)
+            out.append(cand)
+        return out
+
     async def complete(
         self,
         *,
@@ -151,6 +387,7 @@ class VOIModelRouter:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | None = None,
         max_retries: int = 3,
+        allow_tier_fallback: bool = True,
     ) -> LLMResponse:
         if self.db.get_total_spend_usd() >= self.cfg.budget.max_total_usd:
             cur = self.cfg.budget.budget_currency
@@ -158,10 +395,79 @@ class VOIModelRouter:
                 f"Configured budget ceiling ({self.cfg.budget.max_total_usd:.2f} {cur}) reached."
             )
 
+        try:
+            return await self._complete_single_tier(
+                tier=tier,
+                system_prompt=system_prompt,
+                cached_prefix=cached_prefix,
+                messages=messages,
+                worker_session=worker_session,
+                pattern=pattern,
+                repo=repo,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_retries=max_retries,
+            )
+        except TransientLLMError as primary_exc:
+            if not allow_tier_fallback:
+                raise
+            primary_cfg = self.cfg.get_tier_config(tier)
+            last_exc: TransientLLMError = primary_exc
+            for fb_tier in self._fallback_tiers_for(tier):
+                fb_cfg = self.cfg.get_tier_config(fb_tier)
+                self._tier_fallbacks += 1
+                logger.warning(
+                    "[ROUTER-FALLBACK] Tier %d (%s) hit transient exhaustion (%s); auto-falling back to Tier %d (%s)",
+                    tier,
+                    primary_cfg.model,
+                    primary_exc,
+                    fb_tier,
+                    fb_cfg.model,
+                )
+                try:
+                    return await self._complete_single_tier(
+                        tier=fb_tier,
+                        system_prompt=system_prompt,
+                        cached_prefix=cached_prefix,
+                        messages=messages,
+                        worker_session=worker_session,
+                        pattern=pattern,
+                        repo=repo,
+                        tools=tools,
+                        tool_choice=tool_choice,
+                        max_retries=max(2, min(max_retries, 3)),
+                        max_rate_limit_retries=4,
+                        max_transport_retries=3,
+                    )
+                except TransientLLMError as fb_exc:
+                    last_exc = fb_exc
+                    continue
+            raise last_exc
+
+    async def _complete_single_tier(
+        self,
+        *,
+        tier: int,
+        system_prompt: str,
+        cached_prefix: str,
+        messages: list[dict[str, Any]],
+        worker_session: str,
+        pattern: str,
+        repo: str,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
+        max_retries: int = 3,
+        max_rate_limit_retries: int = 10,
+        max_transport_retries: int = 6,
+    ) -> LLMResponse:
         tier_cfg = self.cfg.get_tier_config(tier)
         last_exc: Exception | None = None
+        last_status = 0
+        last_is_rl = False
+        last_is_disc = False
+        last_ra = 0.0
         rate_limit_hits = 0
-        max_rate_limit_retries = 8
+        transport_hits = 0
         error_attempts = 0
         hard_timeout = max(15.0, float(tier_cfg.timeout_s) + 10.0)
 
@@ -202,6 +508,7 @@ class VOIModelRouter:
                         ),
                         timeout=hard_timeout,
                     )
+                self._record_success_health()
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 cost = self.compute_cost(tier_cfg, in_tok, cache_tok, out_tok)
                 self.db.record_llm_call(
@@ -248,36 +555,79 @@ class VOIModelRouter:
                     latency_ms=latency_ms,
                     tool_calls=parsed_tools,
                 )
-            except (BudgetExceededError, RuntimeError):
+            except (BudgetExceededError, TransientLLMError):
+                raise
+            except RuntimeError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                resp_obj = getattr(exc, "response", None)
-                status = int(getattr(resp_obj, "status_code", 0) or 0)
+                is_trans, is_rl, is_disc, status, retry_after = classify_transient_error(exc)
                 if status in {401, 402, 403}:
                     raise BudgetExceededError(
                         f"Tier {tier} ({tier_cfg.model}) halted cleanly on HTTP {status}: {exc}"
                     ) from exc
                 last_exc = exc
-                if status in {429, 503, 529} and rate_limit_hits < max_rate_limit_retries:
+                last_status = status
+                last_is_rl = is_rl
+                last_is_disc = is_disc
+                last_ra = retry_after
+
+                if is_rl and rate_limit_hits < max_rate_limit_retries:
                     rate_limit_hits += 1
-                    retry_after = 0.0
-                    headers = getattr(resp_obj, "headers", None)
-                    if headers is not None:
-                        ra_raw = headers.get("retry-after") or headers.get("Retry-After")
-                        try:
-                            retry_after = float(ra_raw) if ra_raw else 0.0
-                        except ValueError:
-                            retry_after = 0.0
-                    backoff = max(retry_after, min(25.0, 1.5 * (1.8 ** (rate_limit_hits - 1)))) + random.uniform(
-                        0.3, 1.2
+                    base_backoff = min(35.0, 2.0 * (1.85 ** (rate_limit_hits - 1)))
+                    backoff = max(retry_after, base_backoff) + random.uniform(0.3, 1.4)
+                    shared_cool = min(30.0, max(retry_after, backoff * 0.75))
+                    self._record_transient_health(is_rate_limit=True, shared_cooldown_s=shared_cool)
+                    logger.warning(
+                        "[ROUTER-HEAL] Tier %d (%s) HTTP %d rate-limit #%d/%d; sleeping %.1fs (shared cooldown %.1fs, pace %.2fs)",
+                        tier,
+                        tier_cfg.model,
+                        status or 429,
+                        rate_limit_hits,
+                        max_rate_limit_retries,
+                        backoff * self._backoff_scale,
+                        shared_cool * self._backoff_scale,
+                        self._dynamic_interval_s,
                     )
-                    self._rate_limit_until = max(self._rate_limit_until, time.monotonic() + min(backoff, 4.0))
-                    await asyncio.sleep(backoff)
+                    await asyncio.sleep(backoff * self._backoff_scale)
                     continue
+
+                if is_disc and transport_hits < max_transport_retries:
+                    transport_hits += 1
+                    # Recycle broken keep-alive connections immediately so the retry opens a clean socket
+                    await self._reset_client()
+                    backoff = min(30.0, 2.0 * (1.8 ** (transport_hits - 1))) + random.uniform(0.25, 1.0)
+                    shared_cool = min(15.0, backoff * 0.6)
+                    self._record_transient_health(is_rate_limit=False, shared_cooldown_s=shared_cool)
+                    logger.warning(
+                        "[ROUTER-HEAL] Tier %d (%s) stream/transport disconnect #%d/%d (%s); reset pool & sleeping %.1fs",
+                        tier,
+                        tier_cfg.model,
+                        transport_hits,
+                        max_transport_retries,
+                        f"{type(exc).__name__}: {exc}",
+                        backoff * self._backoff_scale,
+                    )
+                    await asyncio.sleep(backoff * self._backoff_scale)
+                    continue
+
+                if is_trans:
+                    # Exhausted dedicated transient retry budget; break immediately to allow tier fallback or scheduler requeue
+                    break
+
                 error_attempts += 1
-                await asyncio.sleep(min(20.0, 2.0 * (2 ** (error_attempts - 1))))
+                await asyncio.sleep(min(20.0, 2.0 * (2 ** (error_attempts - 1))) * self._backoff_scale)
 
         err_detail = f"{type(last_exc).__name__}: {last_exc}" if last_exc is not None else "unknown error"
+        if last_is_rl or last_is_disc:
+            raise TransientLLMError(
+                f"Tier {tier} ({tier_cfg.model}) transient stream/rate-limit failure "
+                f"(rl_retries={rate_limit_hits}, transport_retries={transport_hits}): {err_detail}",
+                tier=tier,
+                status_code=last_status,
+                is_rate_limit=last_is_rl,
+                is_disconnect=last_is_disc,
+                retry_after_s=last_ra,
+            )
         raise RuntimeError(f"Tier {tier} ({tier_cfg.model}) failed after {max_retries} attempts: {err_detail}")
 
     async def _call_openai_compat(
@@ -315,6 +665,8 @@ class VOIModelRouter:
         )
         resp.raise_for_status()
         data = resp.json()
+        if isinstance(data, dict) and data.get("error") and not data.get("choices"):
+            raise ValueError(f"Gateway error payload: {json.dumps(data['error'], ensure_ascii=False)[:400]}")
         msg = data["choices"][0]["message"]
         text = str(msg.get("content") or "")
         if not text and msg.get("reasoning_content"):
@@ -547,6 +899,8 @@ class VOIModelRouter:
             )
         resp.raise_for_status()
         data = resp.json()
+        if isinstance(data, dict) and data.get("error") and not data.get("content"):
+            raise ValueError(f"Gateway error payload: {json.dumps(data['error'], ensure_ascii=False)[:400]}")
         blocks = data.get("content") or []
         parts = [str(b.get("text") or "") for b in blocks if b.get("type") == "text"]
         text = "\n".join(p for p in parts if p)
