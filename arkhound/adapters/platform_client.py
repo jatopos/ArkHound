@@ -271,6 +271,7 @@ def compact_challenge(payload: Any) -> dict[str, Any]:
         "currentLevel": payload.get("currentLevel"),
         "activeTrackId": payload.get("activeTrackId"),
         "cooldown": payload.get("cooldown"),
+        "submissionControl": payload.get("submissionControl"),
         "challengeLock": lock,
         "tracks": tracks,
         "visibleFlags": visible_flags,
@@ -549,6 +550,26 @@ class CompetitionPlatformClient:
         cooldown = challenge_state.get("cooldown")
         if isinstance(cooldown, dict) and _parse_timestamp_is_future(cooldown.get("cooldownUntil")):
             return False, f"Challenge is in cooldown until {cooldown.get('cooldownUntil')}"
+
+        sub_ctrl = challenge_state.get("submissionControl")
+        if isinstance(sub_ctrl, dict):
+            sc_cd = sub_ctrl.get("cooldown")
+            if isinstance(sc_cd, dict) and _parse_timestamp_is_future(sc_cd.get("cooldownUntil")):
+                return False, f"Challenge is in cooldown until {sc_cd.get('cooldownUntil')}"
+            for scope_key, label in (
+                ("gameDailyTeam", "Game daily team submission quota"),
+                ("challengeDailyTeam", "Challenge daily team submission quota"),
+                ("challengeTotalTeam", "Challenge total cumulative team submission quota"),
+            ):
+                bucket = sub_ctrl.get(scope_key)
+                if isinstance(bucket, dict) and (
+                    bucket.get("exceeded")
+                    or (not bucket.get("unlimited") and bucket.get("remaining") is not None and int(bucket["remaining"]) <= 0)
+                ):
+                    return (
+                        False,
+                        f"{label} exhausted ({bucket.get('used')}/{bucket.get('limit')}, resetsAt={bucket.get('resetsAt')})",
+                    )
 
         if challenge_state.get("challengeLocked"):
             return False, f"Challenge is locked (unlocksAt={challenge_state.get('unlocksAt')})"
