@@ -1,0 +1,54 @@
+# ArkHound Unattended Onsite Finals Docker Image (x86_64 / Ubuntu 24.04 host compatible)
+# Base image `python:3.12-slim` is pre-pulled offline on the official contest VM!
+ARG BASE_IMAGE=python:3.12-slim
+FROM ${BASE_IMAGE}
+
+ARG APT_MIRROR=""
+ARG PIP_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple"
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    ARKHOUND_OFFLINE_MODE=1 \
+    ARKHOUND_DISABLE_AUTO_GIT_HYDRATE=1 \
+    TZ=Asia/Shanghai
+
+# Install required native CLI tools (git, ripgrep, openssl, zstd, tar, ca-certificates, tzdata)
+RUN set -eux; \
+    if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i "s|http://deb.debian.org/debian|${APT_MIRROR}|g; s|http://deb.debian.org/debian-security|${APT_MIRROR}-security|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        git \
+        openssl \
+        ripgrep \
+        tar \
+        tzdata \
+        zstd; \
+    rm -rf /var/lib/apt/lists/*; \
+    # Prevent git "dubious ownership" errors when inspecting host-extracted OpenHarmony repos & .repo symlinks
+    git config --system --add safe.directory '*'
+
+WORKDIR /opt/arkhound
+
+# Copy minimal package metadata & source (secrets/configs excluded by .dockerignore)
+COPY pyproject.toml README.md LICENSE ./
+COPY arkhound ./arkhound
+COPY tests ./tests
+COPY config.onsite.example.yaml config.pretest.example.yaml config.final-test.example.yaml ./
+
+# Install pure-Python ArkHound CLI core (3 lightweight deps: cryptography, httpx, pyyaml)
+RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" --trusted-host pypi.tuna.tsinghua.edu.cn .
+
+# Verify CLI entrypoint & bundled tools exist inside image
+RUN arkhound --help >/dev/null \
+    && git --version \
+    && rg --version \
+    && openssl version \
+    && zstd --version
+
+ENTRYPOINT ["arkhound"]
+CMD ["--help"]

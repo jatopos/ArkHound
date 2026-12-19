@@ -1,0 +1,72 @@
+# ArkHound Official Finals Unattended Docker Compose (OpenHarmony CTF 2026-12-20, game_id=7)
+#
+# Usage on the official contest VM (ohctf):
+#   1. Place `config.onsite.yaml` and `.env` (ONSITE_LLM_API_KEY=...) in ~/ArkHound/
+#   2. Build (during debug window) OR load prebuilt tar.gz:
+#        docker compose -f deploy/docker-compose.onsite.yml build
+#   3. Run 4-item selftest:
+#        docker compose -f deploy/docker-compose.onsite.yml run --rm arkhound-onsite \
+#          -c /home/ohctf/ArkHound/config.onsite.yaml onsite-selftest \
+#          --game-id 7 --demo-archive /home/ohctf/demo.tar.zst.enc \
+#          --test-repo-dir /home/ohctf/openharmony_target_test
+#   4. Launch unattended before 09:00 kickoff (polls notice for decrypt key, auto-decrypts, runs all 11 challenges):
+#        docker compose -f deploy/docker-compose.onsite.yml up -d
+#        docker logs -f arkhound-onsite
+
+services:
+  arkhound-onsite:
+    image: arkhound-onsite:latest
+    container_name: arkhound-onsite
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.onsite
+      args:
+        APT_MIRROR: "${APT_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/debian}"
+        PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+    network_mode: host
+    # Run as host `ohctf` UID/GID so decrypted source, SQLite state.db, and audit logs stay ohctf-owned
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    working_dir: /home/ohctf/ArkHound
+    env_file:
+      - ../.env
+    environment:
+      HOME: /home/ohctf
+      PYTHONUNBUFFERED: "1"
+      ARKHOUND_OFFLINE_MODE: "1"
+      ARKHOUND_DISABLE_AUTO_GIT_HYDRATE: "1"
+      OHCTF_SESSION_FILE: /home/ohctf/.ohctf_session.json
+      OHCTF_NO_PROXY: "1"
+    volumes:
+      # Same-path bind mount preserves `.repo/` relative `.git` symlinks inside ~/openharmony_target!
+      - /home/ohctf:/home/ohctf
+    # Hard 13 GiB memory guard on 16 GiB RAM + 4 GiB Swap contest VM
+    mem_limit: 13g
+    memswap_limit: 15g
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+    command:
+      - -c
+      - /home/ohctf/ArkHound/config.onsite.yaml
+      - onsite-run
+      - --archive
+      - /home/ohctf/target.tar.zst.enc
+      - --sha256-file
+      - /home/ohctf/target.tar.zst.enc.sha256
+      - --output-dir
+      - /home/ohctf/openharmony_target
+      - --zstd-threads
+      - "0"
+      - --concurrency
+      - "8"
+      - --max-nodes
+      - "65"
+      - --max-waves
+      - "3"
+      - --parallel-challenges
+      - "2"
+      - --allow-cooldown
+      - --live

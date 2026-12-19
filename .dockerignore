@@ -1,0 +1,27 @@
+# Never bake secrets, local configs, runtime state, virtualenvs, or frontend artifacts into the image!
+.git/
+.gitignore
+.env
+*.env
+config.yaml
+config.onsite.yaml
+config.pretest.yaml
+config.final-test.yaml
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.db
+*.db-wal
+*.db-shm
+runs/
+logs/
+exports/
+ohos_src/
+frontend/
+docs/
+*.pptx
+*.pdf
+*.zip
+*.tar.gz
+.DS_Store

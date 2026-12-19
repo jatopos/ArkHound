@@ -1,0 +1,47 @@
+# ArkHound Pre-Finals Test Contest Docker Compose (game_id=6, ~/openharmony_target_test)
+#
+# Dry-run test:
+#   docker compose -f deploy/docker-compose.pretest.yml run --rm arkhound-pretest
+# Live submission test on pretest game #6:
+#   docker compose -f deploy/docker-compose.pretest.yml run --rm arkhound-pretest \
+#     -c /home/ohctf/ArkHound/config.pretest.yaml compete-all \
+#     --game-id 6 --max-nodes 45 --concurrency 6 --parallel-challenges 2 --allow-cooldown --live
+
+services:
+  arkhound-pretest:
+    image: arkhound-onsite:latest
+    container_name: arkhound-pretest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.onsite
+      args:
+        APT_MIRROR: "${APT_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/debian}"
+        PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
+    network_mode: host
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    working_dir: /home/ohctf/ArkHound
+    env_file:
+      - ../.env
+    environment:
+      HOME: /home/ohctf
+      PYTHONUNBUFFERED: "1"
+      ARKHOUND_OFFLINE_MODE: "1"
+      ARKHOUND_DISABLE_AUTO_GIT_HYDRATE: "1"
+      OHCTF_SESSION_FILE: /home/ohctf/.ohctf_session.json
+      OHCTF_NO_PROXY: "1"
+    volumes:
+      - /home/ohctf:/home/ohctf
+    mem_limit: 13g
+    memswap_limit: 15g
+    command:
+      - -c
+      - /home/ohctf/ArkHound/config.pretest.yaml
+      - compete-all
+      - --game-id
+      - "6"
+      - --max-nodes
+      - "35"
+      - --concurrency
+      - "6"
+      - --parallel-challenges
+      - "2"
