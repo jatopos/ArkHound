@@ -21,15 +21,15 @@ repos: []
 models:
   tier1:
     provider: "openai_compat"
-    model: "glm-5.3"
+    model: "deepseek-v4.1-flash-1214"
     base_url: "http://openharmonyctf.tsinghua.edu.cn/v1"
     api_key_envs: ["ONSITE_LLM_API_KEY", "LLM_GATEWAY_API_KEY", "OPENAI_API_KEY"]
-    input_cost_per_1m: 8.0
-    cached_input_cost_per_1m: 2.0
-    output_cost_per_1m: 28.0
-    max_tokens: 8192
+    input_cost_per_1m: 1.0
+    cached_input_cost_per_1m: 0.02
+    output_cost_per_1m: 4.0
+    max_tokens: 4096
     temperature: 0.1
-    timeout_s: 150.0
+    timeout_s: 120.0
     thinking: "disabled"
     supports_prompt_cache: true
     supports_tool_choice_none: false
@@ -49,15 +49,15 @@ models:
     supports_tool_choice_none: false
   tier3:
     provider: "openai_compat"
-    model: "deepseek-v4-pro-0813"
+    model: "deepseek-v4.1-flash-1214"
     base_url: "http://openharmonyctf.tsinghua.edu.cn/v1"
     api_key_envs: ["ONSITE_LLM_API_KEY", "LLM_GATEWAY_API_KEY", "OPENAI_API_KEY"]
-    input_cost_per_1m: 4.5
-    cached_input_cost_per_1m: 0.45
-    output_cost_per_1m: 13.5
+    input_cost_per_1m: 1.0
+    cached_input_cost_per_1m: 0.02
+    output_cost_per_1m: 4.0
     max_tokens: 8192
     temperature: 0.0
-    timeout_s: 150.0
+    timeout_s: 120.0
     thinking: "disabled"
     supports_prompt_cache: true
     supports_tool_choice_none: false

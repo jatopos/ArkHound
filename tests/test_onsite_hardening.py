@@ -1206,8 +1206,9 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
         self.assertTrue(cfg.offline_mode)
         self.assertEqual(cfg.budget.budget_currency, "CNY")
         self.assertEqual(cfg.budget.max_concurrency, 8)
-        self.assertEqual(cfg.tier1.model, "glm-5.3")
-        self.assertEqual(cfg.tier3.model, "deepseek-v4-pro-0813")
+        self.assertEqual(cfg.tier1.model, "deepseek-v4.1-flash-1214")
+        self.assertEqual(cfg.tier2.model, "glm-5.3")
+        self.assertEqual(cfg.tier3.model, "deepseek-v4.1-flash-1214")
         self.assertAlmostEqual(cfg.platform.min_submit_confidence, 0.65)
         # Tilde paths in example YAML must be expanded to real home paths
         self.assertFalse(str(cfg.ohos_source_root).startswith("~"))
@@ -2091,12 +2092,14 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
             repo_root = Path(__file__).resolve().parents[1]
             onsite_cfg = load_config(repo_root / "config.onsite.example.yaml")
             self.assertEqual(onsite_cfg.platform.game_id, 7)
-            self.assertEqual(onsite_cfg.tier1.model, "glm-5.3")
-            self.assertEqual(onsite_cfg.tier3.model, "deepseek-v4-pro-0813")
+            self.assertEqual(onsite_cfg.tier1.model, "deepseek-v4.1-flash-1214")
+            self.assertEqual(onsite_cfg.tier2.model, "glm-5.3")
+            self.assertEqual(onsite_cfg.tier3.model, "deepseek-v4.1-flash-1214")
             self.assertEqual(onsite_cfg.budget.max_total_usd, 2850.0)
             pretest_cfg = load_config(repo_root / "config.pretest.example.yaml")
             self.assertEqual(pretest_cfg.platform.game_id, 6)
-            self.assertEqual(pretest_cfg.tier3.model, "deepseek-v4-pro-0813")
+            self.assertEqual(pretest_cfg.tier2.model, "glm-5.3")
+            self.assertEqual(pretest_cfg.tier3.model, "deepseek-v4.1-flash-1214")
 
     def test_in_function_anchor_backtrack_and_observer_patch_line(self) -> None:
         """Zero-token static backtrack resolves upstream origin without crossing function boundaries."""
