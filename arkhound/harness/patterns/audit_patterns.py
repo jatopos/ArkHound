@@ -350,7 +350,7 @@ Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{jso
 {json.dumps(prior_evidence[-8:], ensure_ascii=False, indent=2)}
 ```
 
-### Deep Investigation Strategy (Hard Bugs Only)
+### Deep Investigation Strategy (Hard Bugs Only — CLEAR Causal Chain + ObliVul)
 1. Follow EVERY unresolved hypothesis above across 2-4 hops (callers, callees, helper classes, headers, state transitions, error paths, and cross-function contracts).
 2. Actively use deterministic verification tools to prove or refute subtle invariants:
    - `trace_call_chain` to verify full caller reachability and whether ALL callers truly guard the inputs.
@@ -358,9 +358,10 @@ Archetype: `{node.archetype}` | Symbol: `{node.symbol}` | SELinux callers: `{jso
    - `verify_bounds_math` to mathematically check signed/unsigned conversions, negative offsets, `stride*height` overflows, and off-by-one bounds under exact C two's-complement semantics.
 3. Look beyond superficial syntax sinks for **hard** vulnerability classes:
    - Cross-function contract mismatches (validator allows negative/oversized/mismatched state that callee assumes is bounded).
+   - Uninitialized memory / partial-read / missing-index bugs (e.g., `malloc` without zeroing + short `fread`/`read` ignored, loop missing `[i]` index).
    - State-machine / lifecycle / re-entrancy / TOCTOU / async callback UAF bugs.
-   - Permission/gate bypasses (OR-logic fallthrough, legacy API-version compat shims, confused-deputy UID/FD spoofing).
-4. Report ONLY mathematically/structurally verified defects with exact `trigger_line` and `root_predicate`. If disproved, return `CLEAN`.
+   - Permission/gate bypasses (OR-logic fallthrough, legacy API-version compat shims, missing UID/URI ownership checks, confused-deputy FD spoofing).
+4. **CLEAR Causal Chain Requirement**: For every reported finding, verify all 4 links with exact `file:line`: `Entrypoint -> Precondition -> Root Cause -> Sink/Impact`, and construct a minimal concrete triggering state/input. Report ONLY medium/high/critical structurally verified defects (never `LOW`/defensive nits). If disproved, return `CLEAN`.
 5. {ZH_OUTPUT_RULE}
 
 Return ONLY one ```json``` block:
@@ -430,31 +431,40 @@ def build_falsifier_task(
         if concise
         else ""
     )
-    return f"""## Task: Cold-Start Independent Adversarial Falsification (Disprove First)
-You have NO prior conversation context. Your primary job is to **disprove** the candidate finding
-below and eliminate false positives, nonexistent flaws, or Trap answers.
+    # Anti-conformity ("Conformity Breaks Conformal"): pass the minimal objective predicate/claim rather than
+    # long persuasive prose from the upstream auditor so the falsifier verifies independently from source.
+    claim_summary = (finding.root_predicate or "").strip() or str(finding.root_cause or "").strip()
+    if len(claim_summary) > 320:
+        claim_summary = claim_summary[:317] + "..."
+    return f"""## Task: Cold-Start Independent Adversarial Falsification (ObliVul Counterfactual + Disprove First)
+You have NO prior conversation context and MUST ignore any upstream auditor confidence. Your primary job is to
+**independently disprove** the candidate claim below from source code and eliminate false positives, low-severity
+defensive nits, or Trap answers.
 
-### Candidate Under Review
+### Candidate Under Review (Minimal Objective Claim Only)
 - finding_id: `{finding.finding_id}`
 - repo: `{finding.repo}` (archetype: `{archetype}`)
 - target location: `{finding.file_path}:{finding.trigger_line}`
-- title: `{finding.title}`
-- claimed root cause: `{finding.root_cause}`
 - claimed CWE: `{finding.cwe_id}`
+- objective claim to test: `{claim_summary}`
 - SELinux callers on entry SA: `{selinux_info}`
 {src_section}
-### Mandatory Verification Steps (use deterministic verification tools directly)
+### Mandatory Verification Steps (ObliVul Bidirectional Counterfactual + CLEAR Causal Chain)
 1. Confirm `{finding.file_path}:{finding.trigger_line}` exists and matches the claimed code. Calibrate `verified_trigger_line` strictly to the exact faulting sink line (deref/copy/cast/index for memory bugs, or first unguarded sink / check-insertion line for missing-check bugs — never a blank line, comment, or earlier declaration).
 {step2}
 3. Deterministically verify constants, guards, and math before deciding:
    - Use `trace_call_chain` to check multi-hop callers and hidden upstream permission/bounds guards.
    - Use `resolve_constant_or_type` for any macro/const/struct size involved in the claim.
    - For integer overflow, signed/unsigned wrap, negative index/offset, or buffer-size mismatch claims, call `verify_bounds_math` with concrete witness values to mathematically prove whether ALL branch guards and the overflow/OOB condition hold simultaneously (reject as `KILLED_FP` if no witness can satisfy both guards and fault!).
-4. Decide strictly among three verdicts:
-   - `KILLED_FP`: Found a concrete guard, unreachable dead code, impossible math constraint, or mistaken assumption with no real defect in this function.
-   - `SURVIVED`: Attempted disproof failed; a concrete reachable defect is verified in baseline source. (Note: if the initial candidate misstated the direction/CWE — e.g., write-side OOB instead of read-side OOB, or pointed to an adjacent line in the same function — do NOT discard a genuine reachable defect as `KILLED_FP`; mark it `SURVIVED` and correct `verified_trigger_line`, `verified_cwe_id`, and `refined_root_predicate`!)
+4. **ObliVul Bidirectional Counterfactual Validation (MANDATORY)**:
+   - **(a) Forward Counterfactual Witness**: Construct ONE concrete minimal triggering input/state (exact integer sizes, string bytes, count, or thread interleaving) that satisfies EVERY preceding guard and still triggers the fault. Check C/C++ standard library semantics literally (e.g., `strcmp("", s)` only inspects `s[0]`, so if `size >= 1` no OOB read witness exists -> `KILLED_FP`!).
+   - **(b) Reverse Counterfactual Guard Necessity**: Ask whether existing upstream/local guards (e.g., `IsInvalidLength`, `memcpy_s` bounds, `CmCheckBlob`, permission checks) ALREADY satisfy the safety obligation on all reachable paths. If harm only occurs when hypothetically deleting an existing guard, mark `KILLED_FP`.
+   - **(c) CLEAR 4-Link Causal Chain & Severity Gate**: Verify `Entrypoint -> Precondition -> Root Cause -> Sink/Impact`. Reject purely defensive recommendations, bounded pre-auth allocations, theoretical/unexploitable nits, or `LOW` severity findings as `KILLED_FP` (do NOT mark `LOW` findings as `SURVIVED`).
+5. Decide strictly among three verdicts:
+   - `KILLED_FP`: Found a concrete guard, impossible witness, unreachable dead code, or `LOW`/defensive non-vulnerability.
+   - `SURVIVED`: Attempted disproof failed; a concrete reachable MEDIUM/HIGH/CRITICAL defect with a valid `concrete_witness` and `causal_chain` is verified in baseline source. (If the initial candidate misstated the direction/CWE or pointed to an adjacent line in the same function, mark `SURVIVED` and correct `verified_trigger_line`, `verified_cwe_id`, and `refined_root_predicate`.)
    - `NEEDS_CONTEXT`: External component/header outside this repo is required to decide.
-5. {ZH_OUTPUT_RULE}{concise_note}
+6. {ZH_OUTPUT_RULE}{concise_note}
 
 Return ONLY one ```json``` block:
 ```json
@@ -464,6 +474,8 @@ Return ONLY one ```json``` block:
   "verified_trigger_line": {finding.trigger_line},
   "verified_cwe_id": "{finding.cwe_id or 'CWE-0'}",
   "verified_severity": "{finding.severity_est}",
+  "concrete_witness": "最小触发输入/状态（如 certsCount=2 时 (*retObj)[1].uri 未初始化；若已证伪则填空串）",
+  "causal_chain": ["Entrypoint@file:line", "Precondition@file:line", "RootCause@file:line", "SinkImpact@file:line"],
   "disproof_or_proof_evidence": ["file:line: 简体中文事实依据"],
   "reason": "简洁专业的简体中文反证结论",
   "refined_root_predicate": "precise boolean condition of the flaw for git bisect"{remed_field}

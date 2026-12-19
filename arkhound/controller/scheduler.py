@@ -46,6 +46,7 @@ from arkhound.infra.git_archaeology import (
 from arkhound.infra.info_theory import (
     OnlineShardEntropyTracker,
     code_structural_entropy,
+    compute_beacon_optimal_stopping,
     compute_disagreement_jsd,
     ib_compress_source_slice,
 )
@@ -57,6 +58,49 @@ from arkhound.infra.trust_slam.repo_sharding import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+_DEFENSIVE_NON_BUG_PHRASES: tuple[str, ...] = (
+    "非实际漏洞",
+    "不构成可利用缺陷",
+    "低风险提示",
+    "防御性疑点",
+    "理论性 low",
+    "风险但已有上限",
+    "not exploitable",
+    "informational only",
+    "defensive nit",
+)
+_IMPOSSIBLE_WITNESS_MARKERS: frozenset[str] = frozenset(
+    {"none", "n/a", "null", "无", "不存在", "无法构造", "impossible", "no witness"}
+)
+
+
+def _evaluate_oblivul_and_severity_gate(
+    finding: FindingRecord,
+    parsed: dict[str, Any],
+) -> tuple[bool, str, float]:
+    """ObliVul + VulTrial hard FP gate for SURVIVED candidates.
+
+    Returns `(keep_survived, gate_note, confidence_penalty)`.
+    """
+    sev = str(parsed.get("verified_severity") or finding.severity_est or "").strip().upper()
+    title_l = str(finding.title or "").strip().lower()
+    if sev in {"LOW", "INFO", "INFORMATIONAL", "NONE"}:
+        return False, f"[ANTI-LOW-GATE] Demoted severity={sev} finding to KILLED_FP", 0.0
+    if title_l.startswith(("low:", "[low]", "info:", "[info]")) or any(p in title_l for p in _DEFENSIVE_NON_BUG_PHRASES):
+        return False, "[ANTI-LOW-GATE] Demoted low/defensive non-bug title to KILLED_FP", 0.0
+
+    if "concrete_witness" in parsed:
+        witness = str(parsed.get("concrete_witness") or "").strip()
+        w_low = witness.lower()
+        if not witness:
+            return True, "[OBLIVUL-NO-WITNESS] Empty concrete_witness; penalizing confidence", 0.15
+        if w_low in _IMPOSSIBLE_WITNESS_MARKERS or any(
+            m in w_low for m in ("无法构造触发", "不可能触发", "no concrete witness", "impossible to trigger")
+        ):
+            return False, f"[OBLIVUL-DISPROVED] Non-constructible witness ({witness[:80]}) -> KILLED_FP", 0.0
+    return True, "", 0.0
 
 
 def _node_shard_id(node: SurfaceNode) -> str:
@@ -288,6 +332,7 @@ class CyberneticScheduler:
         skip_triage: bool = False,
         exclude_locations: list[tuple[str, int]] | None = None,
         jsd_budget: list[int] | None = None,
+        beacon_budget: list[int] | None = None,
         control_action: ControlAction | None = None,
         telemetry_out: dict[str, int] | None = None,
     ) -> list[FindingRecord]:
@@ -424,6 +469,8 @@ class CyberneticScheduler:
             )
             jsd_escalation = False
             jsd_bits = 0.0
+            beacon_escalation = False
+            beacon_post = 0.0
             if not candidates and not explicit_escalation and (jsd_budget is None or jsd_budget[0] > 0):
                 risk_sigs = list((node.auth_summary or {}).get("risk_signals") or [])
                 code_h = code_structural_entropy(src_slice)
@@ -447,25 +494,68 @@ class CyberneticScheduler:
                         "bounds, and object lifetimes neutrally, and return CLEAN if properly guarded."
                     )
 
+            # BEACON Bayesian Optimal Stopping: even if Tier-2 reported confident CLEAN, high-prior
+            # high-surprisal/high-heat nodes still carry substantial posterior defect probability;
+            # run one blind Tier-3 second opinion (without Tier-2's CLEAN rationale to avoid conformity bias).
+            if (
+                not candidates
+                and not explicit_escalation
+                and not jsd_escalation
+                and (beacon_budget is None or beacon_budget[0] > 0)
+            ):
+                auth_meta = node.auth_summary if isinstance(node.auth_summary, dict) else {}
+                risk_sigs = list(auth_meta.get("risk_signals") or [])
+                surprisal_b = float(auth_meta.get("surprisal_bits", 0.0) or 0.0)
+                git_h = float(auth_meta.get("pre_baseline_git_heat", 0.0) or 0.0)
+                deep_conf = float(deep_obs.get("confidence", 0.85))
+                should_recheck, beacon_post, _p0, _evi = compute_beacon_optimal_stopping(
+                    priority_score=node.priority_score,
+                    risk_signals=risk_sigs,
+                    surprisal_bits=surprisal_b,
+                    git_heat=git_h,
+                    pre_auth_reads=node.pre_auth_reads,
+                    privilege_delta=node.privilege_delta,
+                    llm_confidence=deep_conf,
+                    turns_used=deep_res.turns_used,
+                )
+                if should_recheck:
+                    beacon_escalation = True
+                    if beacon_budget is not None:
+                        beacon_budget[0] -= 1
+                    deep_uncertainties = [
+                        "BEACON blind second-opinion audit on a high-prior boundary function. "
+                        "Independently verify subtle invariants: uninitialized heap/stack reads on partial I/O, "
+                        "loop index/bounds off-by-one, integer truncation, cross-function contract mismatches, "
+                        "and UID/URI ownership checks. Return CLEAN if every invariant is strictly satisfied."
+                    ]
+
             wants_hard_escalation = (
                 not candidates
                 and (
                     (explicit_escalation and (not onsite or node.priority_score >= 60.0))
                     or (jsd_escalation and (not onsite or node.priority_score >= 72.0))
+                    or beacon_escalation
                 )
             )
             if wants_hard_escalation:
                 esc_turns = min(8, self.cfg.budget.max_worker_turns) if onsite else min(10, max(8, self.cfg.budget.max_worker_turns))
-                esc_tag = f"JSD={jsd_bits:.2f}" if jsd_escalation else f"uncertainties={len(deep_uncertainties)}"
+                if beacon_escalation:
+                    esc_tag = f"BEACON_post={beacon_post:.2f}"
+                elif jsd_escalation:
+                    esc_tag = f"JSD={jsd_bits:.2f}"
+                else:
+                    esc_tag = f"uncertainties={len(deep_uncertainties)}"
                 logger.info(
-                    "[ESCALATE->T3] %s:%s (P=%.1f, turns=%d, %s)",
+                    "[%s->T3] %s:%s (P=%.1f, turns=%d, %s)",
+                    "BEACON-RECHECK" if beacon_escalation else "ESCALATE",
                     Path(node.file_path).name,
                     node.symbol,
                     node.priority_score,
                     esc_turns,
                     esc_tag,
                 )
-                esc_evidence = self.db.get_evidence_for_node(node.node_id)
+                # Blind BEACON recheck omits Tier-2's CLEAN observation to prevent conformity bias
+                esc_evidence = [] if beacon_escalation else self.db.get_evidence_for_node(node.node_id)
                 esc_prompt = build_hard_escalation_task(
                     node,
                     src_slice,
@@ -632,6 +722,24 @@ class CyberneticScheduler:
                     finding.remediation = str(parsed["remediation"])
                 if parsed.get("confidence") is not None:
                     finding.confidence = float(parsed["confidence"])
+                if parsed.get("concrete_witness") or parsed.get("causal_chain"):
+                    edge = dict(finding.capability_edge or {})
+                    if parsed.get("concrete_witness"):
+                        edge["concrete_witness"] = str(parsed["concrete_witness"])[:400]
+                    if isinstance(parsed.get("causal_chain"), list):
+                        edge["causal_chain"] = [str(x)[:160] for x in parsed["causal_chain"][:6]]
+                    finding.capability_edge = edge
+                # ObliVul + VulTrial hard FP gate (reject LOW/defensive nits and non-constructible witnesses)
+                if verdict == "SURVIVED":
+                    keep_surv, gate_note, gate_pen = _evaluate_oblivul_and_severity_gate(finding, parsed)
+                    if not keep_surv:
+                        verdict = "KILLED_FP"
+                        finding.falsify_verdict = "KILLED_FP"
+                        finding.falsify_reason = f"{gate_note}; {finding.falsify_reason}".strip("; ")
+                        logger.info("[FALSIFY-GATE] %s %s", finding.finding_id, gate_note)
+                    elif gate_pen > 0.0:
+                        logger.warning("[FALSIFY-GATE] %s %s", finding.finding_id, gate_note)
+                        finding.confidence = round(max(0.10, finding.confidence - gate_pen), 2)
                 # Programmatic grounding check on Falsifier's cited file:line proof evidence + VERA symbol audit
                 if verdict == "SURVIVED":
                     ev_items = parsed.get("disproof_or_proof_evidence") or []
@@ -894,6 +1002,7 @@ class CyberneticScheduler:
         sig_ctrl = SignalReliabilityController()
         pid_ctrl = CyberneticPIDController()
         jsd_budget = [3 if mode == "onsite" else 6]
+        beacon_budget = [3 if mode == "onsite" else 5]
 
         # Streamed zero-barrier pipeline with Online EIG priority pool:
         # direct deep-audit items + reserve siblings compete dynamically by live shard information gain!
@@ -1082,6 +1191,7 @@ class CyberneticScheduler:
                         skip_triage=skip_triage,
                         exclude_locations=exclude_locs,
                         jsd_budget=jsd_budget,
+                        beacon_budget=beacon_budget,
                         control_action=ctrl_action,
                         telemetry_out=node_tel,
                     )

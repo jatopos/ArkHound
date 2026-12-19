@@ -616,3 +616,68 @@ def compute_guard_inconsistency_surprisal(
     bonus = round(min(max_bonus, 5.0 * surprisal_bits), 2)
     return bonus, round(surprisal_bits, 3)
 
+
+# ---------------------------------------------------------------------------
+# 7. BEACON Bayesian Optimal Stopping (High-Prior CLEAN Second-Opinion Gate)
+# ---------------------------------------------------------------------------
+
+
+def compute_beacon_optimal_stopping(
+    *,
+    priority_score: float,
+    risk_signals: list[str],
+    surprisal_bits: float = 0.0,
+    git_heat: float = 0.0,
+    pre_auth_reads: int = 0,
+    privilege_delta: bool = False,
+    llm_confidence: float = 0.85,
+    turns_used: int = 2,
+    stop_threshold: float = 0.26,
+) -> tuple[bool, float, float, float]:
+    """BEACON-inspired Bayesian optimal stopping criterion after a single Tier-2 CLEAN verdict.
+
+    Computes a calibrated static defect prior `p0`, updates via Bayes' rule using the
+    empirical single-sample false-negative rate `FNR(conf, turns)`, and checks whether
+    the posterior defect probability `p_post` (and expected value of information `evi`)
+    justifies one independent Tier-3 recheck instead of stopping after a single CLEAN sample.
+
+    Returns `(should_recheck, p_post, p0, evi)`.
+    """
+    p0 = 0.12
+    if priority_score >= 90.0:
+        p0 += 0.26
+    elif priority_score >= 82.0:
+        p0 += 0.16
+    elif priority_score >= 72.0:
+        p0 += 0.08
+
+    if risk_signals:
+        p0 += 0.16
+    if len(risk_signals) >= 2:
+        p0 += 0.08
+
+    if surprisal_bits >= 3.5:
+        p0 += 0.14
+    elif surprisal_bits >= 2.0:
+        p0 += 0.07
+
+    if git_heat >= 4.0:
+        p0 += 0.10
+    if pre_auth_reads > 0 or privilege_delta:
+        p0 += 0.10
+
+    p0 = min(0.88, max(0.08, p0))
+
+    conf = min(1.0, max(0.0, float(llm_confidence)))
+    # Even confident single-sample fast audits have non-zero FNR on subtle C/C++ invariants
+    fnr = min(0.36, max(0.12, 0.34 - 0.16 * conf - 0.02 * min(max(turns_used, 1), 4)))
+    tnr = 0.90  # P(CLEAN | truly clean)
+    num = p0 * fnr
+    den = num + (1.0 - p0) * tnr
+    p_post = num / den if den > 1e-9 else 0.0
+    # Normalized EVI of taking 1 Tier-3 independent sample (assumed T3 sensitivity 0.90, unit cost 0.20)
+    evi = p_post * 0.90 - 0.20
+    should_recheck = p_post >= stop_threshold and evi > 0.0 and priority_score >= 82.0
+    return should_recheck, round(p_post, 4), round(p0, 3), round(evi, 4)
+
+

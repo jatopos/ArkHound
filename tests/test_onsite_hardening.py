@@ -1795,6 +1795,96 @@ class TestOnsiteHarnessHardening(unittest.TestCase):
                     os.environ["FAKE_KEY"] = orig_key
                 db.close()
 
+    def test_oblivul_counterfactual_gate_and_beacon_optimal_stopping(self) -> None:
+        from arkhound.controller.scheduler import _evaluate_oblivul_and_severity_gate
+        from arkhound.controller.state_db import FindingRecord, SurfaceNode
+        from arkhound.harness.patterns.audit_patterns import build_falsifier_task
+        from arkhound.infra.info_theory import compute_beacon_optimal_stopping
+
+        # 1. BEACON Bayesian optimal stopping triggers on high-prior high-surprisal CLEAN, stops on ordinary CLEAN
+        recheck_hi, post_hi, p0_hi, evi_hi = compute_beacon_optimal_stopping(
+            priority_score=93.1,
+            risk_signals=["file_size_alloc_partial_read_risk"],
+            surprisal_bits=5.35,
+            git_heat=9.36,
+            llm_confidence=0.90,
+            turns_used=3,
+        )
+        self.assertTrue(recheck_hi)
+        self.assertGreaterEqual(post_hi, 0.26)
+        self.assertGreater(p0_hi, 0.70)
+        self.assertGreater(evi_hi, 0.0)
+
+        recheck_lo, post_lo, _, _ = compute_beacon_optimal_stopping(
+            priority_score=68.0,
+            risk_signals=[],
+            surprisal_bits=0.0,
+            git_heat=0.0,
+            llm_confidence=0.90,
+            turns_used=2,
+        )
+        self.assertFalse(recheck_lo)
+        self.assertLess(post_lo, 0.10)
+
+        # 2. ObliVul + VulTrial hard FP gate kills LOW/defensive nits and non-constructible witnesses
+        f_low = FindingRecord(
+            node_id="r::fn",
+            repo="r",
+            file_path="cm_sa.cpp",
+            trigger_line=207,
+            title="LOW: 分发层在权限校验前分配（风险但已有上限）",
+            root_cause="already bounded",
+            severity_est="LOW",
+        )
+        keep, note, _ = _evaluate_oblivul_and_severity_gate(f_low, {"verified_severity": "LOW"})
+        self.assertFalse(keep)
+        self.assertIn("ANTI-LOW-GATE", note)
+
+        f_imp = FindingRecord(
+            node_id="r::fn2",
+            repo="r",
+            file_path="cert_manager_check.c",
+            trigger_line=180,
+            title="strcmp 越界读",
+            root_cause="strcmp empty string",
+            severity_est="MEDIUM",
+        )
+        keep2, note2, _ = _evaluate_oblivul_and_severity_gate(
+            f_imp,
+            {"verified_severity": "MEDIUM", "concrete_witness": "无法构造触发输入"},
+        )
+        self.assertFalse(keep2)
+        self.assertIn("OBLIVUL-DISPROVED", note2)
+
+        f_real = FindingRecord(
+            node_id="r::fn3",
+            repo="r",
+            file_path="cj_cert_manager_ffi.c",
+            trigger_line=115,
+            title="FfiCertManagerGetUserCertList 循环缺失 [i] 索引",
+            root_cause="uninit pointer array returned",
+            root_predicate="loop overwrites (*retObj)[0] leaving [1..N-1] uninitialized",
+            severity_est="HIGH",
+        )
+        keep3, _, pen3 = _evaluate_oblivul_and_severity_gate(
+            f_real,
+            {"verified_severity": "HIGH", "concrete_witness": "certsCount=2 -> (*retObj)[1].uri is uninitialized"},
+        )
+        self.assertTrue(keep3)
+        self.assertEqual(pen3, 0.0)
+
+        # 3. Anti-conformity prompt passes objective predicate and requires ObliVul witness + CLEAR chain
+        prompt = build_falsifier_task(
+            f_real,
+            SurfaceNode("r::fn3", "r", "cj", "NATIVE_SINK", "cj_cert_manager_ffi.c", 91, 123, "Ffi"),
+            source_context="115: (*retObj)->uri = strdup(...);",
+            concise=True,
+        )
+        self.assertIn("ObliVul Bidirectional Counterfactual", prompt)
+        self.assertIn("concrete_witness", prompt)
+        self.assertIn("causal_chain", prompt)
+        self.assertIn("loop overwrites (*retObj)[0]", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
