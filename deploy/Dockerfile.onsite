@@ -38,10 +38,11 @@ WORKDIR /opt/arkhound
 COPY pyproject.toml README.md LICENSE ./
 COPY arkhound ./arkhound
 COPY tests ./tests
+COPY skills ./skills
 COPY config.onsite.example.yaml config.pretest.example.yaml config.final-test.example.yaml ./
 
 # Install pure-Python ArkHound CLI core (3 lightweight deps: cryptography, httpx, pyyaml)
-RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" --trusted-host pypi.tuna.tsinghua.edu.cn .
+RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" --trusted-host pypi.tuna.tsinghua.edu.cn . requests
 
 # Verify CLI entrypoint & bundled tools exist inside image
 RUN arkhound --help >/dev/null \
